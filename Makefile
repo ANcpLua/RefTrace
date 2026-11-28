@@ -1,7 +1,7 @@
 DOTNET ?= dotnet
 UV ?= uv
 
-.PHONY: check restore build test audit audit-catalog audit-test tools inspect pack
+.PHONY: check restore build test audit audit-catalog audit-source audit-test tools inspect pack
 build: restore
 	$(DOTNET) build RefTrace.slnx -c Release --no-restore "-bl:artifacts/build-{}.binlog"
 restore:
@@ -13,6 +13,8 @@ audit: restore tools
 	$(DOTNET) tool run ref -- review RefTrace.slnx
 audit-catalog: restore tools
 	$(DOTNET) tool run ref -- review RefTrace.slnx --catalog-only
+audit-source: build
+	$(DOTNET) run --project src/RefTrace.Cli -c Release --no-build -- review RefTrace.slnx
 audit-test:
 	$(UV) run --frozen python -m unittest discover -s tooling/tests -v
 tools:
