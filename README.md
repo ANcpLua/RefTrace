@@ -38,6 +38,7 @@ dotnet tool install RefTrace
 | Does the graph contain something it must not contain? | `ref check [input] --forbid-package 'glob' --forbid-project 'glob'` | the graph; exit 1 when a forbidden dependency is found |
 | Are newer package versions listed, and what changes with them? | `ref review [input] [--catalog-only] [--refresh] [--offline] [--package 'glob']` | NuGet release metadata, package bytes, declared API signatures |
 | Which of a package's versions is the newest stable one, the newest prerelease, and the one to move to? | `ref versions <index.json> --current <version>` | a saved NuGet flat-container index, in NuGet's version order |
+| What is a package version's public API, and what changed in it since an older version? | `ref api <package> [version] [--since <older>]` | the package from nuget.org or a `.nupkg` file; the DLLs' metadata, not loaded |
 | What does this DLL contain, and what is the exact signature of this type? | `ref assembly <file> [--type 'Namespace.Type']` | metadata; the DLL is not loaded |
 | Does this DLL call reflection or dynamic code? | `ref reflection <file> [--fail-on-findings]` | method references in IL |
 | What points for or against Native AOT, and does a publish succeed? | `ref aot inspect <file>` and `ref aot publish <project> --rid <rid> --output <dir>` | declarations and annotations; a real publish |
@@ -90,6 +91,9 @@ Put the cases your repository cares about into its `AGENTS.md`, for example:
 
 - Read the real signature of an API before you rely on it:
   `ref assembly <path to the DLL> --type '<metadata name of the type>' --json`
+- Before you write against a package, read the API of the version you will use, not the documentation of
+  another one: `ref api <PackageId> <version>`. After raising a version:
+  `ref api <PackageId> <new version> --since <old version>`.
 - Before you add or raise a package: `ref review . --catalog-only --json`, then `ref why <package> --json`.
 - After `dotnet restore`, prove a boundary: `ref check --forbid-package 'Unwanted.*' --json` exits with 0.
 - A DLL that must stay free of reflection: `ref reflection <file> --fail-on-findings --json` exits with 0.
@@ -146,6 +150,22 @@ API signatures and configured source probes. Every review saves its report in a 
 pins as they are. `review` needs uv and Python 3.14 on the machine, plus
 `ilspycmd` for configured decompilation probes; see
 [package reviews](https://github.com/ANcpLua/RefTrace/blob/main/docs/PACKAGE-AUDIT.md).
+
+Read a package's API:
+
+```sh
+ref api System.CommandLine
+ref api System.CommandLine 3.0.0 --since 2.0.15
+ref api System.CommandLine 3.0.0 --type 'System.CommandLine.Option*' --framework netstandard2.0
+ref api artifacts/packages/MyLibrary.1.2.0.nupkg --since MyLibrary.1.1.0.nupkg --json
+```
+
+`api` downloads the package from nuget.org, or from the NuGet V3 source given with `--source`. Without a
+version it takes the newest listed stable release; `--prerelease` takes the newest listed release of any kind.
+It reads the newest .NET framework folder of the package unless `--framework` names another, and prefers a
+reference assembly under `ref/` to the implementation under `lib/`. The output is a Markdown document with one
+declaration per line in a fixed order, so saving it per version and diffing two files shows what changed.
+`--since` computes that difference by type.
 
 Look inside a DLL:
 

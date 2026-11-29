@@ -10,8 +10,13 @@ namespace RefTrace.Cli;
 
 public static partial class CliApplication
 {
-    public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
+    public static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
+        => RunAsync(args, output, error, packageSource: null, cancellationToken);
+
+    // packageSource replaces the HTTP transport of `ref api`, so tests can serve a package source from memory.
+    internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
+        HttpMessageHandler? packageSource, CancellationToken cancellationToken)
     {
         var root = new RootCommand("Trace .NET dependencies and assemblies.") { HelpName = "ref" };
         var json = new Option<bool>("--json") { Description = "Write JSON.", Recursive = true };
@@ -232,6 +237,7 @@ public static partial class CliApplication
         });
         root.Subcommands.Add(runtime);
 
+        AddApiCommand(root, json, plain, output, error, packageSource);
         AddReviewCommand(root, json, plain, output, error);
         AddUpdateCommand(root, json, plain, output, error);
         CliHelp.Configure(root, output, error);
@@ -400,13 +406,5 @@ public static partial class CliApplication
         return string.Join(Environment.NewLine, lines);
     }
 
-    // Kind, modifiers and the C# 15 / .NET 11 type facts that metadata records beyond the members.
-    internal static string DescribeType(ApiType type)
-    {
-        var text = string.Join(" ", [.. type.Modifiers, type.Kind, type.Name]);
-        if (type.UnionCases is { } cases) text += "; union of " + (cases.Count == 0 ? "no public single-parameter constructors" : string.Join(", ", cases));
-        if (type.ClosedDerivedTypes is { } derived) text += "; direct subtypes: " + string.Join(", ", derived);
-        if (type.Layout is { } layout && (type.Kind, layout) is not (("class", "auto") or ("struct", "sequential"))) text += "; layout: " + layout;
-        return text;
-    }
+    internal static string DescribeType(ApiType type) => ApiText.Describe(type);
 }

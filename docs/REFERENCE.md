@@ -24,6 +24,9 @@ ref check path/to/project.assets.json --forbid-package 'Basic.Reference.Assembli
 ref check path/to/project.assets.json --forbid-project '*Other.Tests.csproj'
 ref assembly path/to/library.dll
 ref assembly path/to/library.dll --type 'Some.Namespace.Outer+Nested'
+ref api Some.Package
+ref api Some.Package 2.0.0 --since 1.4.0
+ref api path/to/Some.Package.2.0.0.nupkg --framework netstandard2.0 --type 'Some.Namespace.*'
 ref sdk path/to/App.csproj
 ref review . --catalog-only
 ref review path/to/App.csproj --refresh --package 'NuGet.*'
@@ -47,6 +50,9 @@ passes them to RefTrace. Package/project library IDs match case-insensitively; r
 project paths follow the current operating system's case sensitivity. Public type names
 match case-sensitively and use metadata names, including `+` for nesting and a backtick
 followed by the generic parameter count.
+
+`ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
+The document is written with line feeds on every platform.
 
 `--seconds` and `--timeout` accept a decimal point in every locale, as well as the local
 decimal separator. For example, under `de_AT`, `0.25` and `0,25` both mean a quarter
@@ -153,6 +159,19 @@ does not establish AOT compatibility.
   `roslyn4.8` through `roslyn5.9`). Which folder the compiler loads is decided later by the
   SDK build and is not in the assets file. SDK 11.0.100 recorded them for a `net10.0` target
   as well when the project multi-targeted `net10.0;net11.0`.
+* **Package API:** `ref api` asks the source's service index for its registration resource and reads the
+  package's version list from it, including each version's `listed` flag, publish date and package URL.
+  Without a version it selects the newest listed stable release in NuGet's version order; an explicit version
+  is taken even when it is unlisted, and the report says so. The source is read over HTTPS only. The package
+  bytes are not verified against a signature; the report carries their SHA-256 and the URL they came from.
+  From the package it reads one framework folder: the one named with `--framework`, otherwise the newest
+  platform-neutral .NET, then .NET Standard, then .NET Framework. For each DLL name it reads the reference
+  assembly under `ref/` when there is one, otherwise the DLL under `lib/`. Satellite assemblies, `runtimes/`,
+  `tools/` and `analyzers/` are not read, and a native DLL is skipped. The API is what the metadata declares as
+  public or protected; it says nothing about behavior. `--since` matches types by name across the assemblies of
+  a version and members by their whole signature, so a changed signature is one removed and one added line,
+  and a type that moved to another assembly of the same package is no change. Two versions are compared in the
+  framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
 * **Missing nodes:** NuGet may retain a dependency constraint for a library excluded from
   a consuming project's target. Such nodes are marked `unresolved`, never silently presented
   as resolved packages. A policy matching one is inconclusive (exit 2). Unmatched unresolved
@@ -259,7 +278,7 @@ Every structured report has an envelope:
 }
 ```
 
-Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `sdk`, `processes`, `runtime`,
+Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
 `versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
@@ -269,6 +288,7 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `project-not-found`, `invalid-solution`, `ambiguous-project`, `ambiguous-target`, `target-not-found`,
 `restore-required`, `mismatched-assets`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
+`package-not-found`, `version-not-found`, `feed-unavailable`,
 `invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
 `access-denied`, `io-error`, `timeout` and `cancelled`. Absolute paths are machine-specific.
 
@@ -301,7 +321,7 @@ Layout:
 
 * `RefTrace.Model`: typed reports, graph queries and policies; no package dependencies.
 * `RefTrace.Metadata`: PE/IL readers, SDK evidence and static reflection/AOT inspection.
-* `RefTrace.Assets`: NuGet restore-file adapter.
+* `RefTrace.Assets`: NuGet restore-file adapter, and the package source and `.nupkg` reader of `ref api`.
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.
 * `RefTrace.Build`: project/SDK selection, bounded process capture, publish execution and compiler evidence.
 * `RefTrace.Cli`: command parsing, Spectre.Console presentation and exit-code mapping.
@@ -348,7 +368,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.12.1 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version 0.13.0 --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 

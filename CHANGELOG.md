@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0
+
+* Add `ref api <package> [version]`. It downloads a package version from nuget.org, or reads a `.nupkg` file,
+  and lists the declared public and protected API of its assemblies from metadata: one declaration per line,
+  in ordinal order, as Markdown that is the same on every run. Without a version it takes the newest listed
+  stable release.
+* `ref api <package> [version] --since <older>` reports the added, removed and changed types between two
+  versions. `--json` gives both reports as kinds `api` and `api-changes`.
+
 ## 0.12.1
 
 * Reuse the dependency graph index and shortest-path search across matches in one `ref check` run.

@@ -33,6 +33,9 @@ The installed `ref review` command evaluates the target projects, writes an inpu
 and launches its bundled Python collector. The collector calls the same installed
 RefTrace DLL and optional ILSpy probes and stores their evidence;
 it does not implement a second NuGet version parser or mutate dependency pins.
+For `ref api`, `PackageFeed` reads a NuGet V3 source over HTTPS, `PackageArchive` selects the assemblies of one
+framework folder, and `ApiComparison` in the Model compares two listings. The review collector keeps its own
+transport and cache in Python.
 `ProjectInputs` resolves assets through MSBuild rather than assuming an output layout.
 `ApiSurface` decodes declared signatures from metadata without loading the inspected DLL.
 `ProcessCapture` owns cancellation, deadlines, child termination and both output pipes.
@@ -56,6 +59,7 @@ The full report includes suggestions for review.
 | --- | --- | --- |
 | Why is a package in this restored target? | `project.assets.json` | Selected versions, asset groups and recorded dependency edges |
 | What does a DLL declare/reference? | PE/ECMA-335 metadata | Identity, attributes, static references, declared/forwarded types |
+| What API does a package version declare? | Package bytes from the source, PE metadata | Declared public and protected signatures of one framework folder; not behavior |
 | Where are known reflection APIs referenced? | Method-body IL | Static calls/delegate targets at exact offsets; not execution or reachability |
 | What loaded in this process? | EventPipe + completed rundown | Observed assemblies/modules over a recorded interval; not an atomic snapshot |
 | Does this configured app publish with Native AOT? | Explicit SDK publish | That command's SDK, RID, output, compiler diagnostics and exit status |
