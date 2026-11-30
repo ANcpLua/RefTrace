@@ -53,7 +53,7 @@ retrieval times are retained so a cache hit is not presented as a new fetch.
 | `ref assembly --type '*'` | Static references and declared public/protected API signatures |
 | Signature diffs | Added/removed types, members and assemblies, including same-name overload changes |
 | Optional ILSpy output and diffs | Decompiled implementations of configured types |
-| Configured source files at the nuspec commit | Exact upstream files requested in the probe configuration |
+| Configured source files at the nuspec commit, or at a configured release tag | Exact upstream files requested in the probe configuration |
 
 Full reviews collect package evidence for direct dependencies and changed transitive
 candidates. Unchanged transitives retain catalog evidence. Reference assemblies are
@@ -76,9 +76,25 @@ with the installed command. Supply your own file with `--probes /path/probes.jso
 
 Packages without probes still receive package and metadata evidence; that does not mean
 source or implementations were reviewed. Missing configured source or decompilation tools
-remain failures. Source retrieval uses immutable repository coordinates. The bundled
-TraceEvent fallback is labelled as a separately configured upstream revision because its
-package omits that provenance. Do not replace missing source with a guessed branch.
+remain failures. Source files are read at a commit, which cannot change.
+
+A package whose nuspec names no repository commit can name a release tag instead. TraceEvent's
+nuspec names none, so its probe has:
+
+```json
+"sourceRelease": { "url": "https://github.com/microsoft/perfview", "tag": "v{version}" }
+```
+
+Review resolves the tag of each reviewed version, such as `v4.0.2`, to its commit through the
+GitHub API, so a new version needs no new entry. The tag lookup is cached for one hour like
+other release metadata; the files are then read at the commit. Such a file has the status
+`retrieved-at-release-tag`, and `evidence.json` labels the source as not declared by the nupkg.
+A tag names the released upstream revision, not the commit the package was built from, so
+`sourceRelease` also records the commit in the main assembly's informational version and
+whether it matches. As of 2026-11-30 they match for TraceEvent 4.0.0 (`10e5d271`). TraceEvent
+4.0.2 names `953d16b7`, which is not in the public repository; its tag points to `ea4e78e0`.
+A tag that does not exist, or a failed lookup, leaves the source incomplete. Do not replace
+missing source with a branch, which moves.
 
 ## Minimum publish age
 

@@ -38,7 +38,8 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(by_name["Shared"]["direct"])
             self.assertEqual(2, len(by_name["Shared"]["origins"]))
 
-    def review(self, rows, *, unavailable=(), unlisted=(), catalog=True, package=None, incomplete=False):
+    def review(self, rows, *, unavailable=(), unlisted=(), catalog=True, package=None,
+               source_status="retrieved-at-nuspec-commit"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = root / "inputs.json"
@@ -76,7 +77,7 @@ class ReviewTests(unittest.TestCase):
                   patch("tooling.reftrace_audit.__main__.ref_json", side_effect=versions),
                   patch("tooling.reftrace_audit.__main__.run", return_value="fixture-version"),
                   patch("tooling.reftrace_audit.__main__.shutil.which", return_value=None),
-                  patch("tooling.reftrace_audit.__main__.package_evidence", return_value={"source": [{"status": "unavailable" if incomplete else "retrieved-at-nuspec-commit"}]}),
+                  patch("tooling.reftrace_audit.__main__.package_evidence", return_value={"source": [{"status": source_status}]}),
                   contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
                 exit_code = main(args)
             return exit_code, json.loads((output / "report.json").read_text())
@@ -106,10 +107,15 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual("catalogued", by_name["Working"]["status"])
 
     def test_missing_source_is_incomplete_not_success(self):
-        code, report = self.review([self.row("Example")], catalog=False, incomplete=True)
+        code, report = self.review([self.row("Example")], catalog=False, source_status="unavailable")
         self.assertEqual(1, code)
         self.assertEqual("incomplete-source", report["packages"][0]["status"])
         self.assertEqual(2, len(report["packages"][0]["evidence"]))
+
+    def test_source_read_at_a_release_tag_is_complete(self):
+        code, report = self.review([self.row("Example")], catalog=False, source_status="retrieved-at-release-tag")
+        self.assertEqual(0, code)
+        self.assertEqual("collected", report["packages"][0]["status"])
 
     def test_empty_package_selection_needs_no_network_or_decompiler(self):
         code, report = self.review([], catalog=False)

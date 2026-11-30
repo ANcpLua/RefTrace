@@ -13,7 +13,7 @@ import sys
 import subprocess
 from urllib.error import URLError
 
-from .inspect import compare, package_evidence, ref_json, run
+from .inspect import RETRIEVED, compare, package_evidence, ref_json, run
 from .nuget import AuditError, Cache, service_urls
 
 
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
                 if selected != coordinate:
                     row["decompiledTypeDiffs"] = compare(folder / coordinate, folder / selected, folder)
                 row["status"] = "collected"
-                if any(source["status"] != "retrieved-at-nuspec-commit"
+                if any(source["status"] not in RETRIEVED
                        for evidence in row["evidence"] for source in evidence["source"]):
                     row["status"] = "incomplete-source"
         except (AuditError, OSError, ValueError, KeyError, URLError, subprocess.SubprocessError) as error:
@@ -132,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         "sources": sorted(cache.receipts.values(), key=lambda item: item["url"]),
         "limitations": ["NuGet integrity hashes are not publisher identity or reproducible-build proofs.",
             "Nuspec repository commits are package-provided provenance claims.",
+            "Source read at a release tag is the released upstream revision, not proof that the package was built from it; sourceRelease.assemblyCommitMatches compares it with the commit the assembly names.",
             "RefTrace reports declared metadata signatures; signature and implementation diffs are not an API-compatibility verdict.",
             "Only configured source files are retrieved. Missing source is explicitly recorded.",
             "Transitive candidates are reviewed, not injected as direct PackageReferences."]}

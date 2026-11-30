@@ -13,8 +13,8 @@ import zipfile
 import gzip
 from unittest.mock import patch
 
-from tooling.reftrace_audit.nuget import AuditError, Cache, assemblies, source_url, unpack, validate_hash
-from tooling.reftrace_audit.inspect import compare, run
+from tooling.reftrace_audit.nuget import AuditError, Cache, assemblies, release_commit, source_url, unpack, validate_hash
+from tooling.reftrace_audit.inspect import assembly_commit, collect_source, compare, run
 from tooling.reftrace_audit.__main__ import inventory
 
 
@@ -185,6 +185,89 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(["Example::public System.Void Run(System.String value)"], report["added"])
             self.assertEqual(["Example::public System.Void Run(System.Int32 value)"], report["removed"])
 
+
+
+class FakeCache:
+    """Answers each URL from a dict and records what was asked, with its cache kind."""
+
+    def __init__(self, responses: dict[str, bytes]):
+        self.responses, self.requests = responses, []
+
+    def get(self, url, *, immutable=False):
+        self.requests.append((url, immutable))
+        if url not in self.responses:
+            raise AuditError(f"HTTP 404: {url}")
+        return self.responses[url]
+
+
+class ReleaseTagTests(unittest.TestCase):
+    """A package whose nuspec names no commit (TraceEvent) is read at its configured release tag."""
+    TAG_URL = "https://api.github.com/repos/microsoft/perfview/git/ref/tags/v4.0.2"
+    COMMIT = "e" * 40
+    PROBES = {"sourceFiles": ["src/A.cs"],
+              "sourceRelease": {"url": "https://github.com/microsoft/perfview", "tag": "v{version}"}}
+
+    def tag(self, kind, sha):
+        return json.dumps({"ref": "refs/tags/v4.0.2", "object": {"type": kind, "sha": sha}}).encode()
+
+    def test_lightweight_tag_is_its_commit_and_the_lookup_is_mutable(self):
+        cache = FakeCache({self.TAG_URL: self.tag("commit", self.COMMIT)})
+        self.assertEqual(self.COMMIT, release_commit(cache, "https://github.com/microsoft/perfview.git", "v4.0.2"))
+        self.assertEqual([(self.TAG_URL, False)], cache.requests)
+
+    def test_annotated_tag_is_followed_to_its_commit(self):
+        tag_object = "a" * 40
+        cache = FakeCache({
+            self.TAG_URL: self.tag("tag", tag_object),
+            f"https://api.github.com/repos/microsoft/perfview/git/tags/{tag_object}":
+                json.dumps({"object": {"type": "commit", "sha": self.COMMIT}}).encode()})
+        self.assertEqual(self.COMMIT, release_commit(cache, "https://github.com/microsoft/perfview", "v4.0.2"))
+
+    def test_tag_that_is_not_a_commit_or_not_on_github_is_rejected(self):
+        with self.assertRaises(AuditError):
+            release_commit(FakeCache({self.TAG_URL: self.tag("tree", "b" * 40)}),
+                           "https://github.com/microsoft/perfview", "v4.0.2")
+        with self.assertRaises(AuditError):
+            release_commit(FakeCache({}), "https://gitlab.com/a/b", "v1")
+        with self.assertRaises(AuditError):
+            release_commit(FakeCache({}), "https://github.com/a/b", "../v1")
+
+    def test_assembly_commit_is_read_from_the_informational_version(self):
+        self.assertEqual(self.COMMIT, assembly_commit("4.0.2+" + self.COMMIT))
+        self.assertIsNone(assembly_commit("4.0.2"))
+        self.assertIsNone(assembly_commit("4.0.2+abc"))
+        self.assertIsNone(assembly_commit(None))
+
+    def collect(self, declared, responses, built_from=None):
+        with tempfile.TemporaryDirectory() as directory:
+            return collect_source(declared, self.PROBES, "4.0.2", built_from, FakeCache(responses), Path(directory))
+
+    def test_source_without_nuspec_commit_is_read_at_the_tag_commit(self):
+        raw = f"https://raw.githubusercontent.com/microsoft/perfview/{self.COMMIT}/src/A.cs"
+        result = self.collect({}, {self.TAG_URL: self.tag("commit", self.COMMIT), raw: b"class A {}"},
+                              built_from="9" * 40)
+        self.assertEqual([("src/A.cs", raw, "retrieved-at-release-tag")],
+                         [(s["file"], s["url"], s["status"]) for s in result["source"]])
+        self.assertIn("not declared by the nupkg", result["sourceProvenance"])
+        self.assertEqual({"tag": "v4.0.2", "commit": self.COMMIT, "assemblyCommit": "9" * 40,
+                          "assemblyCommitMatches": False}, result["sourceRelease"])
+
+    def test_tag_matching_the_assembly_commit_is_recorded(self):
+        raw = f"https://raw.githubusercontent.com/microsoft/perfview/{self.COMMIT}/src/A.cs"
+        result = self.collect({}, {self.TAG_URL: self.tag("commit", self.COMMIT), raw: b""}, built_from=self.COMMIT)
+        self.assertTrue(result["sourceRelease"]["assemblyCommitMatches"])
+
+    def test_nuspec_commit_wins_over_the_release_tag(self):
+        declared = {"url": "https://github.com/microsoft/perfview", "commit": "c" * 40}
+        raw = "https://raw.githubusercontent.com/microsoft/perfview/" + "c" * 40 + "/src/A.cs"
+        result = self.collect(declared, {raw: b""})
+        self.assertEqual("retrieved-at-nuspec-commit", result["source"][0]["status"])
+        self.assertNotIn("sourceRelease", result)
+
+    def test_missing_tag_leaves_the_source_unavailable(self):
+        result = self.collect({}, {})
+        self.assertEqual(["unavailable"], [s["status"] for s in result["source"]])
+        self.assertIn("404", result["source"][0]["error"])
 
 
 class CutOffDownloadTests(unittest.TestCase):

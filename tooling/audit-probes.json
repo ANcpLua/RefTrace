@@ -49,12 +49,9 @@
     "sourceFiles": [
       "src/TraceEvent/EventPipe/EventPipeEventSource.cs"
     ],
-    "sourceFallback": {
-      "version": "4.0.0",
-      "repository": {
-        "url": "https://github.com/microsoft/perfview",
-        "commit": "10e5d271cebcdf5d6cf122c6ab9c863860a7a2f1"
-      }
+    "sourceRelease": {
+      "url": "https://github.com/microsoft/perfview",
+      "tag": "v{version}"
     }
   },
   "MSTest.Sdk": {

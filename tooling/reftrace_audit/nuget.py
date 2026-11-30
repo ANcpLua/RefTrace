@@ -158,16 +158,52 @@ def assemblies(directory: Path) -> list[Path]:
     return list(selected.values())
 
 
-def source_url(repository: dict, file: str) -> str | None:
-    remote = urlparse(repository.get("url", ""))
-    commit = repository.get("commit", "")
-    if remote.hostname != "github.com" or len(commit) != 40 or any(c not in "0123456789abcdefABCDEF" for c in commit):
+def is_commit(value: str | None) -> bool:
+    return bool(value) and re.fullmatch(r"[0-9a-fA-F]{40}", value) is not None
+
+
+def github_repository(url: str) -> str | None:
+    """owner/name of a github.com repository URL, or None for another host."""
+    remote = urlparse(url)
+    if remote.hostname != "github.com":
         return None
     repo = remote.path.strip("/").removesuffix(".git")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise AuditError(f"Invalid GitHub repository: {url}")
+    return repo
+
+
+def source_url(repository: dict, file: str) -> str | None:
+    commit = repository.get("commit", "")
+    if not is_commit(commit):
+        return None
+    repo = github_repository(repository.get("url", ""))
+    if repo is None:
+        return None
     path = PurePosixPath(file)
-    if len(repo.split("/")) != 2 or path.is_absolute() or ".." in path.parts:
+    if path.is_absolute() or ".." in path.parts:
         raise AuditError("Invalid source coordinate")
     return f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
+
+
+def release_commit(cache: Cache, url: str, tag: str) -> str:
+    """The commit that a release tag of a GitHub repository points to, read from the GitHub API.
+
+    A tag can be moved, so its lookup is cached like other mutable metadata (one hour); the source
+    files are then read at the commit, which cannot change."""
+    repo = github_repository(url)
+    if repo is None:
+        raise AuditError(f"Release tags are only read from github.com: {url}")
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+(/[A-Za-z0-9_.+-]+)*", tag) or ".." in tag:
+        raise AuditError(f"Invalid release tag: {tag}")
+    target = json.loads(cache.get(f"https://api.github.com/repos/{repo}/git/ref/tags/{tag}"))["object"]
+    if target.get("type") == "tag":
+        # An annotated tag points to a tag object, which in turn names the commit.
+        target = json.loads(cache.get(f'https://api.github.com/repos/{repo}/git/tags/{target["sha"]}',
+                                      immutable=True))["object"]
+    if target.get("type") != "commit" or not is_commit(target.get("sha")):
+        raise AuditError(f"Release tag {tag} of {url} does not point to a commit")
+    return target["sha"]
 
 
 def service_urls(cache: Cache) -> dict[str, str]:

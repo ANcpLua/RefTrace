@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+* `ref review` reads a probe's source files at a release tag when the package's nuspec names no repository
+  commit. A probe gives the tag as `"sourceRelease": { "url": "https://github.com/…", "tag": "v{version}" }`;
+  review resolves it to its commit through the GitHub API for each reviewed version, so a new version needs no
+  new entry. Such a file has the status `retrieved-at-release-tag`. `evidence.json` records the tag, its commit
+  and whether it matches the commit in the main assembly's informational version. The bundled TraceEvent probe
+  uses it, so TraceEvent 4.0.2 no longer ends the review as `incomplete-source`. `sourceFallback`, which named
+  one version and commit, is gone.
+
 ## 0.14.0
 
 * `ref api`, `ref api --since` and `ref assembly --type` mark experimental and obsolete APIs. A declaration

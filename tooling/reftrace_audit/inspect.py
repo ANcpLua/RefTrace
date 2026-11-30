@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 import subprocess
 
-from .nuget import AuditError, Cache, assemblies, source_url, unpack, validate_hash
+from .nuget import AuditError, Cache, assemblies, is_commit, release_commit, source_url, unpack, validate_hash
+
+# The statuses of a source file that was read; any other status leaves the package's source incomplete.
+RETRIEVED = ("retrieved-at-nuspec-commit", "retrieved-at-release-tag")
 
 
 def run(arguments: list[str], *, timeout: int = 120) -> str:
@@ -43,6 +46,7 @@ def package_evidence(package: str, version: str, folder: Path, cache: Cache,
     metadata["listed"] = registration.get("listed")
     metadata["published"] = registration.get("published")
     metadata["assemblies"] = []
+    built_from = None
     for dll in assemblies(archive):
         target = folder / (dll.stem + ".assembly.json")
         evidence = ref_json(ref, ["assembly", str(dll), "--type", "*"])
@@ -50,34 +54,65 @@ def package_evidence(package: str, version: str, folder: Path, cache: Cache,
         metadata["assemblies"].append({"path": str(dll.relative_to(archive)),
                                       "report": str(target), "targetFramework": evidence.get("targetFramework")})
         if dll.name.lower() == package.lower() + ".dll":
+            built_from = assembly_commit(evidence.get("informationalVersion"))
             for type_name in probes.get("types", []):
                 text = run([ilspy, "-t", type_name, str(dll)])
                 (folder / (type_name + ".cs")).write_text(text)
-    metadata["source"] = []
-    source_repository = metadata["repository"]
-    fallback = probes.get("sourceFallback", {})
-    if not source_repository and fallback.get("version") == version:
-        source_repository = fallback["repository"]
-        metadata["sourceProvenance"] = "configured upstream release; not declared by the nupkg"
-    else:
-        metadata["sourceProvenance"] = "nupkg repository declaration"
-    for index, file in enumerate(probes.get("sourceFiles", [])):
-        url = source_url(source_repository, file)
+    metadata.update(collect_source(metadata["repository"], probes, version, built_from, cache, folder))
+    if not metadata["assemblies"]:
+        metadata["notes"] = ["No supported ref/lib DLL; inspect extracted SDK/build/analyzer assets instead."]
+    (folder / "evidence.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    return metadata
+
+
+def assembly_commit(informational_version: str | None) -> str | None:
+    """The commit after the '+' of an assembly's informational version, where Source Link writes it."""
+    commit = (informational_version or "").partition("+")[2]
+    return commit if is_commit(commit) else None
+
+
+def collect_source(declared: dict, probes: dict, version: str, built_from: str | None,
+                   cache: Cache, folder: Path) -> dict:
+    """Read the probe's source files at the commit the nupkg declares.
+
+    A package that declares no commit (TraceEvent) is read at the probe's sourceRelease instead: the tag of
+    this version, such as v4.0.2, resolved to its commit when the review runs, so a new version needs no new
+    entry. The tag says which upstream revision was released, not that the package was built from it, so
+    the result also records the commit the main assembly names and whether the two agree."""
+    files = probes.get("sourceFiles", [])
+    release = probes.get("sourceRelease")
+    if not files or not release or is_commit(declared.get("commit")):
+        return {"sourceProvenance": "nupkg repository declaration",
+                "source": read_source(declared, files, "retrieved-at-nuspec-commit", cache, folder)}
+    tag = release["tag"].replace("{version}", version)
+    result = {"sourceProvenance": f'release tag {tag} of {release["url"]}; not declared by the nupkg'}
+    try:
+        commit = release_commit(cache, release["url"], tag)
+    except AuditError as error:
+        result["source"] = [{"file": file, "status": "unavailable", "error": str(error)} for file in files]
+        return result
+    result["sourceRelease"] = {"tag": tag, "commit": commit, "assemblyCommit": built_from,
+                               "assemblyCommitMatches": None if built_from is None else built_from.lower() == commit.lower()}
+    result["source"] = read_source({"url": release["url"], "commit": commit}, files, "retrieved-at-release-tag",
+                                   cache, folder)
+    return result
+
+
+def read_source(repository: dict, files: list[str], status: str, cache: Cache, folder: Path) -> list[dict]:
+    source = []
+    for index, file in enumerate(files):
+        url = source_url(repository, file)
         if url is None:
-            metadata["source"].append({"file": file, "status": "no-immutable-repository-coordinate"})
+            source.append({"file": file, "status": "no-immutable-repository-coordinate"})
             continue
         try:
             text = cache.get(url, immutable=True)
             target = folder / f"source-{index}.cs"
             target.write_bytes(text)
-            metadata["source"].append({"file": file, "url": url, "path": str(target),
-                                       "status": "retrieved-at-nuspec-commit"})
+            source.append({"file": file, "url": url, "path": str(target), "status": status})
         except AuditError as error:
-            metadata["source"].append({"file": file, "url": url, "status": "unavailable", "error": str(error)})
-    if not metadata["assemblies"]:
-        metadata["notes"] = ["No supported ref/lib DLL; inspect extracted SDK/build/analyzer assets instead."]
-    (folder / "evidence.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    return metadata
+            source.append({"file": file, "url": url, "status": "unavailable", "error": str(error)})
+    return source
 
 
 def compare(before: Path, after: Path, output: Path) -> list[str]:
