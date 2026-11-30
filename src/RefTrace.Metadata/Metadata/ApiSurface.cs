@@ -32,8 +32,48 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
     private const string RequiresUnsafeAttribute = "System.Diagnostics.CodeAnalysis.RequiresUnsafeAttribute";
     private const string RequiresLocationAttribute = "System.Runtime.CompilerServices.RequiresLocationAttribute";
     private const string ByRefLikeAttribute = "System.Runtime.CompilerServices.IsByRefLikeAttribute";
+    private const string ExperimentalAttribute = "System.Diagnostics.CodeAnalysis.ExperimentalAttribute";
+    private const string ObsoleteAttribute = "System.ObsoleteAttribute";
+    private const string CompilerFeatureRequiredAttribute = "System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute";
+
+    // What [Experimental] and [Obsolete] say about a symbol. A member inherits what its type says.
+    private sealed record Stability(string? Experimental, string? Obsolete, bool? ObsoleteIsError)
+    {
+        public Stability Under(Stability outer) => new(Experimental ?? outer.Experimental,
+            Obsolete ?? outer.Obsolete, Obsolete is null ? outer.ObsoleteIsError : ObsoleteIsError);
+    }
     private readonly MetadataNames _names = new(reader);
     private readonly int? _memorySafetyRules = PeMetadata.MemorySafetyRulesVersion(reader);
+
+    private Stability StabilityOf(IEnumerable<CustomAttributeHandleCollection> collections)
+    {
+        var attributes = collections.SelectMany(collection => collection).Select(reader.GetCustomAttribute)
+            .Select(attribute => (Name: _names.Method(attribute.Constructor).Type, Attribute: attribute)).ToArray();
+        string? experimental = null, obsolete = null;
+        bool? error = null;
+        // The compiler adds [Obsolete(..., error: true)] next to [CompilerFeatureRequired] to keep older
+        // compilers away from ref structs and required members. That is no statement about the API.
+        var compilerGate = attributes.Any(item => item.Name == CompilerFeatureRequiredAttribute);
+        foreach (var (name, attribute) in attributes)
+        {
+            if (name == ExperimentalAttribute)
+                experimental = attribute.DecodeValue(this).FixedArguments is [{ Value: string id }, ..] ? id : "";
+            else if (name == ObsoleteAttribute && !compilerGate)
+            {
+                var arguments = attribute.DecodeValue(this).FixedArguments;
+                obsolete = arguments is [{ Value: string message }, ..] ? message : "";
+                error = arguments is [_, { Value: true }] ? true : null;
+            }
+        }
+        return new(experimental, obsolete, error);
+    }
+
+    private Stability StabilityOf(TypeDefinitionHandle handle)
+    {
+        var type = reader.GetTypeDefinition(handle);
+        var own = StabilityOf([type.GetCustomAttributes()]);
+        return type.GetDeclaringType().IsNil ? own : own.Under(StabilityOf(type.GetDeclaringType()));
+    }
 
     public IReadOnlyList<ApiType> Read(string pattern)
     {
@@ -46,10 +86,11 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             var type = reader.GetTypeDefinition(handle);
             var context = new Context(Names(type.GetGenericParameters()), []);
             var baseType = type.BaseType.IsNil ? null : Type(type.BaseType, context);
-            var members = Members(type, context, extensionOf: null);
+            var stability = StabilityOf(handle);
+            var members = Members(type, context, extensionOf: null, stability);
             // C# 14 extension blocks compile to a nested grouping type whose members carry the declarations.
             foreach (var nested in type.GetNestedTypes().Where(IsExtensionGrouping))
-                members.AddRange(ExtensionMembers(reader.GetTypeDefinition(nested)));
+                members.AddRange(ExtensionMembers(reader.GetTypeDefinition(nested), stability));
             var kind = (type.Attributes & TypeAttributes.Interface) != 0 ? "interface" : baseType switch
             {
                 "System.Enum" => "enum", "System.ValueType" => "struct", "System.MulticastDelegate" => "delegate", _ => "class"
@@ -68,13 +109,17 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
                 UnionCases = attributes.Contains("System.Runtime.CompilerServices.UnionAttribute") ? UnionCases(type, context) : null,
                 Layout = layout,
                 Notes = layout?.StartsWith("extended", StringComparison.Ordinal) == true
-                    ? ExtendedLayoutNotes(type, layout, attributes.Contains(ByRefLikeAttribute)) : []
+                    ? ExtendedLayoutNotes(type, layout, attributes.Contains(ByRefLikeAttribute)) : [],
+                Experimental = stability.Experimental,
+                Obsolete = stability.Obsolete,
+                ObsoleteIsError = stability.ObsoleteIsError
             });
         }
         return result.OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
     }
 
-    private List<ApiMember> Members(TypeDefinition type, Context typeContext, Func<CustomAttributeHandleCollection, Extension>? extensionOf)
+    private List<ApiMember> Members(TypeDefinition type, Context typeContext, Func<CustomAttributeHandleCollection, Extension>? extensionOf,
+        Stability ofType)
     {
         var members = new List<ApiMember>();
         var accessorMethods = new HashSet<MethodDefinitionHandle>();
@@ -98,7 +143,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             members.Add(Member(reader.GetString(property.Name), "property", visible.Select(h => reader.GetMethodDefinition(h).Attributes),
                 signature.ReturnType.Text, parameters, [], descriptions,
                 RequiresUnsafe([property.GetCustomAttributes(), .. visible.Select(h => reader.GetMethodDefinition(h).GetCustomAttributes())]),
-                extension));
+                extension, StabilityOf([property.GetCustomAttributes()]).Under(ofType)));
         }
         foreach (var eventHandle in type.GetEvents())
         {
@@ -116,7 +161,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             members.Add(Member(reader.GetString(definition.Name), "event", visible.Select(h => reader.GetMethodDefinition(h).Attributes),
                 Type(definition.Type, context), [], [], descriptions,
                 RequiresUnsafe([definition.GetCustomAttributes(), .. visible.Select(h => reader.GetMethodDefinition(h).GetCustomAttributes())]),
-                extension));
+                extension, StabilityOf([definition.GetCustomAttributes()]).Under(ofType)));
         }
         foreach (var methodHandle in type.GetMethods())
         {
@@ -129,7 +174,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             members.Add(Member(nameOfMethod, nameOfMethod is ".ctor" or ".cctor" ? "constructor" : "method", [method.Attributes],
                 signature.ReturnType.Text, Parameters(signature.ParameterTypes, method.GetParameters()),
                 Generics(method.GetGenericParameters(), methodContext), [], RequiresUnsafe([method.GetCustomAttributes()]),
-                extension));
+                extension, StabilityOf([method.GetCustomAttributes()]).Under(ofType)));
         }
         foreach (var fieldHandle in type.GetFields())
         {
@@ -144,10 +189,14 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             var modifier = (requiresUnsafe == true ? "unsafe " : "") + ((field.Attributes & FieldAttributes.Literal) != 0 ? "const "
                 : (field.Attributes & FieldAttributes.InitOnly) != 0 ? "readonly " : "");
             var constant = Constant(field.GetDefaultValue());
+            var fieldStability = StabilityOf([field.GetCustomAttributes()]).Under(ofType);
             members.Add(new(fieldName, "field", accessibility, isStatic, fieldType, [], [], [],
                 $"{accessibility} {(isStatic ? "static " : "")}{modifier}{fieldType} {fieldName}" + (constant is null ? "" : " = " + constant))
             {
-                RequiresUnsafe = requiresUnsafe
+                RequiresUnsafe = requiresUnsafe,
+                Experimental = fieldStability.Experimental,
+                Obsolete = fieldStability.Obsolete,
+                ObsoleteIsError = fieldStability.ObsoleteIsError
             });
         }
         return members;
@@ -155,12 +204,12 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
 
     // Members of an extension grouping type. The grouping type uses compiler-internal type parameter
     // names; each member's marker type carries the block's own type parameters, constraints and receiver.
-    private IEnumerable<ApiMember> ExtensionMembers(TypeDefinition grouping)
+    private IEnumerable<ApiMember> ExtensionMembers(TypeDefinition grouping, Stability ofType)
     {
         var fallback = new Extension(new Context(Names(grouping.GetGenericParameters()), []), null, []);
         var markers = grouping.GetNestedTypes().Select(reader.GetTypeDefinition)
             .ToDictionary(marker => reader.GetString(marker.Name), StringComparer.Ordinal);
-        return Members(grouping, fallback.Context, attributes =>
+        return Members(grouping, fallback.Context, ofType: ofType, extensionOf: attributes =>
         {
             foreach (var attribute in attributes.Select(reader.GetCustomAttribute))
             {
@@ -424,7 +473,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
 
     private ApiMember Member(string name, string kind, IEnumerable<MethodAttributes> attributes, string type,
         IReadOnlyList<DeclaredParameter> parameters, IReadOnlyList<ApiGenericParameter> generics, IReadOnlyList<string> accessors,
-        bool? requiresUnsafe, Extension? extension)
+        bool? requiresUnsafe, Extension? extension, Stability stability)
     {
         var flags = attributes.ToArray();
         var accessibility = flags.Any(f => (f & MethodAttributes.MemberAccessMask) == MethodAttributes.Public) ? "public"
@@ -445,6 +494,9 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         return new(name, kind, accessibility, isStatic, type, parameters.Select(p => p.Report).ToArray(), generics, accessors, signature)
         {
             RequiresUnsafe = requiresUnsafe,
+            Experimental = stability.Experimental,
+            Obsolete = stability.Obsolete,
+            ObsoleteIsError = stability.ObsoleteIsError,
             Receiver = extension?.Receiver?.Report,
             ExtensionGenericParameters = extension?.GenericParameters is { Count: > 0 } blockGenerics ? blockGenerics : null
         };

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.14.0
+
+* `ref api`, `ref api --since` and `ref assembly --type` mark experimental and obsolete APIs. A declaration
+  carries `[experimental <diagnostic ID>]` or `[obsolete: <message>]` (`[obsolete error: ...]` when its use is an
+  error) in front, and a member also carries what its type says. `--since` reports a type or member that stops
+  being experimental. JSON has the new fields `experimental`, `obsolete` and `obsoleteIsError` on types and
+  members. The `[Obsolete]` the compiler adds for ref structs and required members is not reported.
+* `ref api` also reads an assembly that the package's build files reference for the selected framework: a
+  `<Reference>` item with a `HintPath` beside the `.targets` or `.props` file under `build/` or
+  `buildTransitive/`. MSTest.TestFramework delivers `MSTest.TestFramework.Extensions.dll` to .NET 8 and 9 this
+  way, so 0.13.0 missed its types. The listing names the build file that references the assembly.
+
 ## 0.13.0
 
 * Add `ref api <package> [version]`. It downloads a package version from nuget.org, or reads a `.nupkg` file,

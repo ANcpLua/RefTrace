@@ -165,7 +165,8 @@ version it takes the newest listed stable release; `--prerelease` takes the newe
 It reads the newest .NET framework folder of the package unless `--framework` names another, and prefers a
 reference assembly under `ref/` to the implementation under `lib/`. The output is a Markdown document with one
 declaration per line in a fixed order, so saving it per version and diffing two files shows what changed.
-`--since` computes that difference by type.
+`--since` computes that difference by type. An experimental or obsolete type or member has
+`[experimental <diagnostic ID>]` or `[obsolete: <message>]` in front of its declaration.
 
 Look inside a DLL:
 

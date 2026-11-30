@@ -39,6 +39,12 @@ public sealed record ApiMember(string Name, string Kind, string Accessibility, b
     // [RequiresUnsafe]: true; false when the module uses memory-safety rules 2 and the member is unmarked;
     // null when the module records no memory-safety rules, so the absence of the marker says nothing.
     public bool? RequiresUnsafe { get; init; }
+    // [Experimental]: its diagnostic ID, on the member or on a type that contains it; null when unmarked.
+    public string? Experimental { get; init; }
+    // [Obsolete]: its message, empty when it has none; null when unmarked. A compiler-required marker
+    // (ref structs, required members) is not reported.
+    public string? Obsolete { get; init; }
+    public bool? ObsoleteIsError { get; init; }
 }
 public sealed record ApiType(string Name, string Kind, IReadOnlyList<ApiGenericParameter> GenericParameters,
     string? BaseType, IReadOnlyList<string> Interfaces, IReadOnlyList<ApiMember> Members)
@@ -50,6 +56,10 @@ public sealed record ApiType(string Name, string Kind, IReadOnlyList<ApiGenericP
     public IReadOnlyList<string>? UnionCases { get; init; }
     public string? Layout { get; init; }
     public IReadOnlyList<string> Notes { get; init; } = [];
+    // As on ApiMember; a nested type carries the marker of the type that contains it.
+    public string? Experimental { get; init; }
+    public string? Obsolete { get; init; }
+    public bool? ObsoleteIsError { get; init; }
 }
 public sealed record AssemblyReport(
     string SourcePath, AssemblyIdentity Identity, string ModuleVersionId,

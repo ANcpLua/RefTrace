@@ -15,7 +15,8 @@ public sealed record PackageRelease(string Version, bool Listed, string? Publish
 // A package file and where it came from. Published and Listed are null for a local file.
 public sealed record PackageFile(string Source, byte[] Bytes, string? Published = null, bool? Listed = null);
 
-public sealed record PackageEntry(string Path, byte[] Bytes);
+// ReferencedBy names the package's build file whose <Reference> item brings the assembly in; null for lib/ and ref/.
+public sealed record PackageEntry(string Path, byte[] Bytes, string? ReferencedBy = null);
 
 public sealed record PackageContents(string Id, string Version, string Sha256, string Framework,
     IReadOnlyList<string> Frameworks, IReadOnlyList<PackageEntry> Assemblies);
@@ -178,7 +179,8 @@ public sealed class PackageFeed : IDisposable
 public static class PackageArchive
 {
     // Picks one framework folder and, for each DLL name in it, the reference assembly under ref/ when the
-    // package has one, otherwise the implementation under lib/. Satellite and native folders are not read.
+    // package has one, otherwise the implementation under lib/, plus assemblies its build files reference for
+    // that framework. Satellite and native folders are not read.
     public static PackageContents Read(byte[] package, string source, string? framework = null)
     {
         try
@@ -205,13 +207,58 @@ public static class PackageArchive
             var assemblies = libraries.Where(item => string.Equals(item.Parts[1], selected, StringComparison.OrdinalIgnoreCase))
                 .GroupBy(item => item.Parts[2], StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.OrderBy(item => item.Parts[0] == "ref" ? 0 : 1).First().Entry)
-                .OrderBy(entry => entry.FullName, StringComparer.Ordinal)
-                .Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))).ToArray();
-            return new(id, version, Convert.ToHexStringLower(SHA256.HashData(package)), selected, frameworks, assemblies);
+                .Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))).ToList();
+            assemblies.AddRange(BuildReferences(archive, selected, assemblies, source));
+            return new(id, version, Convert.ToHexStringLower(SHA256.HashData(package)), selected, frameworks,
+                assemblies.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray());
         }
         catch (InvalidDataException)
         {
             throw new InspectionException("invalid-artifact", "The file is not a NuGet package: it is no readable zip archive.", source);
+        }
+    }
+
+    // A package can hand a consumer an assembly through its build files instead of lib/: a <Reference> item
+    // with a HintPath next to the .targets or .props file. MSTest.TestFramework does this for
+    // MSTest.TestFramework.Extensions.dll on net8.0 and net9.0. Conditions in the build file can select another
+    // copy (a platform subfolder); the copy beside the build file is the one read here. Task assemblies
+    // (<UsingTask>) are not references and stay out.
+    private static IEnumerable<PackageEntry> BuildReferences(ZipArchive archive, string framework,
+        IReadOnlyCollection<PackageEntry> selected, string source)
+    {
+        var taken = selected.Select(entry => entry.Path[(entry.Path.LastIndexOf('/') + 1)..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var files = archive.Entries.ToDictionary(entry => entry.FullName, StringComparer.OrdinalIgnoreCase);
+        foreach (var folder in new[] { "buildTransitive", "build" })
+        {
+            var prefix = folder + "/" + framework + "/";
+            var buildFiles = archive.Entries.Where(entry => entry.FullName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    && !entry.FullName[prefix.Length..].Contains('/', StringComparison.Ordinal)
+                    && (entry.FullName.EndsWith(".targets", StringComparison.OrdinalIgnoreCase)
+                        || entry.FullName.EndsWith(".props", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(entry => entry.FullName, StringComparer.Ordinal);
+            foreach (var buildFile in buildFiles)
+            {
+                XDocument document;
+                try
+                {
+                    using var stream = buildFile.Open();
+                    document = XDocument.Load(stream);
+                }
+                catch (XmlException)
+                {
+                    continue;
+                }
+                foreach (var reference in document.Descendants().Where(element => element.Name.LocalName == "Reference"))
+                {
+                    var hint = reference.Elements().FirstOrDefault(element => element.Name.LocalName == "HintPath")?.Value
+                        ?? reference.Attribute("Include")?.Value ?? "";
+                    var name = hint[(hint.LastIndexOfAny(['/', '\\', ')']) + 1)..].Trim();
+                    if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || !taken.Add(name)) continue;
+                    var directory = buildFile.FullName[..(buildFile.FullName.LastIndexOf('/') + 1)];
+                    if (files.TryGetValue(directory + name, out var assembly))
+                        yield return new(assembly.FullName, Bytes(assembly, source), buildFile.FullName);
+                }
+            }
         }
     }
 

@@ -179,6 +179,37 @@ public sealed class PackageApiTests(TestContext context)
     }
 
     [TestMethod]
+    public void Archive_IncludesAssembliesThatTheBuildFilesReference()
+    {
+        const string references = """
+            <Project>
+              <PropertyGroup><Root>$(MSBuildThisFileDirectory)</Root></PropertyGroup>
+              <ItemGroup>
+                <Reference Include="Extra"><HintPath>$(Root)Extra.dll</HintPath></Reference>
+                <Reference Include="Demo"><HintPath>$(MSBuildThisFileDirectory)Demo.dll</HintPath></Reference>
+                <Reference Include="Absent"><HintPath>$(Root)Absent.dll</HintPath></Reference>
+              </ItemGroup>
+              <UsingTask TaskName="Pack" AssemblyFile="$(MSBuildThisFileDirectory)Tasks.dll" />
+            </Project>
+            """;
+        var package = Package("Demo", "1.0.0",
+            ("lib/net10.0/Demo.dll", Fixture), ("lib/netstandard2.0/Demo.dll", Fixture),
+            ("buildTransitive/net10.0/Demo.targets", Encoding.UTF8.GetBytes(references)),
+            ("buildTransitive/net10.0/Extra.dll", Model), ("buildTransitive/net10.0/Demo.dll", Model),
+            ("buildTransitive/net10.0/Tasks.dll", Model), ("buildTransitive/net10.0/winui/Extra.dll", Model),
+            ("build/net10.0/Broken.props", "<Project"u8.ToArray()));
+
+        var contents = PackageArchive.Read(package, "demo.nupkg");
+        // The lib copy of Demo.dll wins, the task assembly and the platform subfolder stay out.
+        CollectionAssert.AreEqual(new[] { "buildTransitive/net10.0/Extra.dll", "lib/net10.0/Demo.dll" },
+            contents.Assemblies.Select(entry => entry.Path).ToArray());
+        Assert.AreEqual("buildTransitive/net10.0/Demo.targets", contents.Assemblies[0].ReferencedBy);
+        Assert.IsNull(contents.Assemblies[1].ReferencedBy);
+        // Another framework folder has no build files of its own.
+        Assert.HasCount(1, PackageArchive.Read(package, "demo.nupkg", "netstandard2.0").Assemblies);
+    }
+
+    [TestMethod]
     public void Archive_WithoutAssembliesOrZipStructure_IsRejected()
     {
         var tools = Assert.ThrowsExactly<InspectionException>(() =>
@@ -207,6 +238,10 @@ public sealed class PackageApiTests(TestContext context)
         Assert.IsGreaterThan(0, heading);
         CollectionAssert.AreEqual(new[] { "", "```text" }, lines[(heading + 1)..(heading + 3)]);
         Assert.StartsWith("sealed class RefTrace.LanguageFixture.Outcomes`1+Result`1<TOuter, TInner> : ", lines[heading + 3]);
+        // Stability markers stand in front of the declaration and of every member the type contains.
+        Assert.Contains("[experimental FIX001] sealed class RefTrace.LanguageFixture.Preview", lines);
+        Assert.Contains("[experimental FIX001] public System.Void Member()", lines);
+        Assert.Contains("[obsolete: Use Current instead.] public System.Void Old()", lines);
         // Types appear in ordinal order.
         var types = lines.Where(line => line.StartsWith("### ", StringComparison.Ordinal)).ToArray();
         CollectionAssert.AreEqual(types.Order(StringComparer.Ordinal).ToArray(), types);
@@ -300,6 +335,30 @@ public sealed class PackageApiTests(TestContext context)
         var change = repeated.Single();
         Assert.AreEqual("N.T (B)", change.Name);
         CollectionAssert.AreEqual(new[] { "public System.Void M()" }, change.Removed.ToArray());
+    }
+
+    [TestMethod]
+    public void Compare_StabilityChangesShowOnceWhereTheyWereDeclared()
+    {
+        ApiType Marked(string? ofType, string? ofMember) => new("N.T", "class", [], null, [],
+            [new ApiMember("M", "method", "public", false, "System.Void", [], [], [], "public System.Void M()") { Experimental = ofMember ?? ofType },
+             new ApiMember("Keep", "method", "public", false, "System.Void", [], [], [], "public System.Void Keep()") { Experimental = ofType }])
+        {
+            Experimental = ofType
+        };
+
+        // A type that stops being experimental: its declaration changes, its members are not repeated.
+        var graduated = ApiComparison.Compare([Assembly("A", Marked("EXP1", null))], [Assembly("A", Marked(null, null))]).Single();
+        Assert.AreEqual("[experimental EXP1] class N.T", graduated.Before);
+        Assert.AreEqual("class N.T", graduated.After);
+        Assert.IsEmpty(graduated.Removed);
+        Assert.IsEmpty(graduated.Added);
+
+        // A member that stops being experimental in a stable type: one removed and one added line.
+        var member = ApiComparison.Compare([Assembly("A", Marked(null, "EXP2"))], [Assembly("A", Marked(null, null))]).Single();
+        Assert.AreEqual(member.Before, member.After);
+        CollectionAssert.AreEqual(new[] { "[experimental EXP2] public System.Void M()" }, member.Removed.ToArray());
+        CollectionAssert.AreEqual(new[] { "public System.Void M()" }, member.Added.ToArray());
     }
 
     [TestMethod]

@@ -143,4 +143,41 @@ public sealed class LanguageMetadataTests
         Assert.IsNull(report.MemorySafetyRulesVersion);
         Assert.IsTrue(report.Types.Single().Members.All(m => m.RequiresUnsafe is null));
     }
+
+    [TestMethod]
+    public void Stability_ExperimentalAndObsoleteMarkersAreReadFromTypesAndMembers()
+    {
+        var report = Read();
+        var preview = Type(report, "Preview");
+        Assert.AreEqual("FIX001", preview.Experimental);
+        Assert.AreEqual("[experimental FIX001] sealed class RefTrace.LanguageFixture.Preview", ApiText.Declaration(preview));
+        // A member and a nested type carry what the containing type says.
+        Assert.AreEqual("[experimental FIX001] public System.Void Member()", ApiText.Line(preview.Members.Single(m => m.Name == "Member")));
+        Assert.AreEqual("FIX001", Type(report, "Preview+Nested").Experimental);
+
+        var stable = Type(report, "Stable");
+        Assert.IsNull(stable.Experimental);
+        Assert.IsNull(stable.Obsolete);
+        string Line(string name) => ApiText.Line(stable.Members.Single(m => m.Name == name));
+        Assert.AreEqual("[experimental FIX002] public System.Void Trial()", Line("Trial"));
+        Assert.AreEqual("[obsolete: Use Current instead.] public System.Void Old()", Line("Old"));
+        Assert.AreEqual("[obsolete error: Removed. See the notes.] public System.Int32 Gone { get:public; set:public; }", Line("Gone"));
+        Assert.AreEqual("[obsolete] public System.Int32 Plain", Line("Plain"));
+        Assert.AreEqual("public System.Void Current()", Line("Current"));
+        Assert.IsTrue(stable.Members.Single(m => m.Name == "Gone").ObsoleteIsError);
+        Assert.IsNull(stable.Members.Single(m => m.Name == "Old").ObsoleteIsError);
+    }
+
+    [TestMethod]
+    public void Stability_CompilerRequiredObsoleteMarkersAreNotApiStatements()
+    {
+        var report = Read();
+        // required members put [Obsolete(error: true)] and [CompilerFeatureRequired] on the constructor; a ref struct gets both on the type.
+        var constructor = Type(report, "Stable").Members.Single(m => m.Kind == "constructor");
+        Assert.IsNull(constructor.Obsolete);
+        Assert.AreEqual("public System.Void .ctor()", ApiText.Line(constructor));
+        var window = Type(report, "Window");
+        Assert.IsNull(window.Obsolete);
+        CollectionAssert.Contains(window.Modifiers.ToArray(), "ref");
+    }
 }

@@ -166,9 +166,17 @@ does not establish AOT compatibility.
   bytes are not verified against a signature; the report carries their SHA-256 and the URL they came from.
   From the package it reads one framework folder: the one named with `--framework`, otherwise the newest
   platform-neutral .NET, then .NET Standard, then .NET Framework. For each DLL name it reads the reference
-  assembly under `ref/` when there is one, otherwise the DLL under `lib/`. Satellite assemblies, `runtimes/`,
-  `tools/` and `analyzers/` are not read, and a native DLL is skipped. The API is what the metadata declares as
-  public or protected; it says nothing about behavior. `--since` matches types by name across the assemblies of
+  assembly under `ref/` when there is one, otherwise the DLL under `lib/`. It adds an assembly that a
+  `.targets` or `.props` file in `build/<framework>/` or `buildTransitive/<framework>/` references with a
+  `<Reference>` item and a `HintPath`, taking the copy beside that file; a condition in the file can select
+  another copy, which only an MSBuild evaluation of the consuming project can tell. Task assemblies
+  (`<UsingTask>`), satellite assemblies, `runtimes/`, `tools/` and `analyzers/` are not read, and a native DLL
+  is skipped. The API is what the metadata declares as
+  public or protected; it says nothing about behavior. `[Experimental]` and `[Obsolete]` are read from the
+  type or member they stand on: the listing prints `[experimental <diagnostic ID>]` and `[obsolete: <message>]`
+  (`[obsolete error: ...]` when a use is an error) in front, and repeats a type's marker on its members and
+  nested types. The `[Obsolete]` that the compiler adds together with `[CompilerFeatureRequired]`, for ref
+  structs and required members, is left out. Other attributes are not shown. `--since` matches types by name across the assemblies of
   a version and members by their whole signature, so a changed signature is one removed and one added line,
   and a type that moved to another assembly of the same package is no change. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
@@ -368,7 +376,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.13.0 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version 0.14.0 --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 

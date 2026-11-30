@@ -99,7 +99,7 @@ internal static class TerminalRenderer
                 {
                     var tree = new Tree(Text(CliApplication.DescribeType(type)));
                     foreach (var member in type.Members)
-                        tree.AddNode(Text(member.Signature));
+                        tree.AddNode(Text(ApiText.Line(member)));
                     foreach (var note in type.Notes)
                         tree.AddNode(new Text("note: " + note, new Style(foreground: Color.Yellow)));
                     console.Write(tree);

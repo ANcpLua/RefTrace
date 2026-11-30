@@ -93,7 +93,7 @@ internal sealed class PackageApiReader(PackageFeed feed, string source, string? 
             {
                 var report = AssemblyInspector.Read(stream, entry.Path, typePattern);
                 assemblies.Add(new(entry.Path, report.Identity, report.TargetFramework, report.InformationalVersion,
-                    report.IsReferenceAssembly, report.Types));
+                    report.IsReferenceAssembly, report.Types) { ReferencedBy = entry.ReferencedBy });
             }
             // A native DLL next to the managed ones declares no API.
             catch (Exception exception) when (exception is BadImageFormatException or InspectionException { Code: "unsupported-artifact" })
@@ -129,11 +129,12 @@ internal static class ApiMarkdown
             lines.AddRange(["", "## " + assembly.Path, "",
                 $"Assembly {assembly.Identity.Name}, Version={assembly.Identity.Version}"
                 + (assembly.InformationalVersion is null ? "" : $", informational version {assembly.InformationalVersion}")
-                + (assembly.IsReferenceAssembly ? ", reference assembly" : "") + $"; {Count(assembly.Types.Count, "type")}."]);
+                + (assembly.IsReferenceAssembly ? ", reference assembly" : "") + $"; {Count(assembly.Types.Count, "type")}."
+                + (assembly.ReferencedBy is null ? "" : $" Referenced through {assembly.ReferencedBy}; a condition there can select another copy.")]);
             foreach (var type in assembly.Types)
             {
                 lines.AddRange(["", "### " + Heading(type.Name), "", "```text", ApiText.Declaration(type)]);
-                lines.AddRange(type.Members.Select(member => member.Signature));
+                lines.AddRange(type.Members.Select(ApiText.Line));
                 lines.AddRange(type.Notes.Select(note => "note: " + note));
                 lines.Add("```");
             }

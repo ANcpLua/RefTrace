@@ -400,7 +400,7 @@ public static partial class CliApplication
         foreach (var type in report.Types)
         {
             lines.Add($"Type: {DescribeType(type)}");
-            lines.AddRange(type.Members.Select(m => $"  {m.Signature}"));
+            lines.AddRange(type.Members.Select(m => $"  {ApiText.Line(m)}"));
             lines.AddRange(type.Notes.Select(note => $"  note: {note}"));
         }
         return string.Join(Environment.NewLine, lines);
