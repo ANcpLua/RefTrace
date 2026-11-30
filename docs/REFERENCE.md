@@ -321,9 +321,8 @@ dotnet test --solution RefTrace.slnx -c Release --report-trx
 dotnet run --project src/RefTrace.Cli -- --help
 ```
 
-`dotnet run --project src/RefTrace.Cli -- …` runs the code in the working tree. `dotnet tool run ref` runs the
-release pinned in `dotnet-tools.json`, not your changes; `make audit` uses it to review this repository's packages.
-`make audit-source` reviews them with a Release build of the working tree.
+`dotnet run --project src/RefTrace.Cli -- …` and `make audit` run the code in the working tree; an installed `ref`
+is a published release, not your changes.
 
 Layout:
 
