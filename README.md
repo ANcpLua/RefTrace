@@ -84,7 +84,8 @@ What a result establishes:
 
 ## Use it from a coding agent
 
-Put the cases your repository cares about into its `AGENTS.md`, for example:
+Put the cases your repository cares about into its `CLAUDE.md`, which Claude Code reads (`AGENTS.md` for
+agents that read that file), for example:
 
 ```markdown
 ## Dependencies and binaries: ask `ref`
