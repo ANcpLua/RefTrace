@@ -115,11 +115,8 @@ repository is also its plugin marketplace.
   the GitHub repository `ANcpLua/RefTrace`, and choose **Add** on **Debug trace**. In **Manage
   marketplaces → RefTrace**, turn on **Sync automatically**. The synced commit identifies the copy
   Claude is serving.
-- In Codex, symlink `plugins/debug-trace/skills/debug-trace` from your checkout to
-  `~/.agents/skills/debug-trace`. Updating that checkout updates the linked skill.
 
-The maintainer’s Mac publisher records each verified release of the private ChatGPT `debug-trace` plugin in
-`cloud/releases.json`. The plugin and the RefTrace NuGet tool have independent version numbers.
+The plugin and the RefTrace NuGet tool have independent version numbers.
 
 ## Examples
 
