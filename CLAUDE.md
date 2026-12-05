@@ -12,4 +12,9 @@ technical reference and the source layout.
 - `main` takes changes only through a pull request; a GitHub ruleset refuses a direct push. This
   repository is the claude.ai marketplace of the debug-trace plugin, and claude.ai syncs it when a pull
   request merges (3 s on 2026-12-01), not on a push (`e212ccf` was not synced 15 minutes later).
+- Whoever merges tells Alexander at once, because open sessions keep the old plugin until Alexander
+  reloads them with `/reload-plugins`. Then run `git pull --ff-only` in `~/RiderProjects/RefTrace`:
+  agy reads the debug-trace skill from that clone's files through `~/.gemini/config/skills.json`
+  (read 2026-12-05). For the same reason, work on a branch in a worktree and leave that clone on a
+  clean `main`.
 - Releases follow `docs/PUBLISHING.md`.
