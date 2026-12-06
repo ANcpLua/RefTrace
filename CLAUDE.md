@@ -17,4 +17,8 @@ technical reference and the source layout.
   agy reads the debug-trace skill from that clone's files through `~/.gemini/config/skills.json`
   (read 2026-12-05). For the same reason, work on a branch in a worktree and leave that clone on a
   clean `main`.
+- Gemini Web has no marketplace sync (2026-12-06). A merge that changes `plugins/debug-trace/skills` runs
+  `.github/workflows/gemini-web-export.yml`; its `gemini-web-skills` artifact holds `debug-trace.zip` for
+  Gemini Web's More > Replace skill. It uses the exporter of `ANcpLua/claude-skills` at the commit in
+  `EXPORTER_SHA`; raise that pin when that exporter changes.
 - Releases follow `docs/PUBLISHING.md`.

@@ -1,0 +1,64 @@
+name: Export debug-trace for Gemini Web
+
+# Gemini Web has no marketplace sync (2026-12-06): a changed skill reaches it only through the skill's
+# More > Replace skill. On every push to main that changes the debug-trace skill, this exports it with the
+# exporter of ANcpLua/claude-skills, which holds the measured Gemini Web upload rules, and uploads the zip
+# as the gemini-web-skills artifact. The exporter is pinned to a claude-skills commit; raise the pin when
+# that exporter changes (claude-skills .github/workflows/gemini-web-export.yml runs on such a change).
+on:
+  push:
+    branches: [main]
+    paths:
+      - plugins/debug-trace/skills/**
+      - .github/workflows/gemini-web-export.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gemini-web-export-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EXPORTER_REPO: ANcpLua/claude-skills
+  EXPORTER_SHA: 42c9b9a2b7b53d3e028d2dec42a95348116a24d2  # claude-skills main on 2026-12-06 (pull request 50)
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.EXPORTER_REPO }}
+          ref: ${{ env.EXPORTER_SHA }}
+          path: .exporter
+          persist-credentials: false
+      - name: Export for Gemini Web
+        run: |
+          python3 .exporter/scripts/export_gemini_web.py \
+            --skills-root "$GITHUB_WORKSPACE/plugins/debug-trace/skills" --skills debug-trace \
+            --output "$RUNNER_TEMP/gemini-web-skills" --manifest "$RUNNER_TEMP/gemini-web-skills/manifest.json" \
+            --wrap-examples --drop-harnesses --zip
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gemini-web-skills
+          path: |
+            ${{ runner.temp }}/gemini-web-skills/debug-trace.zip
+            ${{ runner.temp }}/gemini-web-skills/manifest.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Summary
+        run: |
+          python3 - "$RUNNER_TEMP/gemini-web-skills/manifest.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, os, sys
+          s = json.load(open(sys.argv[1]))["skills"][0]
+          print("## debug-trace for Gemini Web\n")
+          print("Download the `gemini-web-skills` artifact of this run. In Gemini Web, open Skills, then "
+                "debug-trace > More > Replace skill, and upload `debug-trace.zip`.\n")
+          print(f"RefTrace `{os.environ['GITHUB_SHA'][:7]}`, exporter `{os.environ['EXPORTER_SHA'][:7]}`: "
+                f"{s['exportedFiles']} of {s['sourceFiles']} files, {len(s['danglingLinks'])} dangling links.")
+          PY
