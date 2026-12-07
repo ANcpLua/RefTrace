@@ -22,7 +22,6 @@ technical reference and the source layout.
   `.github/workflows/gemini-web-export.yml`; its `gemini-web-skills` artifact holds `debug-trace.zip` for
   Gemini Web's More > Replace skill. It uses the exporter of `ANcpLua/claude-skills` at the commit in
   `EXPORTER_SHA`; raise that pin when that exporter changes.
-  Measured 2026-12-06: Replace skill took that `debug-trace.zip` (run 47664134129) although the upload
-  dialog lists only PDF, CSV, PY, TXT and MD files and folders, kept one copy and showed `SKILL.md` as on
-  `main`.
+  How Gemini Web takes the zip, including the Install it needs after Replace: `ANcpLua/claude-skills`
+  README, section "Exporting skills for Gemini Web".
 - Releases follow `docs/PUBLISHING.md`.

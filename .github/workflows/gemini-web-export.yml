@@ -58,7 +58,8 @@ jobs:
           s = json.load(open(sys.argv[1]))["skills"][0]
           print("## debug-trace for Gemini Web\n")
           print("Download the `gemini-web-skills` artifact of this run. In Gemini Web, open Skills, then "
-                "debug-trace > More > Replace skill, and upload `debug-trace.zip`.\n")
+                "debug-trace > More > Replace skill, upload `debug-trace.zip`, then debug-trace > More > Install, "
+                "because Replace takes it out of Installed. Reload after about 10 seconds to see the change.\n")
           print(f"RefTrace `{os.environ['GITHUB_SHA'][:7]}`, exporter `{os.environ['EXPORTER_SHA'][:7]}`: "
                 f"{s['exportedFiles']} of {s['sourceFiles']} files, {len(s['danglingLinks'])} dangling links.")
           PY
