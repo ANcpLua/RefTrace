@@ -57,7 +57,10 @@ jobs:
           import json, os, sys
           s = json.load(open(sys.argv[1]))["skills"][0]
           print("## debug-trace for Gemini Web\n")
-          print("Download the `gemini-web-skills` artifact of this run. In Gemini Web, open Skills, then "
+          print("On Alexander's Mac, a Claude Code session with Claude in Chrome syncs this via the Mac skill "
+                "`gemini-web-skill-sync` (it hashes Gemini Web's copy, replaces it if stale, and verifies; "
+                "`agy` mails a Claude Code session with `Report to:`).\n")
+          print("Manual fallback: download the `gemini-web-skills` artifact of this run. In Gemini Web, open Skills, then "
                 "debug-trace > More > Replace skill, upload `debug-trace.zip`, then debug-trace > More > Install, "
                 "because Replace takes it out of Installed. Reload after about 10 seconds to see the change.\n")
           print(f"RefTrace `{os.environ['GITHUB_SHA'][:7]}`, exporter `{os.environ['EXPORTER_SHA'][:7]}`: "

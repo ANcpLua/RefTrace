@@ -16,12 +16,16 @@ technical reference and the source layout.
   restart; new sessions load the new version. `/reload-plugins` did not switch a running session to
   a new synced version on 2026-11-28 nor on 2026-12-07 (Claude Code 2.1.337). Then run `git pull --ff-only` in `~/RiderProjects/RefTrace`:
   agy reads the debug-trace skill from that clone's files through `~/.gemini/config/skills.json`
-  (read 2026-12-05). For the same reason, work on a branch in a worktree and leave that clone on a
-  clean `main`.
+  (read 2026-12-08). For the same reason, work on a branch in a worktree and leave that clone on a
+  clean `main`. When `debug-trace` changed, sync Gemini Web through the Mac skill
+  `gemini-web-skill-sync` (Claude in Chrome; `agy` has no browser, so Neon mails a Claude Code
+  session with `Report to:`).
 - Gemini Web has no marketplace sync (2026-12-06). A merge that changes `plugins/debug-trace/skills` runs
   `.github/workflows/gemini-web-export.yml`; its `gemini-web-skills` artifact holds `debug-trace.zip` for
-  Gemini Web's More > Replace skill. It uses the exporter of `ANcpLua/claude-skills` at the commit in
+  Gemini Web's More > Replace skill. On the Mac, a Claude Code session with Claude in Chrome runs
+  Replace and Install via the Mac skill `gemini-web-skill-sync` (`agy` mails a Claude Code session with
+  `Report to:`). The workflow uses the exporter of `ANcpLua/claude-skills` at the commit in
   `EXPORTER_SHA`; raise that pin when that exporter changes.
-  How Gemini Web takes the zip, including the Install it needs after Replace: `ANcpLua/claude-skills`
-  README, section "Exporting skills for Gemini Web".
+  How Gemini Web takes the zip, including the Install it needs after Replace and the `gemini-web-skill-sync`
+  automation: `ANcpLua/claude-skills` README, section "Exporting skills for Gemini Web".
 - Releases follow `docs/PUBLISHING.md`.
