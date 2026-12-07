@@ -145,7 +145,10 @@ ref review MyApp.csproj --offline --json
 the resolved versions with the listed NuGet releases. Without it, the review also collects package bytes, declared
 API signatures and configured source probes. Every review saves its report in a new folder under
 `artifacts/.package-audit/` next to the input and prints the path. It reports candidates and leaves your version
-pins as they are. `review` needs uv and Python 3.14 on the machine, plus
+pins as they are. Like `versions`, it selects the newest listed release, which may be a prerelease newer than the
+newest stable one (reason `newer-prerelease`). `--offline` uses only what an earlier online review cached in
+`artifacts/package-audit-cache/` next to the input and fails for anything missing there. `review` needs uv and
+Python 3.14 on the machine, plus
 `ilspycmd` for configured decompilation probes; see
 [package reviews](https://github.com/ANcpLua/RefTrace/blob/main/docs/PACKAGE-AUDIT.md).
 
@@ -155,10 +158,11 @@ Read a package's API:
 ref api System.CommandLine
 ref api System.CommandLine 3.0.0 --since 2.0.15
 ref api System.CommandLine 3.0.0 --type 'System.CommandLine.Option*' --framework netstandard2.0
-ref api artifacts/packages/MyLibrary.1.2.0.nupkg --since MyLibrary.1.1.0.nupkg --json
+ref api artifacts/packages/MyLibrary.1.2.0.nupkg --since artifacts/packages/MyLibrary.1.1.0.nupkg --json
 ```
 
-`api` downloads the package from nuget.org, or from the NuGet V3 source given with `--source`. Without a
+`api` downloads the package from nuget.org, or from the NuGet V3 source given with `--source`. A `.nupkg` path,
+also after `--since`, is relative to the current directory. Without a
 version it takes the newest listed stable release; `--prerelease` takes the newest listed release of any kind.
 It reads the newest .NET framework folder of the package unless `--framework` names another, and prefers a
 reference assembly under `ref/` to the implementation under `lib/`. The output is a Markdown document with one
