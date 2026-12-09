@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.15.0
+
+* Build with .NET SDK 11.0.101 and raise .NET 11 runtime packages (`System.Security.Cryptography.Pkcs`,
+  `Microsoft.Extensions.DependencyModel`, `System.Security.Cryptography.ProtectedData`) from `11.0.0` to `11.0.1`.
 * `ref review` reads a probe's source files at a release tag when the package's nuspec names no repository
   commit. A probe gives the tag as `"sourceRelease": { "url": "https://github.com/…", "tag": "v{version}" }`;
   review resolves it to its commit through the GitHub API for each reviewed version, so a new version needs no
