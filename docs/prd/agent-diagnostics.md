@@ -8,8 +8,9 @@ owner: "Alexander (ancplua)"
 # Diagnostics coding agents can see and trust
 
 For the agents that build these commands into RefTrace and the agents that use them: what `ref`
-gains, why, in which order, and what counts as done. Details that only an implementer needs (the
-`--json` schema, every option) go into `docs/specs/ref-warnings.md`, written in step 1.
+gains, why, what depends on what, and what counts as done. Details only an implementer needs (the
+`--json` schema, every option) go into a feature spec, `docs/specs/ref-warnings.md`, if the
+implementer wants one.
 
 ## Problem
 
@@ -92,7 +93,7 @@ The owner set these on 2026-12-09.
 
 | ID  | The product must | Serves | Spec |
 | --- | --- | --- | --- |
-| R1  | `ref warnings [SOLUTION]` lists every warning and error of the build and of Rider (`jb inspectcode`), each marked build only, Rider only, or both (the same rule at the same file and line from both engines), and each id with its source: compiler, SDK analyzer, analyzer package or Rider inspection. | G1 | `docs/specs/ref-warnings.md`, to write in step 1 |
+| R1  | `ref warnings [SOLUTION]` lists every warning and error of the build and of Rider (`jb inspectcode`), each marked build only, Rider only, or both (the same rule at the same file and line from both engines), and each id with its source: compiler, SDK analyzer, analyzer package or Rider inspection. | G1 | optional: `docs/specs/ref-warnings.md` |
 | R2  | `ref warnings --files FILE...` limits the report to the named files, given relative to the current folder or absolute. | G1 | same |
 | R3  | `ref warnings --gate` prints only what fails the gate, in a stable order: the same findings for the same commit on every machine. Every mode exits 2 when a check could not run, else 1 on any warning or error, else 0; notes and suggestions do not fail. | G2 | same |
 | R4  | `ref warnings` runs the jb the repository pins in its tool manifest (`--gate` exits 2 without one; other modes use the global jb and say so) and the SDK its `global.json` pins. Rider's team-shared settings layers count, its personal and global layers are off. It uses no network, so a run with the network off gives the same result. It prints the versions and settings it used. | G2 | same |
@@ -161,18 +162,20 @@ SARIF, `dotnet list package` JSON) into RefTrace's tests.
 
 ## Order of work
 
-Each step needs the one before it.
+Only these dependencies hold; anything else can run in parallel.
 
-1. R1 to R5 and R13 in RefTrace, with the warnings parity list as tests, and `--files` measured on nami
-   and ancplua-fprog against G1's threshold. Released, so an agent can run `ref warnings` anywhere.
-2. R6, R7 and R9, released; then R12: `why` is removed.
-3. R8: the curated shared rule set and its G2 check, before any repository fixes its warnings, so no
-   agent fixes a warning that the curation then turns off.
-4. nami: its gate time with `ref warnings --gate` measured, its warnings fixed by agents against the
-   shared rule set, and R11 switched on with the last fix.
-5. The other C# repositories, one at a time: rule set, measured gate, fixes, R11.
-6. R10: compiler and analyzer findings while editing, `ref warnings --files` against a language
-   server.
+- R12 (removing `why`) needs R1 to R7 released and passing the parity lists, because agents use `why`
+  until then.
+- Fixing a repository's warnings needs R8, so no agent fixes a warning that the curated rule set then
+  turns off.
+- R11 in a repository needs its gate time measured and its warnings fixed; it is switched on with the
+  last fix, so the gate is never red on `main`.
+- R10 needs R8 (owner, 2026-12-09).
+
+A useful first slice is R1 to R5 and R13, released, with `--files` measured on nami and
+ancplua-fprog against G1's threshold: from then on every agent can run `ref warnings`, anywhere. R8
+can start at the same time. nami comes first among the repositories, because its 156 warnings are
+measured; the others follow one at a time.
 
 ## Risks and open questions
 
