@@ -39,6 +39,9 @@ transport and cache in Python.
 `ProjectInputs` resolves assets through MSBuild rather than assuming an output layout.
 `ApiSurface` decodes declared signatures from metadata without loading the inspected DLL.
 `ProcessCapture` owns cancellation, deadlines, child termination and both output pipes.
+`WarningsInspector` runs `dotnet build` and `jb inspectcode` side by side and joins their findings.
+`BuildOutput` and `InspectCodeSarif` adapt the two output formats; `DiagnosticRows` decides which findings
+of the two engines are the same one. The CLI only prints the joined rows.
 
 ## Report serialization and usage analysis
 
@@ -63,6 +66,7 @@ The full report includes suggestions for review.
 | Where are known reflection APIs referenced? | Method-body IL | Static calls/delegate targets at exact offsets; not execution or reachability |
 | What loaded in this process? | EventPipe + completed rundown | Observed assemblies/modules over a recorded interval; not an atomic snapshot |
 | Does this configured app publish with Native AOT? | Explicit SDK publish | That command's SDK, RID, output, compiler diagnostics and exit status |
+| Which warnings do the build and Rider report? | A full rebuild into a separate folder, and InspectCode's SARIF report | The findings of that SDK, that jb version and the repository's settings for the files on disk; not what another jb version or a machine's personal Rider settings would show |
 
 An `IsAotCompatible` declaration is not a publish result. No matching reflection call is
 not proof of no reflection. A native executable is not automatically a .NET Native AOT

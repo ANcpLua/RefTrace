@@ -1,0 +1,41 @@
+namespace RefTrace.Build;
+
+public static class PathSpelling
+{
+    // The path as the disk spells it: links resolved, and each name in its stored upper and lower case.
+    // A build started under another spelling of its folder can ignore .editorconfig sections (dotnet/msbuild
+    // issue 15801, measured with SDK 11.0.101 on 2026-12-09), so a gate could pass on one machine and fail on
+    // another. Names that do not exist are kept as given.
+    public static string RealPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full) ?? "";
+        var current = root;
+        foreach (var name in full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = Path.Combine(current, StoredName(current, name));
+            FileSystemInfo entry = Directory.Exists(next) ? new DirectoryInfo(next) : new FileInfo(next);
+            current = entry.LinkTarget is not null && entry.ResolveLinkTarget(returnFinalTarget: true) is { } target
+                ? RealPath(target.FullName)
+                : next;
+        }
+        return current;
+    }
+
+    private static string StoredName(string directory, string name)
+    {
+        try
+        {
+            string? other = null;
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                var stored = Path.GetFileName(entry);
+                if (string.Equals(stored, name, StringComparison.Ordinal)) return name;
+                if (string.Equals(stored, name, StringComparison.OrdinalIgnoreCase)) other ??= stored;
+            }
+            // Another case is the same entry only on a file system that ignores case.
+            return other is not null && Path.Exists(Path.Combine(directory, name)) ? other : name;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return name; }
+    }
+}

@@ -8,8 +8,10 @@ public sealed record ProcessResult(int ExitCode, string Output, string Error);
 // Own the complete process lifetime, including descendants and both output pipes.
 public static class ProcessCapture
 {
+    // environment adds to the inherited variables; a null value removes one.
     public static async Task<ProcessResult> RunAsync(string executable, IEnumerable<string> arguments,
-        string directory, TimeSpan timeout, CancellationToken cancellationToken = default)
+        string directory, TimeSpan timeout, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, string?>? environment = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -19,6 +21,8 @@ public static class ProcessCapture
             WorkingDirectory = directory, RedirectStandardOutput = true,
             RedirectStandardError = true, UseShellExecute = false
         };
+        foreach (var (name, value) in environment ?? new Dictionary<string, string?>())
+            start.Environment[name] = value;
         using var process = Process.Start(start) ?? throw new InspectionException("tool-unavailable", $"Cannot start {executable}.", executable);
         var capture = process.ReadAllTextAsync(deadline.Token);
         try

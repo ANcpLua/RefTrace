@@ -15,8 +15,9 @@ public static partial class CliApplication
         => RunAsync(args, output, error, packageSource: null, cancellationToken);
 
     // packageSource replaces the HTTP transport of `ref api`, so tests can serve a package source from memory.
+    // warningsHost replaces the processes and folders of `ref warnings`, so tests run without a build or jb.
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
-        HttpMessageHandler? packageSource, CancellationToken cancellationToken)
+        HttpMessageHandler? packageSource, CancellationToken cancellationToken, WarningsHost? warningsHost = null)
     {
         var root = new RootCommand("Trace .NET dependencies and assemblies.") { HelpName = "ref" };
         var json = new Option<bool>("--json") { Description = "Write JSON.", Recursive = true };
@@ -239,6 +240,7 @@ public static partial class CliApplication
 
         AddApiCommand(root, json, plain, output, error, packageSource);
         AddReviewCommand(root, json, plain, output, error);
+        AddWarningsCommand(root, json, output, error, warningsHost);
         AddUpdateCommand(root, json, plain, output, error);
         CliHelp.Configure(root, output, error);
         var parsed = root.Parse(args.Length == 0 ? ["--help"] : args);

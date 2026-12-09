@@ -1,0 +1,396 @@
+using System.Text.Json.Nodes;
+using RefTrace.Build;
+using RefTrace.Core;
+
+namespace RefTrace.Tests;
+
+// The behaviour of the standalone `why` command that `ref warnings` keeps (docs/prd/agent-diagnostics.md,
+// "Parity: warnings"). The inputs are the ones its tests used, and two files recorded from the real engines.
+[TestClass]
+public sealed class WarningsParityTests(TestContext context)
+{
+    private static readonly string Root = Path.GetFullPath("/repo");
+
+    internal static string Sarif(params (string Rule, string Level, string Path, int Line, string Message)[] results)
+        => new JsonObject
+        {
+            ["runs"] = new JsonArray(new JsonObject
+            {
+                ["originalUriBaseIds"] = new JsonObject { ["solutionDir"] = new JsonObject { ["uri"] = new Uri(Root + "/").AbsoluteUri } },
+                ["tool"] = new JsonObject
+                {
+                    ["driver"] = new JsonObject
+                    {
+                        ["fullName"] = "JetBrains Inspect Code 2026.3.1",
+                        ["rules"] = new JsonArray(new JsonObject
+                        {
+                            ["id"] = "InconsistentNaming",
+                            ["helpUri"] = "https://www.jetbrains.com/help/resharper/InconsistentNaming.html",
+                            ["relationships"] = new JsonArray(
+                                new JsonObject { ["target"] = new JsonObject { ["id"] = "CSHARP.ConstraintViolation" } },
+                                new JsonObject { ["target"] = new JsonObject { ["id"] = "XAML.ConstraintViolation" } })
+                        })
+                    }
+                },
+                ["results"] = new JsonArray(results.Select(result => (JsonNode)new JsonObject
+                {
+                    ["ruleId"] = result.Rule,
+                    ["level"] = result.Level,
+                    ["message"] = new JsonObject { ["text"] = result.Message },
+                    ["locations"] = new JsonArray(new JsonObject
+                    {
+                        ["physicalLocation"] = new JsonObject
+                        {
+                            ["artifactLocation"] = new JsonObject { ["uri"] = result.Path, ["uriBaseId"] = "solutionDir" },
+                            ["region"] = new JsonObject { ["startLine"] = result.Line }
+                        }
+                    })
+                }).ToArray())
+            })
+        }.ToJsonString();
+
+    private static IReadOnlyList<EngineFinding> Rider(params (string Rule, string Level, string Path, int Line, string Message)[] results)
+        => InspectCodeSarif.Parse(Sarif(results), Root).Findings;
+
+    private static IReadOnlyList<EngineFinding> Build(string text) => BuildOutput.Parse(text.Replace("/repo", Root), Root);
+
+    [TestMethod]
+    public void BuildOutput_ReadsALocatedWarningWithItsHelpLink()
+    {
+        var finding = Build("/repo/App/Program.cs(10,5): warning CA1050: Declare types in namespaces "
+            + "(https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1050) [/repo/App/App.csproj]").Single();
+        Assert.AreEqual("CA1050", finding.Code);
+        Assert.AreEqual("App/Program.cs", finding.Path);
+        Assert.AreEqual(10, finding.Line);
+        Assert.AreEqual("Declare types in namespaces", finding.Message);
+        Assert.EndsWith("/ca1050", finding.Help);
+        Assert.AreEqual("App/App.csproj", finding.Project);
+    }
+
+    [TestMethod]
+    public void BuildOutput_ReadsProjectLevelAndToolLevelDiagnostics()
+    {
+        var findings = Build("""
+            /repo/App/App.csproj : warning NU1603: App depends on X (>= 1.0) but X 1.0 was not found. [/repo/App/App.csproj]
+            CSC : error CS2001: Source file 'Missing.cs' could not be found. [/repo/App/App.csproj]
+            """);
+        Assert.HasCount(2, findings);
+        Assert.AreEqual(("NU1603", "App/App.csproj", 0), (findings[0].Code, findings[0].Path, findings[0].Line));
+        Assert.AreEqual(("CS2001", "", "error"), (findings[1].Code, findings[1].Path, findings[1].Level));
+    }
+
+    [TestMethod]
+    public void BuildOutput_KeepsOneCopyPerTargetFramework()
+    {
+        const string line = "/repo/A.cs(1,1): warning CS0168: The variable 'x' is declared but never used [/repo/A.csproj::TargetFramework=net10.0]";
+        Assert.HasCount(1, Build(line + "\n" + line.Replace("net10.0", "net11.0")));
+    }
+
+    [TestMethod]
+    public void BuildOutput_IgnoresOtherLines()
+        => Assert.IsEmpty(Build("Restore complete (0.4s)\n  App succeeded"));
+
+    [TestMethod]
+    public void Sources_NameTheToolBehindEachIdPrefix()
+    {
+        Assert.AreEqual("C# compiler", DiagnosticSources.Of("CS8803"));
+        Assert.Contains("code analysis", DiagnosticSources.Of("CA1050"));
+        Assert.Contains("code-style", DiagnosticSources.Of("IDE0005"));
+        Assert.Contains("ILLink", DiagnosticSources.Of("IL3050"));
+        Assert.Contains("library analyzer", DiagnosticSources.Of("SYSLIB1045"));
+        Assert.AreEqual(".NET SDK", DiagnosticSources.Of("NETSDK1138"));
+        Assert.AreEqual("NuGet restore", DiagnosticSources.Of("NU1603"));
+        Assert.AreEqual("MSBuild", DiagnosticSources.Of("MSB3277"));
+        Assert.Contains("package", DiagnosticSources.Of("AL0001"));
+        Assert.Contains("package", DiagnosticSources.Of("MA0004"));
+    }
+
+    [TestMethod]
+    public void Sources_ReadRiderRuleIds()
+    {
+        Assert.AreEqual(("compiler", "CS8655"), DiagnosticSources.RiderKind("CSharpWarnings::CS8655"));
+        Assert.AreEqual(("compiler-error", ""), DiagnosticSources.RiderKind(".CSharpErrors"));
+        Assert.AreEqual(("roslyn", "CA1050"), DiagnosticSources.RiderKind("CA1050"));
+        Assert.AreEqual(("inspection", "RedundantUsingDirective"), DiagnosticSources.RiderKind("RedundantUsingDirective"));
+    }
+
+    [TestMethod]
+    public void KnownFalseFindings_FollowTheVersionInTheSarifName()
+    {
+        foreach (var version in new[] { "10.0", "2025.3.9", "2026.2.10", "2026.3", "2026.3.0.0" })
+        {
+            var note = InspectCodeNotes.KnownFalseFindings($"JetBrains Inspect Code {version}", pinned: false);
+            Assert.DoesNotContain("\n", note);
+            foreach (var fragment in new[] { "closed", ".CSharpErrors", "CS8509", "ArrangeTypeModifiers", "RSRP-505432", "CS8655",
+                         "RSRP-505479", "RSRP-505485", "dotnet tool update -g JetBrains.ReSharper.GlobalTools" })
+                Assert.Contains(fragment, note);
+        }
+        foreach (var version in new[] { "2026.3.0.1", "2026.3.0.2" })
+        {
+            var note = InspectCodeNotes.KnownFalseFindings($"JetBrains Inspect Code {version}", pinned: false);
+            Assert.Contains("CS8655 on switch expressions over C# 15 unions (RSRP-505479, RSRP-505485)", note);
+            Assert.DoesNotContain("RSRP-505432", note);
+        }
+        foreach (var version in new[] { "2026.3.1", "2026.3.1.1", "2026.10", "unknown" })
+            Assert.AreEqual("", InspectCodeNotes.KnownFalseFindings($"JetBrains Inspect Code {version}", pinned: false));
+    }
+
+    [TestMethod]
+    public void KnownFalseFindings_NameTheUpdateThatMatchesWhereJbComesFrom()
+    {
+        // A jb pinned in the repository is raised in its tool manifest, not in the global tools.
+        var pinned = InspectCodeNotes.KnownFalseFindings("JetBrains Inspect Code 2026.3.0.2", pinned: true);
+        Assert.Contains("`dotnet tool update JetBrains.ReSharper.GlobalTools`", pinned);
+        // One update command when the version line gives it.
+        var silent = InspectCodeNotes.KnownFalseFindings("JetBrains Inspect Code 2026.3", pinned: false, updateHint: false);
+        Assert.Contains("RSRP-505432", silent);
+        Assert.DoesNotContain("dotnet tool update", silent);
+    }
+
+    [TestMethod]
+    public void StaleOutputs_RiderOnlyUnresolvedNamesAfterAGoodBuildPointToTheSolutionsOwnOutputs()
+    {
+        var error = new DiagnosticRow("error", "compiler error", "A.cs", 3, "Cannot resolve symbol 'Stage'", false, true, "compiler-error", "", "");
+        var both = new DiagnosticRow("error", "CS0103", "B.cs", 4, "The name 'x' does not exist", true, true, "compiler-error", "", "");
+        var lag = new DiagnosticRow("error", "compiler error", "C.cs", 5, "There is no target type for the collection expression", false, true, "compiler-error", "", "");
+        Assert.Contains("Rider can't resolve 1 name the build compiles", InspectCodeNotes.StaleOutputs([error, both], true));
+        Assert.Contains("`dotnet build`", InspectCodeNotes.StaleOutputs([error, error], true));
+        Assert.AreEqual("", InspectCodeNotes.StaleOutputs([lag], true));
+        Assert.AreEqual("", InspectCodeNotes.StaleOutputs([error], false));
+        Assert.AreEqual("", InspectCodeNotes.StaleOutputs([both], true));
+    }
+
+    [TestMethod]
+    public void Join_MarksWhereEachDiagnosticWasSeen()
+    {
+        var build = Build("""
+            /repo/App/Test.cs(78,1): error CS8803: Top-level statements must precede namespace and type declarations. [/repo/App/App.csproj]
+            /repo/App/Test.cs(5,1): warning CS0168: The variable 'x' is declared but never used [/repo/App/App.csproj]
+            """);
+        var rider = Rider(
+            (".CSharpErrors", "error", "App/Test.cs", 78, "Top-level statements must precede namespace and type declarations"),
+            ("CSharpWarnings::CS8655", "warning", "App/Test.cs", 94, "The 'switch' expression does not handle some null inputs"),
+            ("InconsistentNaming", "warning", "App/Program.cs", 10, "Name 'Cap' does not match rule 'Local constants'."));
+        var rows = DiagnosticRows.Join(build, rider).ToDictionary(row => row.Code);
+
+        Assert.AreEqual("build + Rider", rows["CS8803"].Where);
+        Assert.AreEqual("C# compiler", rows["CS8803"].Origin);
+        Assert.AreEqual("Rider only", rows["CS8655"].Where);
+        Assert.Contains("Rider's own copy", rows["CS8655"].Origin);
+        Assert.Contains("does not report", rows["CS8655"].Note);
+        Assert.AreEqual("build only", rows["CS0168"].Where);
+        Assert.AreEqual("", rows["CS0168"].Note);
+        var naming = rows["InconsistentNaming"];
+        Assert.AreEqual(("App/Program.cs", "ConstraintViolation"), (naming.Path, naming.Category));
+        Assert.Contains("ReSharper inspection", naming.Origin);
+        Assert.EndsWith("/InconsistentNaming.html", naming.Help);
+        // Errors come first, then each rule in ordinal order.
+        CollectionAssert.AreEqual(new[] { "CS8803", "CS0168", "CS8655", "InconsistentNaming" }, DiagnosticRows.Join(build, rider).Select(row => row.Code).ToArray());
+    }
+
+    [TestMethod]
+    public void Join_ARoslynRuleThatOnlyRiderRunsSaysWhyTheBuildIsSilent()
+    {
+        var row = DiagnosticRows.Join([], Rider(("CA1822", "note", "A.cs", 3, "Member 'M' does not access instance data"))).Single();
+        Assert.AreEqual("Rider only", row.Where);
+        Assert.AreEqual(".NET code analysis, built into the SDK, run inside Rider", row.Origin);
+        Assert.Contains("severity is below warning", row.Note);
+        var error = DiagnosticRows.Join([], Rider((".CSharpErrors", "error", "A.cs", 3, "Cannot resolve symbol 'X'"))).Single();
+        Assert.AreEqual(("compiler error", "compiler error as Rider parses the code"), (error.Code, error.Origin));
+    }
+
+    [TestMethod]
+    public void Join_CountsRepeatedHighlightsAtOnePlace()
+    {
+        var row = DiagnosticRows.Join([], Rider(("InconsistentNaming", "warning", "A.cs", 3, "same"), ("InconsistentNaming", "warning", "A.cs", 3, "same"))).Single();
+        Assert.AreEqual(2, row.Count);
+    }
+
+    [TestMethod]
+    public void Join_NamingAliasesShareOneRowOnlyAtTheSameFileAndLine()
+    {
+        var build = Build("/repo/A.cs(8,12): warning IDE1006: Missing prefix: 's_' [/repo/App.csproj]");
+        var native = ("InconsistentNaming", "note", "A.cs", 8, "Name 'Lock' does not match rule 'static_fields_should_have_prefix'.");
+        var ide = ("IDE1006", "warning", "A.cs", 8, "Missing prefix: 's_'");
+        (string, string, string, int, string)[][] sameLine = [[native], [native, ide], [ide, native], [native, ide, native]];
+        foreach (var reported in sameLine)
+        {
+            var rows = DiagnosticRows.Join(build, Rider([.. reported, ("InconsistentNaming", "warning", "B.cs", 8, "other file"), ("InconsistentNaming", "note", "A.cs", 9, "other line")]));
+            var shared = rows.Single(row => row.InBuild);
+            Assert.AreEqual(("IDE1006", 1, "warning", "build + Rider"), (shared.Code, shared.Count, shared.Level, shared.Where));
+            Assert.Contains("static_fields_should_have_prefix", shared.Message);
+            Assert.HasCount(3, rows);
+            Assert.IsTrue(rows.Where(row => !row.InBuild).All(row => row.Code == "InconsistentNaming"));
+        }
+        var riderOnly = DiagnosticRows.Join([], Rider(ide, native)).Single();
+        Assert.AreEqual(("IDE1006", "Rider only", 1), (riderOnly.Code, riderOnly.Where, riderOnly.Count));
+    }
+
+    [TestMethod]
+    public void NamingDefaults_QuoteOnlyBuiltInRulesSeenInNamingFindings()
+    {
+        const string builtIn = "Name 's_good' does not match rule 'Static fields (private)'.";
+        const string own = "Name 'Lock' does not match rule 'static_fields_should_have_prefix'.";
+        var note = InspectCodeNotes.NamingDefaults(Rider(("InconsistentNaming", "warning", "A.cs", 1, builtIn),
+            ("InconsistentNaming", "warning", "B.cs", 2, builtIn), ("InconsistentNaming", "note", "C.cs", 3, own)));
+        Assert.AreEqual(note.IndexOf("Static fields (private)", StringComparison.Ordinal), note.LastIndexOf("Static fields (private)", StringComparison.Ordinal));
+        Assert.Contains("Static fields (private)", note);
+        Assert.Contains("NamingConvention.editorconfig", note);
+        Assert.DoesNotContain("static_fields_should_have_prefix", note);
+        Assert.AreEqual("", InspectCodeNotes.NamingDefaults(Rider(("InconsistentNaming", "note", "C.cs", 3, own), ("Other", "warning", "A.cs", 1, builtIn))));
+        Assert.Contains("Local constants", InspectCodeNotes.NamingDefaults(Rider(("InconsistentNaming", "warning", "C.cs", 4, "Name 'X' does not match rule 'Local constants'."))));
+    }
+
+    [TestMethod]
+    public void RiderVersion_ReadsTheVersionOfTheInstalledApp()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "rider-" + Guid.NewGuid().ToString("N"))).FullName;
+        var app = Path.Combine(folder, "Rider.app");
+        Directory.CreateDirectory(Path.Combine(app, "Contents"));
+        File.WriteAllText(Path.Combine(app, "Contents", "Info.plist"), """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0">
+            <dict>
+              <key>CFBundleName</key>
+              <string>Rider</string>
+              <key>CFBundleShortVersionString</key>
+              <string>2026.3.0.2</string>
+              <key>CFBundleVersion</key>
+              <string>RD-263.1234</string>
+            </dict>
+            </plist>
+            """);
+        Assert.AreEqual("2026.3.0.2", InspectCodeNotes.RiderVersion([Path.Combine(folder, "Missing.app"), app]));
+        Assert.AreEqual("", InspectCodeNotes.RiderVersion([Path.Combine(folder, "Missing.app")]));
+        File.WriteAllBytes(Path.Combine(app, "Contents", "Info.plist"), [.. "bplist00"u8, 0, 1, 2, 3]);
+        Assert.AreEqual("", InspectCodeNotes.RiderVersion([app]));
+    }
+
+    [TestMethod]
+    public void VersionGap_SpeaksOnlyWhenJbAndRiderDiffer()
+    {
+        Assert.AreEqual("", InspectCodeNotes.VersionGap("JetBrains Inspect Code 2026.3.0.2", "2026.3.0.2", pinned: false));
+        Assert.AreEqual("", InspectCodeNotes.VersionGap("JetBrains Inspect Code 2026.3", "2026.3.0", pinned: false));
+        Assert.AreEqual("", InspectCodeNotes.VersionGap("JetBrains Inspect Code", "2026.3.0.2", pinned: false));
+        Assert.AreEqual("", InspectCodeNotes.VersionGap("JetBrains Inspect Code 2026.3.0.2", "", pinned: false));
+        var older = InspectCodeNotes.VersionGap("JetBrains Inspect Code 2026.3", "2026.3.0.2", pinned: false);
+        Assert.Contains("jb 2026.3 is older than Rider 2026.3.0.2", older);
+        Assert.Contains("dotnet tool update -g JetBrains.ReSharper.GlobalTools --version 2026.3.0.2", older);
+        Assert.Contains("dotnet tool update JetBrains.ReSharper.GlobalTools --version 2026.3.0.2",
+            InspectCodeNotes.VersionGap("JetBrains Inspect Code 2026.3", "2026.3.0.2", pinned: true));
+        Assert.Contains("update Rider in JetBrains Toolbox", InspectCodeNotes.VersionGap("JetBrains Inspect Code 2026.3.1", "2026.3.0.2", pinned: false));
+    }
+
+    [TestMethod]
+    public void Target_PrefersSlnxAndRefusesAmbiguity()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "target-" + Guid.NewGuid().ToString("N"))).FullName;
+        File.WriteAllText(Path.Combine(folder, "App.csproj"), "");
+        Assert.AreEqual("App.csproj", Path.GetFileName(WarningsInspector.ResolveTarget(folder, folder)));
+        File.WriteAllText(Path.Combine(folder, "App.sln"), "");
+        Assert.AreEqual("App.sln", Path.GetFileName(WarningsInspector.ResolveTarget(".", folder)));
+        File.WriteAllText(Path.Combine(folder, "App.slnx"), "");
+        Assert.AreEqual("App.slnx", Path.GetFileName(WarningsInspector.ResolveTarget(folder, folder)));
+        Assert.AreEqual("App.csproj", Path.GetFileName(WarningsInspector.ResolveTarget("App.csproj", folder)));
+        File.WriteAllText(Path.Combine(folder, "Other.slnx"), "");
+        var ambiguous = Assert.ThrowsExactly<InspectionException>(() => WarningsInspector.ResolveTarget(folder, folder));
+        Assert.AreEqual("ambiguous-project", ambiguous.Code);
+        Assert.HasCount(2, ambiguous.Candidates!);
+        Assert.AreEqual("path-not-found", Assert.ThrowsExactly<InspectionException>(() => WarningsInspector.ResolveTarget("missing", folder)).Code);
+        File.WriteAllText(Path.Combine(folder, "notes.txt"), "");
+        Assert.AreEqual("invalid-argument", Assert.ThrowsExactly<InspectionException>(() => WarningsInspector.ResolveTarget("notes.txt", folder)).Code);
+        var empty = Directory.CreateDirectory(Path.Combine(folder, "empty")).FullName;
+        Assert.AreEqual("project-not-found", Assert.ThrowsExactly<InspectionException>(() => WarningsInspector.ResolveTarget(empty, folder)).Code);
+    }
+
+    [TestMethod]
+    public void Sarif_AReportThatIsNoCompletedRunIsAnError()
+    {
+        Assert.AreEqual("invalid-artifact", Assert.ThrowsExactly<InspectionException>(() => InspectCodeSarif.Parse("not json", Root)).Code);
+        Assert.AreEqual("invalid-artifact", Assert.ThrowsExactly<InspectionException>(() => InspectCodeSarif.Parse("""{"runs": []}""", Root)).Code);
+        Assert.AreEqual("invalid-artifact", Assert.ThrowsExactly<InspectionException>(() => InspectCodeSarif.Parse("""{"runs": [{"tool": {}}]}""", Root)).Code);
+        Assert.AreEqual("inspection-failed", Assert.ThrowsExactly<InspectionException>(() => InspectCodeSarif.Parse(
+            """{"runs": [{"results": [], "invocations": [{"executionSuccessful": false}]}]}""", Root)).Code);
+        var empty = InspectCodeSarif.Parse("""{"runs": [{"results": [], "invocations": [{"executionSuccessful": true}]}]}""", Root);
+        Assert.AreEqual((InspectCodeSarif.DefaultToolName, 0), (empty.ToolName, empty.Findings.Count));
+    }
+
+    [TestMethod]
+    public void Sarif_AResultWithoutALevelTakesItsRulesDefault()
+    {
+        var findings = InspectCodeSarif.Parse("""
+            {"runs": [{"tool": {"driver": {"rules": [{"id": "UnusedMember.Global", "defaultConfiguration": {"level": "note"}}]}},
+              "results": [{"ruleId": "UnusedMember.Global", "message": {"text": "a"}},
+                          {"ruleId": "Unlisted", "message": {"text": "b"}},
+                          {"ruleId": "Unlisted", "kind": "pass", "message": {"text": "c"}}]}]}
+            """, Root).Findings;
+        CollectionAssert.AreEqual(new[] { "note", "warning", "none" }, findings.Select(finding => finding.Level).ToArray());
+        Assert.AreEqual(("", 0), (findings[0].Path, findings[0].Line));
+    }
+
+    [TestMethod]
+    public void Sarif_RidersInspectionNamesForCompilerWarningsCarryTheCompilersId()
+    {
+        // jb 2026.3.1 reports CS0168 as UnusedVariable.Compiler; its help page is the compiler's.
+        var rider = InspectCodeSarif.Parse("""
+            {"runs": [{"tool": {"driver": {"rules": [
+                {"id": "UnusedVariable.Compiler", "helpUri": "https://learn.microsoft.com/en-us/dotnet/csharp/misc/cs0168",
+                 "relationships": [{"target": {"id": "CSHARP.CompilerWarnings"}}, {"target": {"id": "VBASIC.CompilerWarnings"}}]},
+                {"id": "UnusedMember.Local", "helpUri": "https://www.jetbrains.com/help/resharper/UnusedMember.Local.html",
+                 "relationships": [{"target": {"id": "CSHARP.CodeRedundancy"}}]}]}},
+              "results": [
+                {"ruleId": "UnusedVariable.Compiler", "level": "warning", "message": {"text": "Local variable 'x' is never used"},
+                 "locations": [{"physicalLocation": {"artifactLocation": {"uri": "A.cs"}, "region": {"startLine": 12}}}]},
+                {"ruleId": "UnusedMember.Local", "level": "warning", "message": {"text": "Method 'M' is never used"},
+                 "locations": [{"physicalLocation": {"artifactLocation": {"uri": "A.cs"}, "region": {"startLine": 20}}}]}]}]}
+            """, Root).Findings;
+        Assert.AreEqual(("compiler", "CS0168"), (rider[0].RiderKind, rider[0].Code));
+        Assert.AreEqual(("inspection", "UnusedMember.Local"), (rider[1].RiderKind, rider[1].Code));
+
+        var joined = DiagnosticRows.Join(Build("/repo/A.cs(12,13): warning CS0168: The variable 'x' is declared but never used [/repo/A.csproj]"), rider);
+        Assert.HasCount(2, joined);
+        Assert.AreEqual(("CS0168", "build + Rider", "C# compiler"), (joined[0].Code, joined[0].Where, joined[0].Origin));
+        Assert.AreEqual("Rider's own copy of compiler diagnostic CS0168", DiagnosticRows.Join([], rider)[0].Origin);
+    }
+
+    // Recorded on 2026-12-09 with SDK 11.0.101 and jb 2026.3.1 from the solution that Recorded/warnings/README.md
+    // describes; only the folder of the solution was renamed to /repo.
+    [TestMethod]
+    public void Recorded_OutputOfTheRealEnginesJoinsAsTheSolutionWasWritten()
+    {
+        var folder = Path.Combine(AppContext.BaseDirectory, "Recorded", "warnings");
+        var build = Build(File.ReadAllText(Path.Combine(folder, "sample.build.txt")));
+        var report = InspectCodeSarif.Parse(File.ReadAllText(Path.Combine(folder, "sample.sarif")).Replace("file:///repo/", new Uri(Root + "/").AbsoluteUri), Root);
+        // The build prints each warning where it occurs and again in its summary.
+        Assert.HasCount(5, build);
+        Assert.AreEqual("JetBrains Inspect Code 2026.3.1", report.ToolName);
+        Assert.AreEqual("2026.3.1", InspectCodeNotes.ToolVersion(report.ToolName));
+        Assert.AreEqual("", InspectCodeNotes.KnownFalseFindings(report.ToolName, pinned: true));
+
+        var rows = DiagnosticRows.Join(build, report.Findings);
+        string Seen(string code) => string.Join(" | ", rows.Where(row => row.Code == code).Select(row => $"{row.Path}:{row.Line} {row.Level} {row.Where}"));
+        // Compiler warnings, which Rider repeats in its own implementation: one under the compiler's ID, one as
+        // the inspection UnusedVariable.Compiler.
+        Assert.AreEqual("App/Worker.cs:13 warning build + Rider", Seen("CS8600"));
+        Assert.AreEqual("App/Worker.cs:12 warning build + Rider", Seen("CS0168"));
+        Assert.AreEqual("Local variable 'x' is never used", rows.Single(row => row.Code == "CS0168").Message);
+        // An SDK analyzer raised to warning in .editorconfig: the build reports it, and Rider runs it too.
+        Assert.AreEqual("App/Worker.cs:10 warning build + Rider | App/Worker.cs:18 warning build + Rider", Seen("CA1822"));
+        Assert.EndsWith("/quality-rules/ca1822", rows.First(row => row.Code == "CA1822").Help);
+        // The naming rule of .editorconfig: the build's ID with Rider's message, which names the rule.
+        Assert.AreEqual("App/Worker.cs:8 warning build + Rider", Seen("IDE1006"));
+        Assert.AreEqual("Name 'Lock' does not match rule 'static_fields_should_have_prefix'. Suggested name is 's_lock'.", rows.Single(row => row.Code == "IDE1006").Message);
+        // Rider's own inspections, which no build runs; one of them from a built-in naming rule.
+        Assert.AreEqual("App/Worker.cs:2 warning Rider only", Seen("RedundantUsingDirective"));
+        Assert.Contains("ReSharper inspection", rows.Single(row => row.Code == "RedundantUsingDirective").Origin);
+        Assert.AreEqual("CodeRedundancy", rows.Single(row => row.Code == "RedundantUsingDirective").Category);
+        Assert.AreEqual("App/Worker.cs:14 warning Rider only", Seen("InconsistentNaming"));
+        Assert.Contains("(Local constants)", InspectCodeNotes.NamingDefaults(report.Findings));
+        // Suggestions of the solution-wide analysis.
+        Assert.AreEqual("App/Worker.cs:10 note Rider only | App/Worker.cs:18 note Rider only", Seen("UnusedMember.Global"));
+        Assert.AreEqual("App/Worker.cs:6 note Rider only", Seen("UnusedType.Global"));
+        Assert.HasCount(10, rows);
+        Assert.AreEqual("", InspectCodeNotes.StaleOutputs(rows, buildSucceeded: true));
+    }
+}

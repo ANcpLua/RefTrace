@@ -3,6 +3,8 @@
 `ref` answers questions about .NET code from evidence: the packages a project restored, the metadata and IL of a
 DLL, what a running process loaded, and whether a real Native AOT publish succeeds. It reads existing artifacts and
 runs nothing from the code it inspects. When the evidence does not support a conclusion, it says so.
+`ref warnings` runs the two engines that judge a solution, the build and Rider's inspections, and lists every
+warning and error with the engine that reports it.
 
 It is made for coding agents and scripts first: every command has `--json` output with a versioned schema, typed
 error codes and a meaningful exit code. In a terminal, people get tables and trees.
@@ -44,6 +46,7 @@ dotnet tool install RefTrace
 | What points for or against Native AOT, and does a publish succeed? | `ref aot inspect <file>` and `ref aot publish <project> --rid <rid> --output <dir>` | declarations and annotations; a real publish |
 | Which assemblies did this process load? | `ref processes`, then `ref runtime --pid <pid> [--seconds <n>] [--modules]` | the process's diagnostics endpoint, for that time window |
 | Which SDK and compiler does this project select? | `ref sdk [input]` | the `global.json` context of the input directory |
+| Which warnings and errors do the build and Rider report, and which engine reports each? | `ref warnings [solution] [--files <file>...] [--gate] [--all] [-c <configuration>]` | a rebuild into a folder of its own, and `jb inspectcode`, Rider's inspections without Rider |
 
 `[input]` is a project, a `.slnx` solution with one .NET project, a directory with one project, or a restored assets
 file; leave it out for the current directory. RefTrace asks MSBuild where the project keeps its assets. It does not
@@ -67,7 +70,7 @@ apply the failing `input` and the valid `candidates` to choose from. The
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The inspection completed, the dependency path exists, or the policy passed |
-| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, a publish failed, or a package review has incomplete evidence |
+| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, a publish failed, a package review has incomplete evidence, or `warnings` lists a warning or an error |
 | `2` | RefTrace could not complete the request or reach a reliable conclusion |
 
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;
@@ -81,6 +84,9 @@ What a result establishes:
 - `aot inspect` gives you things to review; its assessment stays `not-established`. `aot publish` runs the project's
   build with Native AOT enabled and warnings as errors, and its success holds for that configuration.
 - `runtime` reports what the process loaded inside the observation window.
+- `warnings` reports what both engines say about the files as they are on disk: the build with the SDK that
+  `global.json` pins, Rider's inspections with the jb that the repository's tool manifest pins. Exit code 0 means
+  neither reported a warning or an error; suggestions never fail.
 
 ## Use it from a coding agent
 
@@ -98,6 +104,8 @@ agents that read that file), for example:
 - Before you add or raise a package: `ref review . --catalog-only --json`, then `ref why <package> --json`.
 - After `dotnet restore`, prove a boundary: `ref check --forbid-package 'Unwanted.*' --json` exits with 0.
 - A DLL that must stay free of reflection: `ref reflection <file> --fail-on-findings --json` exits with 0.
+- Before you push, see what the build and Rider say about the files you changed:
+  `ref warnings --files <file> <file>` exits with 0. In a gate: `ref warnings --gate`.
 - Exit code 2 means RefTrace reached no conclusion. Report that and fix the input it names.
 ```
 
@@ -187,6 +195,35 @@ Watch a running app:
 ref processes
 ref runtime --pid 12345 --seconds 1 --modules
 ```
+
+See every warning, of the build and of Rider:
+
+```sh
+ref warnings
+ref warnings MyApp.slnx --files src/App/Program.cs src/App/Worker.cs
+ref warnings --gate -c Release
+ref warnings --all --json
+```
+
+`warnings` takes a `.slnx` or `.sln` solution, a project file, or a folder with one. It rebuilds it with
+`dotnet build` into a folder of its own, which it deletes afterwards, and runs `jb inspectcode`, the engine
+inside Rider, on the solution as it is. Each finding is marked `build only`, `Rider only` or `build + Rider` (the
+same rule at the same file and line) and carries its source: the compiler, an analyzer of the SDK, an analyzer
+package, or a Rider inspection. Exit code 1 means a warning or an error was listed, 2 that an engine could not
+run; a result is never a pass with findings left out.
+
+- `--files` limits both engines and the report to the files you name, relative to the current folder or absolute.
+  On a solution of twelve projects one file took about 20 s; the first run on a solution fills Rider's cache
+  and took almost 5 minutes there (the technical reference has the measurements).
+- `--gate` prints one line per failing finding, sorted by file, line and rule, so two machines print the same
+  lines for one commit. It needs jb pinned in the repository: `dotnet new tool-manifest`, then
+  `dotnet tool install JetBrains.ReSharper.GlobalTools`. Without `--gate` and without that pin the global `jb`
+  runs, and the report says so.
+- `--all` also lists Rider's suggestions. `-c Release` selects the configuration for both engines.
+- Rider reads the solution's own `bin` and `obj`: build the solution once before the first run, and again when
+  the report says that Rider cannot resolve names the build compiles.
+- Rider's settings come from the repository: `.editorconfig` and the team-shared `.DotSettings` files. Settings
+  saved on one machine are off, and the run asks no network.
 
 Check Native AOT, and see what an installed SDK contains:
 
