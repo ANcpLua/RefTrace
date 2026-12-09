@@ -1,7 +1,9 @@
 # RefTrace
 
 The .NET tool `RefTrace` (command `ref`). `README.md` describes its commands, `docs/REFERENCE.md` the
-technical reference and the source layout.
+technical reference and the source layout. `docs/prd/agent-diagnostics.md` (agreed 2026-12-09) plans
+`ref warnings`, `ref outdated` and `ref cleanup`, which take over the standalone `why` command: its
+parity list says when they match `why`, and its order of work what comes first.
 
 - Try your changes with the working tree: `dotnet run --project src/RefTrace.Cli -- <command> …`, or
   `make audit` to run `review` on this repository's packages. An installed `ref` is a published release,

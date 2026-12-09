@@ -1,0 +1,187 @@
+---
+type: prd
+status: agreed
+date: "2026-12-09"
+owner: "Alexander (ancplua)"
+---
+
+# Diagnostics coding agents can see and trust
+
+For the agents that build these commands into RefTrace and the agents that use them: what `ref`
+gains, why, in which order, and what counts as done. Details that only an implementer needs (the
+`--json` schema, every option) go into `docs/specs/ref-warnings.md`, written in step 1.
+
+## Problem
+
+Two engines judge a .NET solution. The build reports the compiler's diagnostics and those of the
+analyzers it loads (the SDK's CA and IDE rules, analyzer packages); Rider reports its own inspections,
+which `jb inspectcode` runs without Rider. A coding agent sees what `dotnet build` prints. Rider's
+findings stay in an IDE no agent runs, so they pile up unseen:
+
+- nami at `4ad5853`, 2026-12-09: the build reports 0 warnings, while `./eng/inspect.sh` (jb 2026.3.1)
+  reports 156 warnings and 593 notes. nami's gate (`./eng/build.sh Check`) and its CI do not run that
+  inspection. Before that run, nami's stored inspection record (`./eng/diagnostics.sh`) showed
+  0 warnings, because the run it recorded had ended with exit status 2.
+- The owner reports (2026-12-09) that agents on an earlier product ignored analyzer warnings for
+  months because they never saw them, and that fixes applied by hand afterwards rewrote history and
+  confused every agent working on it. Fixes also ping-pong: a fix for one engine's rule makes the other
+  engine warn, between Rider's rules and Microsoft's analyzers. Many default rules serve enterprise
+  conformance rather than code an agent should write, and several fixes exist only as IDE
+  refactorings that an agent cannot apply.
+
+Pinned versions drift the same way. Until 2026-12-09 nami, RefTrace and ancplua-fprog pinned jb
+2026.3.0.2, although 2026.3.1 had shipped on nuget.org on 2026-12-07; nami pinned MSTest.Sdk 4.5.2
+after 4.5.3 (2026-11-11); and nami's root `dotnet-tools.json`, added 2026-11-28 with RefTrace in it,
+was never read, because dotnet stops at `.config/dotnet-tools.json`, which sets `isRoot`. A check by
+hand found all three on 2026-12-09, and they were raised the same day; `dotnet list package
+--outdated` reports none of them.
+
+The standalone `why` command (private repository `ANcpLua/why`, Python, written 2026-11-27) answers
+these questions today: which engine reports each warning, which pins and packages are outdated, and a
+Rider cleanup limited to named files. It runs only where it was installed by hand, uses whatever
+global jb that machine has, reads every Rider settings layer, and asks the network, so the same commit
+can get a different answer on another machine or another day. Its version check overlaps `ref review`,
+and its name collides with `ref why`.
+
+## Goals
+
+The owner set these on 2026-12-09.
+
+- **G1** Agents see every finding of the build and of Rider before they push, each labelled with the
+  engine that reports it, without Rider running. Reached when `ref warnings --files` reports the
+  findings of one changed file of nami within 30 s with a warm cache (13 s measured on 2026-12-09,
+  38 s with a cold one; the threshold is the implementing agent's, from that measurement).
+- **G2** One answer per commit. No warnings means nothing to do; reported warnings get fixed, and a
+  fix never starts a cycle between Rider's rules and Microsoft's analyzers. Reached when, on the
+  shared rule set, a run, a fix of everything it reported and a second run report nothing new, and
+  when the Mac and CI report the same findings for one commit: the same rule, file (relative to the
+  solution), line and message.
+- **G3** Only rules worth an agent's fix are on: rules that catch defects or push toward unions and a
+  functional style; rules kept for enterprise conformance or taste are off, and every enabled warning
+  can be fixed by editing text. Reached when each enabled rule of the shared rule set names its text
+  fix.
+- **G4** One tool, installable anywhere through `dotnet tool`: macOS, CI runners and cloud sessions.
+  Reached when `dotnet tool restore` with RefTrace in a repository's manifest gives all of it on an
+  Ubuntu CI runner.
+- **G5** Keeping the engines current takes no hand edits. Reached when `ref outdated` names every
+  outdated pin of the .NET SDK, jb and RefTrace, and the jb update it prints, applied by a scheduled
+  job, keeps jb at Rider's version (the job itself lives in the developer machine's setup).
+
+## Non-goals
+
+- A human interface. The users are coding agents; a human interface comes once agents use it without
+  trouble (owner, 2026-12-09).
+- `why`'s fixer loop, which alternated `dotnet format` and `jb cleanupcode` to catch fixes that undo
+  each other. Neither fixer renames symbols, and its one run on real code found no loop (the
+  transcripts of the sessions that wrote `why`, 2026-11-27). G2's check on the rule set takes over
+  that guard.
+- Pruning test suites, a scheduled sweep of version checks across repositories, and an audit of the
+  agents' own instructions: separate work after this port (owner, 2026-12-09).
+- Rider settings saved on one machine deciding what counts as a warning: the rules travel with the
+  repository (G2).
+- Rider's built-in MCP server (`get_file_problems` in Rider 2026.3.1's `mcpserver-plugin`): it needs
+  Rider running, so it cannot serve cloud sessions or CI (owner, 2026-12-09).
+
+## Users
+
+- Coding agents in a terminal: Claude Code sessions, local and in the cloud, and Gemini through the
+  agy CLI. They run `ref` from a shell and read its text or `--json` output.
+- Repository gates and CI runners: `make check`, `./eng/build.sh Check` and GitHub Actions on Ubuntu.
+
+## Requirements
+
+| ID  | The product must | Serves | Spec |
+| --- | --- | --- | --- |
+| R1  | `ref warnings [SOLUTION]` lists every warning and error of the build and of Rider (`jb inspectcode`), each marked build only, Rider only, or both (the same rule at the same file and line from both engines), and each id with its source: compiler, SDK analyzer, analyzer package or Rider inspection. | G1 | `docs/specs/ref-warnings.md`, to write in step 1 |
+| R2  | `ref warnings --files FILE...` limits the report to the named files, given relative to the current folder or absolute. | G1 | same |
+| R3  | `ref warnings --gate` prints only what fails the gate, in a stable order: the same findings for the same commit on every machine. Every mode exits 2 when a check could not run, else 1 on any warning or error, else 0; notes and suggestions do not fail. | G2 | same |
+| R4  | `ref warnings` runs the jb the repository pins in its tool manifest (`--gate` exits 2 without one; other modes use the global jb and say so) and the SDK its `global.json` pins. Rider's team-shared settings layers count, its personal and global layers are off. It uses no network, so a run with the network off gives the same result. It prints the versions and settings it used. | G2 | same |
+| R5  | `ref warnings` keeps the behaviour listed under "Parity: warnings". | G1, G2 | same |
+| R6  | `ref outdated [SOLUTION]` lists newer versions of packages, local tools, `global.json` MSBuild SDKs and the `global.json` .NET SDK, and tool manifests dotnet never reads together with their tools, with the behaviour under "Parity: outdated". It is the one version check, so `ref review` reuses it instead of keeping its own. | G4, G5 | none |
+| R7  | `ref cleanup FILE...` runs `jb cleanupcode` on the named files and no others, with the behaviour under "Parity: cleanup". It applies the text fixes that G2 asks for without touching another agent's files. | G1, G2 | none |
+| R8  | One shared rule set, kept in ANcpLua.NET.Sdk's `.editorconfig` files, configures the compiler, the analyzers and Rider; it follows G3, one engine owns each concern, and a repository can use it without the rest of the SDK. Where a rule exists both as an analyzer and as a Rider inspection, the analyzer owns it and the inspection is off, because analyzers also reach language servers and every build. | G2, G3 | to write in ANcpLua.NET.Sdk; it settles how a repository includes the files |
+| R9  | `ref outdated` reads Rider's version (from `Rider.app` on macOS when present) and the jb versions installed and pinned, and prints the exact `dotnet tool update` that brings jb to Rider's version, precise enough for a scheduled job to apply. Without Rider it says so and skips the comparison. | G5 | none |
+| R10 | After R8, compiler and analyzer findings appear while an agent edits: through `ref warnings --files`, or through a language server that works with the shared rule set. csharp-ls (a .NET global tool) is a candidate; built on the compiler, it shows compiler and analyzer findings, never Rider's, which come from R2. Language servers wait for R8 because the C# ones available were stale (owner, 2026-12-09). | G1 | none: evaluation first |
+| R11 | Each repository's gate runs `ref warnings --gate`: in RefTrace and ancplua-fprog in place of their own InspectCode step, in nami, whose gate has none (its lane `./eng/inspect.sh` runs by hand), as a new step. It is switched on in the same change that fixes the repository's last finding, so the gate is never red on `main`, and after the gate time with it has been measured. | G1, G2 | none |
+| R12 | Once R1 to R7 pass the parity lists, the standalone `why` is removed: its install, its agent skill and the links to it. | G4 | none |
+| R13 | Every `ref` command passes or fails with the exit codes of R3, with no pass that carries diagnostics; each finding or stale result it mentions is printed in its own output, a stale result with its age. On 2026-12-09 nami's gate printed `PASS WITH DIAGNOSTICS ... (7 diagnostic lines)`, the lines being three inspection lanes whose last run had exited 2, and the agent reading it reported a pass. | G1, G2 | none |
+
+### Parity
+
+The behaviour `why` has at its commit `02e5e9c`, pinned there by 51 tests in `tests/test_why.py`.
+`ANcpLua/why` is private, so this list is the contract; step 1 copies the inputs it needs (build logs,
+SARIF, `dotnet list package` JSON) into RefTrace's tests.
+
+**Warnings (R5)**
+
+- It writes nothing into the solution: its diagnostic build goes to a folder of its own, deleted when
+  the run ends.
+- It parses the build's diagnostics, located, project-level and tool-level, and a diagnostic repeated
+  for each target framework counts once. It parses InspectCode's SARIF, and names the source of each
+  id prefix (CS, CA, IDE, IL, SYSLIB, NETSDK, NU, MSB; anything else is an analyzer package).
+- IDE1006 and Rider's `InconsistentNaming` at the same file and line share one row; Rider's built-in
+  naming rules seen in its findings are named once.
+- Notes for known false findings of jb versions, with their YouTrack ids: below 2026.3.0.1,
+  RSRP-505432 (C# 15 `closed` types); below 2026.3.1, RSRP-505479 and RSRP-505485 (CS8655 on switch
+  expressions over unions, reproduced with SDK 11.0.101 on 2026-12-09).
+- A note when jb and Rider are different versions, and when Rider cannot resolve names that the build
+  compiles because the solution's own `bin` and `obj` are stale.
+
+**Outdated (R6)**
+
+- Pins come first; a version outdated in several projects is one row, and one pinned in several files
+  names the files.
+- A prerelease pin is compared with prereleases too; versions order by NuGet's rules.
+- The `MSTest.*` and `Microsoft.Testing.*` packages that MSTest.Sdk adds fold into one line that says
+  to raise MSTest.Sdk.
+- A restore that fails inside `dotnet list package` exits 2 with its error quoted. An evaluation
+  agent found on 2026-12-09 that `why` hid it; fixed in `02e5e9c`.
+
+**Cleanup (R7)**
+
+- `--include` paths relative to the solution folder; default profile
+  `Built-in: Reformat & Apply Syntax Style`, which keeps member order and usings;
+  `Built-in: Full Cleanup` on request.
+- Another file changed while jb ran is named, exit 1; build output in `bin` and `obj` does not count.
+- A file outside the solution folder, or a project given instead of a solution, is refused.
+
+## Constraints
+
+- Global tools come from three owners, brew, mise and `dotnet tool`, each with a declarative
+  manifest: no new wrapper, tool manager or Python dependency (owner, 2026-12-09). RefTrace is a
+  `dotnet tool` (package `reftrace`, 0.15.0 on nuget.org on 2026-12-09); csharp-ls 0.29.0 is one too.
+- jb runs on Linux CI: ancplua-fprog's `check.yml` runs `make tools` and `make inspect` on
+  `ubuntu-latest`, and its run at `fbcbecb` passed (read 2026-12-09).
+- jb 2026.3.1 has the same command-line options as 2026.3.0.2 and the same 3,232 inspections with the
+  same default severities (both `--help` outputs and `--dumpIssuesTypes` compared on 2026-12-09), so
+  `--include` and `--disable-settings-layers` are available for R2 and R4.
+- `main` of this repository takes pull requests only, and releases follow `docs/PUBLISHING.md`.
+- Rider itself is updated through JetBrains Toolbox on the developer's machine; RefTrace can only
+  report its version.
+
+## Order of work
+
+Each step needs the one before it.
+
+1. R1 to R5 and R13 in RefTrace, with the warnings parity list as tests, and `--files` measured on nami
+   and ancplua-fprog against G1's threshold. Released, so an agent can run `ref warnings` anywhere.
+2. R6, R7 and R9, released; then R12: `why` is removed.
+3. R8: the curated shared rule set and its G2 check, before any repository fixes its warnings, so no
+   agent fixes a warning that the curation then turns off.
+4. nami: its gate time with `ref warnings --gate` measured, its warnings fixed by agents against the
+   shared rule set, and R11 switched on with the last fix.
+5. The other C# repositories, one at a time: rule set, measured gate, fixes, R11.
+6. R10: compiler and analyzer findings while editing, `ref warnings --files` against a language
+   server.
+
+## Risks and open questions
+
+- jb loads the whole solution even with `--include`. One nami file took 38 s cold and 13 s warm
+  (2026-12-09); step 1 measures larger solutions and cold caches before G1 counts as reached.
+- jb can change its SARIF or command line in a release. `ref warnings` exits 2 when it cannot read
+  the result, and the parity tests read recorded SARIF.
+- csharp-ls 0.28.0 showed false CS0122 errors after a project-file change until the session restarted
+  (2026-11-10), and the Claude Code plugin stayed off since then; 0.29.0 handled a union and a closed
+  class on 2026-11-29 but was never tried on a C# 15 repository. R10 tries it only after R8.
+- **Q1** Does the agy CLI have a language-server client, so that R10 can serve Gemini as well?
+  Unverified; the agent doing R10 settles it by trying.
