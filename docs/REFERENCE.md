@@ -175,7 +175,16 @@ its folder can ignore `.editorconfig` sections.
   solution's folder. jb gets them as `--include`; the build compiles the nearest project above each file,
   with the projects it references, instead of the whole solution, and falls back to the solution when a file
   has no single project above it. The report keeps findings in the named files, and build errors elsewhere
-  when the build failed, because they stop the build before it reaches the named files.
+  when the build failed, because they stop the build before it reaches the named files. jb still runs its
+  solution-wide analysis, so a file gets the same findings alone and in a run on the whole solution; the
+  price is the first run on a solution, which fills jb's cache for all of it.
+* **Timings**, measured on 2026-12-09 on a MacBook Air with SDK 11.0.101 and jb 2026.3.1. nami, a solution of
+  twelve projects: one file with `--files` took 17 s and 21 s with jb's cache filled, and 286 s on the first
+  run with an empty cache; the whole solution then took 32 s. jb alone needed 217 s of that first run, and
+  22 s with solution-wide analysis off (`--no-swea`), which `warnings` does not use. ancplua-fprog, two
+  projects: one file 8 s, on the first run 44 s; the whole solution 15 s. A machine that starts without the
+  cache folder, such as a CI runner or a cloud session, pays the first run every time unless it keeps
+  that folder.
 * **`--gate`.** Prints the header and one line per warning or error,
   `path:line: level ID: message  [where; source]`, sorted by path, line, ID and message, then `PASS` or `FAIL`.
   Notes that depend on the machine, such as the installed Rider, are left out.

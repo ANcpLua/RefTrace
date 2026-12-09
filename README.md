@@ -212,8 +212,9 @@ same rule at the same file and line) and carries its source: the compiler, an an
 package, or a Rider inspection. Exit code 1 means a warning or an error was listed, 2 that an engine could not
 run; a result is never a pass with findings left out.
 
-- `--files` limits both engines and the report to the files you name, relative to the current folder or absolute:
-  seconds instead of minutes on a large solution.
+- `--files` limits both engines and the report to the files you name, relative to the current folder or absolute.
+  On a solution of twelve projects one file took about 20 s; the first run on a solution fills Rider's cache
+  and took almost 5 minutes there (the technical reference has the measurements).
 - `--gate` prints one line per failing finding, sorted by file, line and rule, so two machines print the same
   lines for one commit. It needs jb pinned in the repository: `dotnet new tool-manifest`, then
   `dotnet tool install JetBrains.ReSharper.GlobalTools`. Without `--gate` and without that pin the global `jb`

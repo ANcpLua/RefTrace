@@ -415,7 +415,9 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual("warnings", json.RootElement.GetProperty("kind").GetString());
         var data = json.RootElement.GetProperty("data");
         Assert.AreEqual("fail", data.GetProperty("verdict").GetString());
-        Assert.AreEqual((0, 2, 0), (data.GetProperty("errors").GetInt32(), data.GetProperty("warnings").GetInt32(), data.GetProperty("suggestions").GetInt32()));
+        // The naming finding was reported twice at one place and counts twice, as in Rider's own total.
+        Assert.AreEqual((0, 3, 0), (data.GetProperty("errors").GetInt32(), data.GetProperty("warnings").GetInt32(), data.GetProperty("suggestions").GetInt32()));
+        Assert.AreEqual(2, data.GetProperty("rider").GetProperty("warnings").GetInt32());
         Assert.AreEqual(Path.Combine(engines.Root, "App.slnx"), data.GetProperty("solution").GetString());
         Assert.AreEqual("src/App/A.cs", data.GetProperty("files")[0].GetString());
         var build = data.GetProperty("build");

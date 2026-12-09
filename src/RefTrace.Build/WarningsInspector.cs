@@ -162,9 +162,10 @@ public static class WarningsInspector
                     + (files.Length == 0 ? "" : " Its errors outside the named files are listed, because they stop the build."),
                 pinnedSdk is not null && pinnedSdk != sdkVersion ? $"{globalJson} pins SDK {pinnedSdk}; dotnet selected {sdkVersion}." : ""
             ];
+            // A row seen several times at one place counts that often, as in the engines' own totals.
+            int Total(string level) => rows.Where(row => row.Level == level).Sum(row => row.Count);
             return new(target, root, rows.Any(row => row.Level is "error" or "warning") ? "fail" : "pass",
-                rows.Count(row => row.Level == "error"), rows.Count(row => row.Level == "warning"),
-                rows.Count(row => row.Level == "note"), options.Gate, files.Length == 0 ? null : files,
+                Total("error"), Total("warning"), Total("note"), options.Gate, files.Length == 0 ? null : files,
                 new(sdkVersion, globalJson, pinnedSdk, options.Configuration, buildSucceeded,
                     build.Count(finding => finding.Level == "error"), build.Count(finding => finding.Level == "warning"),
                     buildTargets.Select(project => Shown(project, root)).ToArray()),
