@@ -40,6 +40,9 @@ ref reflection path/to/library.dll --json
 ref reflection path/to/library.dll --fail-on-findings
 ref aot inspect path/to/library.dll
 ref aot publish path/to/App.csproj --rid osx-arm64 --framework net10.0 --output ./artifacts/aot-audit
+ref warnings path/to/App.slnx
+ref warnings --files src/App/Program.cs --json
+ref warnings --gate -c Release
 ```
 
 The default terminal view uses Spectre.Console tables, trees and status panels. ANSI is
@@ -52,7 +55,7 @@ match case-sensitively and use metadata names, including `+` for nesting and a b
 followed by the generic parameter count.
 
 `ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
-The document is written with line feeds on every platform.
+The document is written with line feeds on every platform. `ref warnings` prints its text report the same way.
 
 `--seconds` and `--timeout` accept a decimal point in every locale, as well as the local
 decimal separator. For example, under `de_AT`, `0.25` and `0,25` both mean a quarter
@@ -130,13 +133,68 @@ The audit inherits the project's environment and does not rewrite its SDK/feed s
 It does not push a NuGet package. Project-supplied
 suppression/build settings remain in effect. Success applies to that configuration only.
 
+`warnings` runs two engines and joins what they report. It takes a `.slnx` or `.sln` solution, a project
+file, or a folder that holds exactly one of the first kind it has (`.slnx`, `.sln`, then project files); the
+path is resolved to its spelling on disk, links included, because a build started under another spelling of
+its folder can ignore `.editorconfig` sections.
+
+* **The build.** `dotnet build --no-incremental -p:EnforceCodeStyleInBuild=true -p:NuGetAudit=false
+  -p:ArtifactsPath=<folder>`, run in the solution's folder, so `global.json` selects the SDK. Every run is a
+  full rebuild, because an incremental build that compiles nothing prints no warnings. Its output goes to a
+  folder of its own below the user's cache folder (`~/Library/Caches/RefTrace` on macOS, `$XDG_CACHE_HOME` or
+  `~/.cache/RefTrace` on Linux, `%LOCALAPPDATA%\RefTrace\Cache` on Windows), which the run deletes when it
+  ends, so the solution's own `bin` and `obj` stay as they are. A repository that sets its output folders
+  without `ArtifactsPath` receives the build there. `EnforceCodeStyleInBuild` runs the SDK's code-style
+  analyzers (IDE rules) in the build. `NuGetAudit` is off: it asks the package source for known
+  vulnerabilities, and its answer changes with the day and the network. The restore inside the build reads
+  the packages already on the machine and reaches a package source only for one that is missing.
+* **Rider's inspections.** `jb inspectcode --no-build --no-updates --swea` with the SDK version the build
+  selected (`--dotnetcoresdk`) and `--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal`.
+  `.editorconfig` and the team-shared `.DotSettings` layers of the solution and its projects count; settings
+  saved on one machine do not. For `App.slnx`, jb 2026.3.1 reads the solution's layer from `App.sln.DotSettings`
+  and from `App.slnx.DotSettings` alike (measured on 2026-12-09 with a severity set in each file). jb is the one that `dotnet tool list --local` resolves for the solution's
+  folder (package `JetBrains.ReSharper.GlobalTools`), started with `dotnet tool run jb`; without such a pin
+  the `jb` on `PATH` runs and a note says so, and `--gate` exits 2 instead. With `--no-build` jb reads source
+  generators and references from the solution's own `bin` and `obj` of the selected configuration and leaves
+  its design-time files in `obj`, as Rider does when it opens the solution. When those outputs are missing or
+  stale, Rider reports names it cannot resolve; a note then says to build the solution and run again. jb
+  keeps its caches below the cache folder, per jb version, which makes later runs faster.
+* **The join.** A build diagnostic and a Rider finding are one row when they have the same ID at the same
+  file and line: Rider repeats compiler diagnostics in its own implementation (`CSharpWarnings::CS8600`, or
+  an inspection whose documentation is the compiler's page, such as `UnusedVariable.Compiler` for CS0168) and
+  runs Roslyn analyzers itself. IDE1006 and Rider's `InconsistentNaming` at one place share a row. A
+  diagnostic repeated for each target framework counts once. Each row names where it was seen (`build only`,
+  `Rider only`, `build + Rider`) and the source of its ID: `CS` the C# compiler, `CA` and `IDE` the SDK's
+  analyzers, `IL` ILLink, `SYSLIB`, `NETSDK`, `NU` NuGet restore, `MSB` MSBuild, anything else an analyzer from
+  a package or project reference, and for a Rider inspection ReSharper's engine.
+* **Notes.** Known false findings of the jb version in use, with their YouTrack IDs (below 2026.3.0.1:
+  RSRP-505432; below 2026.3.1: RSRP-505479 and RSRP-505485); a jb version that differs from the Rider
+  installed on a Mac; Rider's built-in naming rules seen in its findings; a `global.json` pin that differs
+  from the SDK dotnet selected; a failed build, whose findings can be incomplete.
+* **`--files`.** Named files are given relative to the current folder or absolute and must lie in the
+  solution's folder. jb gets them as `--include`; the build compiles the nearest project above each file,
+  with the projects it references, instead of the whole solution, and falls back to the solution when a file
+  has no single project above it. The report keeps findings in the named files, and build errors elsewhere
+  when the build failed, because they stop the build before it reaches the named files.
+* **`--gate`.** Prints the header and one line per warning or error,
+  `path:line: level ID: message  [where; source]`, sorted by path, line, ID and message, then `PASS` or `FAIL`.
+  Notes that depend on the machine, such as the installed Rider, are left out.
+* **`--all`** runs jb with `--severity=SUGGESTION` and lists its suggestions as level `note`; they never fail.
+  **`--configuration`** passes `-c` to the build and `Configuration` to jb.
+
+`warnings` exits 2 when an engine could not run: no SDK for the folder, no jb, a jb that fails or writes no
+readable SARIF report, or a build that fails without a diagnostic. Otherwise it exits 1 when a warning or an
+error is listed, else 0. Its JSON `data` has `verdict` (`pass` or `fail`), the counts, `build` and `rider`
+(versions, pins, settings), `notes`, and `findings` with `level`, `code`, `path` relative to the solution
+folder, `line`, `message`, `where`, `source` and `count`.
+
 Exit codes:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Successful inspection, dependency path found, or policy passed |
-| 1 | Forbidden dependency found, no path to the requested dependency, or reflection findings with `--fail-on-findings` |
-| 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, or inconclusive policy |
+| 0 | Successful inspection, dependency path found, policy passed, or no warning or error from `warnings` |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, or a warning or an error from `warnings` |
+| 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, or an engine of `warnings` that could not run |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
 events and at least one assembly identity. Partial observations are returned with exit 2.
@@ -287,7 +345,7 @@ Every structured report has an envelope:
 ```
 
 Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
-`versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, and `error`. Consumers should check
+`versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, `warnings`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
 a stable machine-readable identifier. Optional `input` identifies the input that failed;
@@ -296,7 +354,7 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `project-not-found`, `invalid-solution`, `ambiguous-project`, `ambiguous-target`, `target-not-found`,
 `restore-required`, `mismatched-assets`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
-`package-not-found`, `version-not-found`, `feed-unavailable`,
+`package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `tool-not-pinned`,
 `invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
 `access-denied`, `io-error`, `timeout` and `cancelled`. Absolute paths are machine-specific.
 
@@ -330,7 +388,8 @@ Layout:
 * `RefTrace.Metadata`: PE/IL readers, SDK evidence and static reflection/AOT inspection.
 * `RefTrace.Assets`: NuGet restore-file adapter, and the package source and `.nupkg` reader of `ref api`.
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.
-* `RefTrace.Build`: project/SDK selection, bounded process capture, publish execution and compiler evidence.
+* `RefTrace.Build`: project/SDK selection, bounded process capture, publish execution and compiler evidence,
+  and the two engines of `warnings` with the parsers of their output.
 * `RefTrace.Cli`: command parsing, Spectre.Console presentation and exit-code mapping.
 * `RefTrace.Tests`: reader, graph, policy, metadata and CLI tests using MSTest with native MTP.
 * `RefTrace.RuntimeFixture`: a controlled child process for live-observation integration tests.
@@ -375,7 +434,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.15.0 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version 0.16.0 --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 

@@ -128,7 +128,7 @@ public sealed class CliTests(TestContext context)
         Assert.Contains("Usage: ref <command>", result.Output);
         Assert.Contains("Details: ref help <command>", result.Output);
         Assert.DoesNotContain("RefTrace.Cli", result.Output);
-        Assert.IsLessThanOrEqualTo(23, result.Output.Split('\n').Length);
+        Assert.IsLessThanOrEqualTo(24, result.Output.Split('\n').Length);
     }
 
     [TestMethod]

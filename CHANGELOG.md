@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.16.0
+
+* Add `ref warnings [solution]`. It lists every warning and error of a .NET solution from both engines that
+  judge it: the build (`dotnet build`: the compiler and the analyzers the build loads) and Rider
+  (`jb inspectcode`, ReSharper's inspections without Rider). Each finding is marked `build only`, `Rider only`
+  or `build + Rider`, the same rule at the same file and line, and carries the source of its ID: compiler, SDK
+  analyzer, analyzer package or Rider inspection. The build is a full rebuild into a folder of its own that
+  the run deletes; the solution's `bin` and `obj` stay as they are.
+* `ref warnings --files <file>...` limits both engines and the report to the named files, `--gate` prints one
+  line per failing finding in a fixed order, `--all` adds Rider's suggestions, `-c` selects the configuration,
+  and `--json` gives the report as kind `warnings`. It exits 2 when an engine could not run, else 1 when a
+  warning or an error is listed, else 0; suggestions never fail.
+* `ref warnings` runs the SDK that `global.json` selects and the jb that the repository's tool manifest pins;
+  `--gate` exits 2 without that pin, other modes use the global `jb` and say so. Rider's team-shared settings
+  layers count, its personal and global layers are off, and neither engine asks the network: jb skips its
+  update check and the build runs without NuGetAudit. The report names the versions and settings it used,
+  known false findings of the jb version in use, a jb that differs from the installed Rider, and names Rider
+  cannot resolve because the solution's own `bin` and `obj` are stale.
+* New error codes: `build-failed`, `inspection-failed` and `tool-not-pinned`.
+
 ## 0.15.0
 
 * Build with .NET SDK 11.0.101 and raise .NET 11 runtime packages (`System.Security.Cryptography.Pkcs`,

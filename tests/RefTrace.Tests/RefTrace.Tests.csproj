@@ -7,5 +7,7 @@
     <ProjectReference Include="../RefTrace.RuntimeFixture/RefTrace.RuntimeFixture.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../RefTrace.AnalyzerAssetsFixture/RefTrace.AnalyzerAssetsFixture.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../RefTrace.LanguageFixture/RefTrace.LanguageFixture.csproj" ReferenceOutputAssembly="false" />
+    <!-- Output of the real engines, recorded once: see Recorded/warnings/README.md. -->
+    <None Include="Recorded/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
