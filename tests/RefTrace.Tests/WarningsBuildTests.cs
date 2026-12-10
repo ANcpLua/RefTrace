@@ -5,7 +5,7 @@ using RefTrace.Cli;
 namespace RefTrace.Tests;
 
 // `ref warnings` with the real dotnet and only jb replaced: what the SDK that builds this repository does with
-// the properties the command passes. WarningsCommandTests replaces both engines.
+// the properties and the logger the command passes. WarningsCommandTests replaces both engines.
 [TestClass]
 public sealed class WarningsBuildTests(TestContext context)
 {
@@ -13,12 +13,12 @@ public sealed class WarningsBuildTests(TestContext context)
     // default (CA2200).
     private sealed class Solution
     {
-        public Solution(TestContext context, string properties, string rules = "")
+        public Solution(TestContext context, string properties, string rules = "", string targets = "")
         {
             Root = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "build-" + Guid.NewGuid().ToString("N"))).FullName);
             // Its own files, so that nothing of the repository these tests run in reaches the build.
             Write("Directory.Build.props", $"<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>{properties}</PropertyGroup></Project>");
-            Write("Directory.Build.targets", "<Project />");
+            Write("Directory.Build.targets", $"<Project>{targets}</Project>");
             Write("Directory.Packages.props", "<Project />");
             Write(".editorconfig", "root = true\n" + rules);
             Write("App.slnx", """<Solution><Project Path="Lib/Lib.csproj" /><Project Path="App/App.csproj" /></Solution>""");
@@ -127,6 +127,40 @@ public sealed class WarningsBuildTests(TestContext context)
             solution.Root, TimeSpan.FromMinutes(10), new Dictionary<string, string?> { ["DOTNET_CLI_UI_LANGUAGE"] = "en" }), context.CancellationToken);
         Assert.AreNotEqual(0, next.ExitCode);
         Assert.Contains("error CS0168", next.Output);
+    }
+
+    [TestMethod]
+    public async Task WhatMSBuildRaises_ComesThroughTheLoggerInOnePiece()
+    {
+        // A target of the solution raises a warning whose message has two lines, and one without an ID. MSBuild's
+        // console prints the first as two diagnostics; its logger gets one event with the whole message.
+        var solution = new Solution(context, "<NoWarn>$(NoWarn);CS0168;CA2200</NoWarn>", targets: """
+            <Target Name="Remind" BeforeTargets="CoreCompile" Condition="'$(MSBuildProjectName)' == 'Lib'">
+              <Warning Code="DEMO0001" Text="The first line.%0AThe second line." />
+              <Warning Text="A tool said so." />
+            </Target>
+            """);
+        var (exit, data) = await RunAsync(solution);
+
+        Assert.AreEqual(1, exit);
+        var findings = data.GetProperty("findings").EnumerateArray().ToArray();
+        CollectionAssert.AreEquivalent(new[] { "DEMO0001 Directory.Build.targets:2 The first line.\nThe second line.", " Directory.Build.targets:3 A tool said so." },
+            findings.Select(finding => $"{finding.GetProperty("code").GetString()} {finding.GetProperty("path").GetString()}:{finding.GetProperty("line").GetInt32()} {finding.GetProperty("message").GetString()}").ToArray());
+        Assert.AreEqual((0, 2), (data.GetProperty("errors").GetInt32(), data.GetProperty("warnings").GetInt32()));
+
+        // The two IDs in NoWarn hide the four findings of the other tests from the build, and the report says so.
+        var hidden = data.GetProperty("noWarn").EnumerateArray().ToArray();
+        CollectionAssert.AreEqual(new[] { "CA2200", "CS0168" }, hidden.Select(id => id.GetProperty("id").GetString()).ToArray());
+        foreach (var id in hidden)
+        {
+            CollectionAssert.AreEqual(new[] { "App/App.csproj", "Lib/Lib.csproj" }, id.GetProperty("projects").EnumerateArray().Select(project => project.GetString()).ToArray());
+            CollectionAssert.AreEqual(new[] { "Directory.Build.props" }, id.GetProperty("namedIn").EnumerateArray().Select(file => file.GetString()).ToArray());
+        }
+        Assert.AreEqual(2, data.GetProperty("projects").GetInt32());
+        // The real engines took time, and the whole run at least as long as the rebuild.
+        var seconds = data.GetProperty("seconds");
+        Assert.IsGreaterThan(0.0, seconds.GetProperty("build").GetDouble());
+        Assert.IsGreaterThanOrEqualTo(seconds.GetProperty("build").GetDouble(), seconds.GetProperty("total").GetDouble());
     }
 
     [TestMethod]

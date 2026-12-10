@@ -225,15 +225,58 @@ same rule at the same file and line) and carries its source: the compiler, an an
 package, or a Rider inspection. Exit code 1 means a warning or an error was listed, 2 that an engine could not
 run; a result is never a pass with findings left out.
 
+The header names what ran and how long it took: the SDK, the jb version, the wall time of the build, of
+Rider and of the whole run, and the IDs that the projects' `NoWarn` hides. On a library with two broken
+references in XML comments and `IsTrimmable` set for `netstandard2.0`:
+
+```text
+ref warnings  shapes/Shapes.slnx
+  dotnet build       0 errors, 3 warnings  (SDK 11.0.101, pinned by global.json, build succeeded, 0.3 s)
+  Rider inspections  0 errors, 2 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 5.1 s)
+  settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: GlobalAll, GlobalPerProduct, SolutionPersonal, ProjectPersonal
+  time               5.7 s in all: restore 0.1 s, build in place 0.4 s, then the build and Rider side by side
+
+warning  CS1574 (2)  ·  C# compiler
+  Lib/Worker.cs:3  build + Rider  Cannot resolve symbol 'Missing'
+  Lib/Worker.cs:6  build + Rider  Cannot resolve symbol 'Gone'
+  docs: https://www.jetbrains.com/help/resharper/CSharpWarnings_CS1574_CS1584_CS1581_CS1580.html
+  Rider category: CompilerWarnings
+
+warning  NETSDK1212 (1)  ·  .NET SDK
+  Lib/Lib.csproj  build only     IsTrimmable and EnableTrimAnalyzer are not supported for the target framework. Consider multi-targeting to a supported framework to enable trimming, and set IsTrimmable only for the supported frameworks. For example: …
+  MSBuild raised it in Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121, a file of an SDK or a package, for the project it is listed at
+
+FAIL  0 errors, 3 warnings
+```
+
 - `--files` limits both engines and the report to the files you name, relative to the current folder or absolute.
   On a solution of twelve projects one file took about 20 s (the technical reference has the measurements).
 - Rider's solution-wide analysis is off, so a file gets the same findings alone and with the whole solution.
   The inspections that need it, the ones whose name ends in `.Global`, are not in the report.
 - `--gate` prints one line per failing finding, sorted by file, line and rule, so two machines print the same
-  lines for one commit. It needs jb pinned in the repository: `dotnet new tool-manifest`, then
-  `dotnet tool install JetBrains.ReSharper.GlobalTools`. Without `--gate` and without that pin the global `jb`
-  runs, and the report says so.
-- `--all` also lists Rider's suggestions. `-c Release` selects the configuration for both engines.
+  lines for one commit; the header's times are the run's own. It prints no suggestions. It needs jb pinned
+  in the repository: `dotnet new tool-manifest`, then `dotnet tool install JetBrains.ReSharper.GlobalTools`.
+  Without `--gate` and without that pin the global `jb` runs, and the report says so.
+- `--all` also lists Rider's suggestions, which never fail. Without it none is listed, and `--gate` does not
+  take it. `-c Release` selects the configuration for both engines.
+- One finding is one row. A message of several lines, such as NETSDK1212's or NuGet's for a package downgrade
+  (NU1605), is one finding: the build's findings come from a logger that `warnings` hands to MSBuild, which
+  gets each message in one piece, where the console text prints every line as a diagnostic of its own. A
+  Rider finding whose ID lists several compiler codes, such as `CS1574,CS1584,CS1581,CS1580`, shares its row
+  with the build's finding of one of them at that place. What MSBuild raises for a project from a `.targets`
+  or `.props` file of an SDK or a package is listed at the project, and a note names that file.
+- `NoWarn` hides a finding from the build and from Rider alike, so no run can list it. The header therefore
+  names the IDs that each project's `NoWarn` holds beyond the .NET SDK's own (CS1701, CS1702, and IL2121 where
+  trim analysis is on), with the projects and the files of the solution's folder that name them:
+
+  ```text
+    NoWarn             hides these IDs from the build and from Rider, so this report cannot list them:
+                       CS1574, NETSDK1212 in Lib/Lib.csproj; named in Lib/Lib.csproj
+                       CA1014, CS1591 in every project; named in no project, .props or .targets file here, so an SDK or a package sets them
+  ```
+
+  These lines are no findings: nothing is counted, and the exit code stays 0 when nothing else is listed.
+  Remove an entry and run again to see what it hides. In JSON they are `noWarn`.
 - A warning stays a warning where the solution treats warnings as errors. Such a build stops at the first
   project with a warning and never compiles the projects that reference it, so their findings would be
   missing. Both engines run with `TreatWarningsAsErrors=false`, `CodeAnalysisTreatWarningsAsErrors=false`,

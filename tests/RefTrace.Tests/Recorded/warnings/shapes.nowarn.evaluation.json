@@ -1,0 +1,65 @@
+{
+  "Properties": {
+    "ProjectAssetsFile": "/repo/Lib/obj/project.assets.json",
+    "TargetFramework": "netstandard2.0",
+    "TargetFrameworks": "",
+    "NoWarn": "1701;1702;CS1574;NETSDK1212"
+  },
+  "Items": {
+    "EditorConfigFiles": [
+      {
+        "Identity": "/repo/.editorconfig",
+        "FullPath": "/repo/.editorconfig",
+        "RootDir": "/",
+        "Filename": "",
+        "Extension": ".editorconfig",
+        "RelativeDir": "/repo/",
+        "Directory": "repo/",
+        "RecursiveDir": "",
+        "ModifiedTime": "2026-12-10 06:18:57.3362086",
+        "CreatedTime": "2026-12-10 06:18:57.3351551",
+        "AccessedTime": "2026-12-10 06:19:14.0621617",
+        "DefiningProjectFullPath": "/usr/local/share/dotnet/sdk/11.0.101/Roslyn/Microsoft.Managed.Core.targets",
+        "DefiningProjectDirectory": "/usr/local/share/dotnet/sdk/11.0.101/Roslyn/",
+        "DefiningProjectName": "Microsoft.Managed.Core",
+        "DefiningProjectExtension": ".targets"
+      }
+    ],
+    "GlobalAnalyzerConfigFiles": [
+      {
+        "Identity": "/repo/.globalconfig",
+        "FullPath": "/repo/.globalconfig",
+        "RootDir": "/",
+        "Filename": "",
+        "Extension": ".globalconfig",
+        "RelativeDir": "/repo/",
+        "Directory": "repo/",
+        "RecursiveDir": "",
+        "ModifiedTime": "",
+        "CreatedTime": "",
+        "AccessedTime": "",
+        "DefiningProjectFullPath": "/usr/local/share/dotnet/sdk/11.0.101/Roslyn/Microsoft.Managed.Core.targets",
+        "DefiningProjectDirectory": "/usr/local/share/dotnet/sdk/11.0.101/Roslyn/",
+        "DefiningProjectName": "Microsoft.Managed.Core",
+        "DefiningProjectExtension": ".targets"
+      },
+      {
+        "Identity": "/repo/Lib/.globalconfig",
+        "FullPath": "/repo/Lib/.globalconfig",
+        "RootDir": "/",
+        "Filename": "",
+        "Extension": ".globalconfig",
+        "RelativeDir": "/repo/Lib/",
+        "Directory": "repo/Lib/",
+        "RecursiveDir": "",
+        "ModifiedTime": "",
+        "CreatedTime": "",
+        "AccessedTime": "",
+        "DefiningProjectFullPath": "/usr/local/share/dotnet/sdk/11.0.101/Roslyn/Microsoft.Managed.Core.targets",
+        "DefiningProjectDirectory": "/usr/local/share/dotnet/sdk/11.0.101/Roslyn/",
+        "DefiningProjectName": "Microsoft.Managed.Core",
+        "DefiningProjectExtension": ".targets"
+      }
+    ]
+  }
+}

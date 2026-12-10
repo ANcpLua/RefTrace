@@ -7,7 +7,7 @@ public sealed record ProcessRequest(string Executable, IReadOnlyList<string> Arg
     TimeSpan Timeout, IReadOnlyDictionary<string, string?> Environment);
 
 // What `warnings`, `outdated` and `cleanup` take from the machine. Tests replace the processes, the cache,
-// the Rider installation and the .NET release index.
+// the Rider installation, the clock and the .NET release index.
 public sealed record MachineHost
 {
     public Func<ProcessRequest, CancellationToken, Task<ProcessResult>> Run { get; init; } = (request, token) =>
@@ -16,6 +16,8 @@ public sealed record MachineHost
     public string CacheDirectory { get; init; } = DefaultCacheDirectory();
     public IReadOnlyList<string> RiderApps { get; init; } = InspectCodeNotes.DefaultRiderApps();
     public string CurrentDirectory { get; init; } = Directory.GetCurrentDirectory();
+    // What `warnings` reads its wall times from.
+    public TimeProvider Time { get; init; } = TimeProvider.System;
     // The JSON document that lists the newest SDK of every .NET release channel.
     public Func<CancellationToken, Task<string>> SdkReleaseIndex { get; init; } = DotNetReleases.DownloadIndexAsync;
 

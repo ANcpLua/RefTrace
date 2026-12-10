@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using RefTrace.Build;
 using RefTrace.Core;
@@ -5,7 +6,7 @@ using RefTrace.Core;
 namespace RefTrace.Tests;
 
 // The behaviour of the standalone `why` command that `ref warnings` keeps (docs/prd/agent-diagnostics.md,
-// "Parity: warnings"). The inputs are the ones its tests used, and two files recorded from the real engines.
+// "Parity: warnings"). The inputs are the ones its tests used, and files recorded from the real engines.
 [TestClass]
 public sealed class WarningsParityTests(TestContext context)
 {
@@ -52,43 +53,113 @@ public sealed class WarningsParityTests(TestContext context)
     private static IReadOnlyList<EngineFinding> Rider(params (string Rule, string Level, string Path, int Line, string Message)[] results)
         => InspectCodeSarif.Parse(Sarif(results), Root).Findings;
 
-    private static IReadOnlyList<EngineFinding> Build(string text) => BuildOutput.Parse(text.Replace("/repo", Root), Root);
+    // One warning or error as RefTrace's logger writes it for a build; /repo stands for the solution's folder.
+    internal static string Raised(string level, string code, string file, int line, string message, string project = "/repo/App/App.csproj")
+        => new JsonObject
+        {
+            ["level"] = level, ["code"] = code, ["file"] = InRepo(file), ["line"] = line, ["message"] = message, ["project"] = InRepo(project)
+        }.ToJsonString();
+
+    private static string InRepo(string path) => path.StartsWith("/repo", StringComparison.Ordinal) ? Root + path["/repo".Length..] : path;
+
+    private static IReadOnlyList<EngineFinding> Build(params string[] raised) => BuildEvents.Parse(string.Join('\n', raised), Root);
+
+    // A file recorded from a real engine, in which the solution's folder is /repo.
+    internal static string Recorded(string name, string root)
+    {
+        var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Recorded", "warnings", name));
+        return text.Replace("file:///repo/", new Uri(root + "/").AbsoluteUri).Replace("\"/repo/", "\"" + JsonEncodedText.Encode(root) + "/");
+    }
 
     [TestMethod]
-    public void BuildOutput_ReadsALocatedWarningWithItsHelpLink()
+    public void BuildEvents_ReadALocatedWarningWithItsHelpLink()
     {
-        var finding = Build("/repo/App/Program.cs(10,5): warning CA1050: Declare types in namespaces "
-            + "(https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1050) [/repo/App/App.csproj]").Single();
+        var finding = Build(Raised("warning", "CA1050", "/repo/App/Program.cs", 10,
+            "Declare types in namespaces (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1050)")).Single();
         Assert.AreEqual("CA1050", finding.Code);
         Assert.AreEqual("App/Program.cs", finding.Path);
         Assert.AreEqual(10, finding.Line);
         Assert.AreEqual("Declare types in namespaces", finding.Message);
         Assert.EndsWith("/ca1050", finding.Help);
         Assert.AreEqual("App/App.csproj", finding.Project);
+        // MSBuild names a relative path as the project's task saw it, from the project's folder.
+        Assert.AreEqual("App/Sub/B.cs", Build(Raised("warning", "CS0168", "Sub/B.cs", 3, "unused")).Single().Path);
     }
 
     [TestMethod]
-    public void BuildOutput_ReadsProjectLevelAndToolLevelDiagnostics()
+    public void BuildEvents_ReadProjectLevelAndToolLevelDiagnostics()
     {
-        var findings = Build("""
-            /repo/App/App.csproj : warning NU1603: App depends on X (>= 1.0) but X 1.0 was not found. [/repo/App/App.csproj]
-            CSC : error CS2001: Source file 'Missing.cs' could not be found. [/repo/App/App.csproj]
-            """);
-        Assert.HasCount(2, findings);
+        var findings = Build(
+            Raised("warning", "NU1603", "/repo/App/App.csproj", 0, "App depends on X (>= 1.0) but X 1.0 was not found."),
+            Raised("error", "CS2001", "CSC", 0, "Source file 'Missing.cs' could not be found."),
+            Raised("error", "MSB4181", "", 0, "The task returned false but did not log an error."));
+        Assert.HasCount(3, findings);
         Assert.AreEqual(("NU1603", "App/App.csproj", 0), (findings[0].Code, findings[0].Path, findings[0].Line));
         Assert.AreEqual(("CS2001", "", "error"), (findings[1].Code, findings[1].Path, findings[1].Level));
+        Assert.AreEqual(("MSB4181", "", "error"), (findings[2].Code, findings[2].Path, findings[2].Level));
     }
 
     [TestMethod]
-    public void BuildOutput_KeepsOneCopyPerTargetFramework()
+    public void BuildEvents_KeepOneCopyPerTargetFramework()
     {
-        const string line = "/repo/A.cs(1,1): warning CS0168: The variable 'x' is declared but never used [/repo/A.csproj::TargetFramework=net10.0]";
-        Assert.HasCount(1, Build(line + "\n" + line.Replace("net10.0", "net11.0")));
+        // MSBuild raises the diagnostic once in the build of each target framework, with the same project file.
+        var raised = Raised("warning", "CS0168", "/repo/A.cs", 1, "The variable 'x' is declared but never used", "/repo/A.csproj");
+        Assert.HasCount(1, Build(raised, raised));
     }
 
     [TestMethod]
-    public void BuildOutput_IgnoresOtherLines()
-        => Assert.IsEmpty(Build("Restore complete (0.4s)\n  App succeeded"));
+    public void BuildEvents_AreOneJsonObjectPerLine()
+    {
+        Assert.IsEmpty(Build());
+        Assert.IsEmpty(BuildEvents.Parse("\n\r\n", Root));
+        Assert.AreEqual("invalid-artifact", Assert.ThrowsExactly<InspectionException>(() => BuildEvents.Parse("Restore complete (0.4s)", Root)).Code);
+    }
+
+    [TestMethod]
+    public void BuildEvents_AMessageOfSeveralLinesIsOneFinding()
+    {
+        // NuGet's message for a package downgrade has a line per path. MSBuild's console prints each line as a
+        // diagnostic of its own, which reads like three findings; the event has it in one piece.
+        var finding = Build(Raised("warning", "NU1605", "/repo/App/App.csproj", 0,
+            "Detected package downgrade: X from 2.0.0 to 1.0.0. Reference the package directly from the project to select a different version. \r\n App -> Lib -> X (>= 2.0.0) \r\n App -> X (>= 1.0.0)")).Single();
+        Assert.AreEqual(("NU1605", "App/App.csproj"), (finding.Code, finding.Path));
+        Assert.AreEqual(3, finding.Message.Split('\n').Length);
+        Assert.DoesNotContain("\r", finding.Message);
+        // Two downgrades in one project are two events with the same code at the same place, and stay two.
+        Assert.HasCount(2, Build(
+            Raised("warning", "NU1605", "/repo/App/App.csproj", 0, "Detected package downgrade: X from 2.0.0 to 1.0.0.\n App -> X (>= 1.0.0)"),
+            Raised("warning", "NU1605", "/repo/App/App.csproj", 0, "Detected package downgrade: Y from 2.0.0 to 1.0.0.\n App -> Y (>= 1.0.0)")));
+    }
+
+    [TestMethod]
+    public void BuildEvents_WhatAnSdkFileRaisesForAProjectIsListedAtTheProject()
+    {
+        // The file of the SDK lies at another path on every machine, and the property that causes the finding
+        // is set in the project.
+        const string targets = "/usr/local/share/dotnet/sdk/11.0.101/Sdks/Microsoft.NET.Sdk/targets/Microsoft.NET.Sdk.FrameworkReferenceResolution.targets";
+        var finding = Build(Raised("warning", "NETSDK1212", targets, 121, "IsTrimmable and EnableTrimAnalyzer are not supported for the target framework.", "/repo/Lib/Lib.csproj")).Single();
+        Assert.AreEqual(("Lib/Lib.csproj", 0, "Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121"), (finding.Path, finding.Line, finding.RaisedIn));
+        var row = DiagnosticRows.Join([finding], []).Single();
+        Assert.AreEqual((".NET SDK", "build only"), (row.Origin, row.Where));
+        Assert.AreEqual("MSBuild raised it in Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121, a file of an SDK or a package, for the project it is listed at", row.Note);
+
+        // A .targets file of the solution raises its finding where it can be fixed, and so does a source file
+        // outside the solution's folder.
+        var own = Build(Raised("warning", "MSB4011", "/repo/Directory.Build.targets", 7, "imported twice", "/repo/Lib/Lib.csproj")).Single();
+        Assert.AreEqual(("Directory.Build.targets", 7, ""), (own.Path, own.Line, own.RaisedIn));
+        var linked = Build(Raised("warning", "CS0168", "/repo/../shared/Linked.cs", 4, "unused", "/repo/Lib/Lib.csproj")).Single();
+        Assert.AreEqual((4, ""), (linked.Line, linked.RaisedIn));
+        Assert.EndsWith("Linked.cs", linked.Path);
+    }
+
+    [TestMethod]
+    public void BuildEvents_AWarningWithoutAnIdIsAFinding()
+    {
+        // A tool that an Exec task runs can print `tool : warning : text`, which MSBuild raises without a code.
+        var row = DiagnosticRows.Join(Build(Raised("warning", "", "EXEC", 0, "the generator skipped 2 files")), []).Single();
+        Assert.AreEqual(("warning", "", "", "build only"), (row.Level, row.Code, row.Path, row.Where));
+        Assert.AreEqual("a task or a tool of the build, which gives this message no ID", row.Origin);
+    }
 
     [TestMethod]
     public void Sources_NameTheToolBehindEachIdPrefix()
@@ -109,6 +180,10 @@ public sealed class WarningsParityTests(TestContext context)
     public void Sources_ReadRiderRuleIds()
     {
         Assert.AreEqual(("compiler", "CS8655"), DiagnosticSources.RiderKind("CSharpWarnings::CS8655"));
+        // Several compiler warnings under one name, as jb 2026.3.1 has six.
+        Assert.AreEqual(("compiler", "CS1574,CS1584,CS1581,CS1580"), DiagnosticSources.RiderKind("CSharpWarnings::CS1574,CS1584,CS1581,CS1580"));
+        Assert.AreEqual(("compiler", "BC42105,BC42106,BC42107"), DiagnosticSources.RiderKind("VBWarnings::BC42105,BC42106,BC42107"));
+        Assert.AreEqual(("inspection", "Some,Thing"), DiagnosticSources.RiderKind("CSharpWarnings::Some,Thing"));
         Assert.AreEqual(("compiler-error", ""), DiagnosticSources.RiderKind(".CSharpErrors"));
         Assert.AreEqual(("roslyn", "CA1050"), DiagnosticSources.RiderKind("CA1050"));
         Assert.AreEqual(("inspection", "RedundantUsingDirective"), DiagnosticSources.RiderKind("RedundantUsingDirective"));
@@ -166,10 +241,9 @@ public sealed class WarningsParityTests(TestContext context)
     [TestMethod]
     public void Join_MarksWhereEachDiagnosticWasSeen()
     {
-        var build = Build("""
-            /repo/App/Test.cs(78,1): error CS8803: Top-level statements must precede namespace and type declarations. [/repo/App/App.csproj]
-            /repo/App/Test.cs(5,1): warning CS0168: The variable 'x' is declared but never used [/repo/App/App.csproj]
-            """);
+        var build = Build(
+            Raised("error", "CS8803", "/repo/App/Test.cs", 78, "Top-level statements must precede namespace and type declarations."),
+            Raised("warning", "CS0168", "/repo/App/Test.cs", 5, "The variable 'x' is declared but never used"));
         var rider = Rider(
             (".CSharpErrors", "error", "App/Test.cs", 78, "Top-level statements must precede namespace and type declarations"),
             ("CSharpWarnings::CS8655", "warning", "App/Test.cs", 94, "The 'switch' expression does not handle some null inputs"),
@@ -212,7 +286,7 @@ public sealed class WarningsParityTests(TestContext context)
     [TestMethod]
     public void Join_NamingAliasesShareOneRowOnlyAtTheSameFileAndLine()
     {
-        var build = Build("/repo/A.cs(8,12): warning IDE1006: Missing prefix: 's_' [/repo/App.csproj]");
+        var build = Build(Raised("warning", "IDE1006", "/repo/A.cs", 8, "Missing prefix: 's_'", "/repo/App.csproj"));
         var native = ("InconsistentNaming", "note", "A.cs", 8, "Name 'Lock' does not match rule 'static_fields_should_have_prefix'.");
         var ide = ("IDE1006", "warning", "A.cs", 8, "Missing prefix: 's_'");
         (string, string, string, int, string)[][] sameLine = [[native], [native, ide], [ide, native], [native, ide, native]];
@@ -351,22 +425,42 @@ public sealed class WarningsParityTests(TestContext context)
         Assert.AreEqual(("compiler", "CS0168"), (rider[0].RiderKind, rider[0].Code));
         Assert.AreEqual(("inspection", "UnusedMember.Local"), (rider[1].RiderKind, rider[1].Code));
 
-        var joined = DiagnosticRows.Join(Build("/repo/A.cs(12,13): warning CS0168: The variable 'x' is declared but never used [/repo/A.csproj]"), rider);
+        var joined = DiagnosticRows.Join(Build(Raised("warning", "CS0168", "/repo/A.cs", 12, "The variable 'x' is declared but never used", "/repo/A.csproj")), rider);
         Assert.HasCount(2, joined);
         Assert.AreEqual(("CS0168", "build + Rider", "C# compiler"), (joined[0].Code, joined[0].Where, joined[0].Origin));
         Assert.AreEqual("Rider's own copy of compiler diagnostic CS0168", DiagnosticRows.Join([], rider)[0].Origin);
     }
 
+    [TestMethod]
+    public void Join_ARiderFindingThatListsSeveralCompilerCodesIsTheBuildsFindingOfOneOfThem()
+    {
+        const string list = "CSharpWarnings::CS1574,CS1584,CS1581,CS1580";
+        var rider = Rider((list, "warning", "A.cs", 3, "Cannot resolve symbol 'Missing'"), (list, "warning", "A.cs", 9, "Cannot resolve symbol 'Gone'"),
+            (list, "warning", "A.cs", 9, "Syntax error in the reference"), (list, "warning", "A.cs", 20, "Cannot resolve symbol 'Other'"));
+        var build = Build(
+            Raised("warning", "CS1574", "/repo/A.cs", 3, "XML comment has cref attribute 'Missing' that could not be resolved", "/repo/A.csproj"),
+            // Two references on one line, and the compiler has another code for each.
+            Raised("warning", "CS1574", "/repo/A.cs", 9, "XML comment has cref attribute 'Gone' that could not be resolved", "/repo/A.csproj"),
+            Raised("warning", "CS1584", "/repo/A.cs", 9, "XML comment has syntactically incorrect cref attribute 'Gone('", "/repo/A.csproj"));
+        var rows = DiagnosticRows.Join(build, rider);
+
+        CollectionAssert.AreEqual(new[] { "CS1574 3 build + Rider", "CS1574 9 build + Rider", "CS1574,CS1584,CS1581,CS1580 20 Rider only", "CS1584 9 build + Rider" },
+            rows.Select(row => $"{row.Code} {row.Line} {row.Where}").ToArray());
+        Assert.IsTrue(rows.Where(row => row.InBuild).All(row => row.Origin == "C# compiler"));
+        // Where the compiler is silent, the row keeps the name Rider gives the group.
+        var alone = rows.Single(row => !row.InBuild);
+        Assert.AreEqual("Rider's own copy of the compiler diagnostics CS1574, CS1584, CS1581, CS1580", alone.Origin);
+        Assert.Contains("the compiler does not report this here", alone.Note);
+    }
+
     // Recorded with SDK 11.0.101 and jb 2026.3.1 from the solution that Recorded/warnings/README.md describes, the
-    // build on 2026-12-09 and Rider's report, without solution-wide analysis, on 2026-12-10; only the folder of
-    // the solution was renamed to /repo.
+    // build on 2026-12-10, through RefTrace's logger, and Rider's report, without solution-wide analysis, on the
+    // same day; only the folder of the solution was renamed to /repo.
     [TestMethod]
     public void Recorded_OutputOfTheRealEnginesJoinsAsTheSolutionWasWritten()
     {
-        var folder = Path.Combine(AppContext.BaseDirectory, "Recorded", "warnings");
-        var build = Build(File.ReadAllText(Path.Combine(folder, "sample.build.txt")));
-        var report = InspectCodeSarif.Parse(File.ReadAllText(Path.Combine(folder, "sample.sarif")).Replace("file:///repo/", new Uri(Root + "/").AbsoluteUri), Root);
-        // The build prints each warning where it occurs and again in its summary.
+        var build = BuildEvents.Parse(Recorded("sample.build.jsonl", Root), Root);
+        var report = InspectCodeSarif.Parse(Recorded("sample.sarif", Root), Root);
         Assert.HasCount(5, build);
         Assert.AreEqual("JetBrains Inspect Code 2026.3.1", report.ToolName);
         Assert.AreEqual("2026.3.1", InspectCodeNotes.ToolVersion(report.ToolName));
@@ -396,5 +490,34 @@ public sealed class WarningsParityTests(TestContext context)
         Assert.IsFalse(rows.Any(row => row.Code.EndsWith(".Global", StringComparison.Ordinal)));
         Assert.HasCount(7, rows);
         Assert.AreEqual(0, InspectCodeNotes.UnresolvedNames(rows));
+    }
+
+    // Recorded on 2026-12-10 with SDK 11.0.101 and jb 2026.3.1 from the second solution of
+    // Recorded/warnings/README.md: a library for netstandard2.0 that sets IsTrimmable and has two references in
+    // XML comments that do not resolve. RefTrace 0.17.1 listed its three findings as six.
+    [TestMethod]
+    public void Recorded_AMessageOfTwoLinesAndRidersGroupOfCompilerCodesAreOneFindingEach()
+    {
+        var build = BuildEvents.Parse(Recorded("shapes.build.jsonl", Root), Root);
+        var report = InspectCodeSarif.Parse(Recorded("shapes.sarif", Root), Root);
+        // MSBuild raised NETSDK1212 in the restore and in the build, each time with its message of two lines.
+        var trimming = build.Single(finding => finding.Code == "NETSDK1212");
+        Assert.AreEqual(("Lib/Lib.csproj", 0, "Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121"), (trimming.Path, trimming.Line, trimming.RaisedIn));
+        CollectionAssert.AreEqual(new[]
+        {
+            "IsTrimmable and EnableTrimAnalyzer are not supported for the target framework. Consider multi-targeting to a supported framework to enable trimming, and set IsTrimmable only for the supported frameworks. For example:",
+            "<IsTrimmable Condition=\"$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))\">true</IsTrimmable>"
+        }, trimming.Message.Split('\n'));
+        // Rider reports the two references under one ID that lists four compiler codes.
+        Assert.IsTrue(report.Findings.All(finding => finding is { Code: "CS1574,CS1584,CS1581,CS1580", RiderKind: "compiler" }));
+
+        var rows = DiagnosticRows.Join(build, report.Findings);
+        CollectionAssert.AreEqual(new[]
+        {
+            "CS1574 Lib/Worker.cs:3 build + Rider Cannot resolve symbol 'Missing'",
+            "CS1574 Lib/Worker.cs:6 build + Rider Cannot resolve symbol 'Gone'",
+            "NETSDK1212 Lib/Lib.csproj:0 build only IsTrimmable and EnableTrimAnalyzer are not supported for the target framework. Consider multi-targeting to a supported framework to enable trimming, and set IsTrimmable only for the supported frameworks. For example:"
+        }, rows.Select(row => $"{row.Code} {row.Path}:{row.Line} {row.Where} {row.Message.Split('\n')[0]}").ToArray());
+        Assert.IsTrue(rows.All(row => row.Level == "warning"));
     }
 }

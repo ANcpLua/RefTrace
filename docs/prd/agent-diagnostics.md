@@ -210,6 +210,21 @@ What has shipped, with the release that carries it and the date. `status` above 
   properties, only when they fail; what compiles only in that second build is removed with `dotnet clean`,
   because the repository's next build would find it up to date and pass. `WarningsBuildTests` runs the real
   build on a solution that asks for errors in all five ways; `docs/REFERENCE.md` has the measurements.
+- **One finding is one row, and what `NoWarn` hides is named**, since 0.18.0 (2026-12-10). Bringing
+  ANcpLua.Roslyn.Utilities onto the shared rule set showed four gaps on that day. Rider reports a reference
+  in an XML comment that does not resolve under an ID that lists four compiler codes
+  (`CS1574,CS1584,CS1581,CS1580`), which was not joined with the build's CS1574, so four findings were listed
+  as eight; such a finding now shares the build's row (R1). NETSDK1212 was listed twice, at the SDK's own
+  file, because its message has two lines and MSBuild's console prints each line as a diagnostic of its own;
+  the build's findings now come from a logger that gets each message in one piece, and a finding that an SDK
+  file raises for a project is listed at the project, so the gate prints the same line on every machine (R3).
+  Two `NoWarn` entries had hidden four broken references and an ignored property from both engines; the
+  header now names the IDs that each project's `NoWarn` holds beyond the SDK's own, as lines that are no
+  findings and do not change the verdict, so that R13 holds: a pass still carries no diagnostics, and what
+  the run could not judge is said in its own output. And the step's share of a gate had to be measured by
+  hand; the header and `--json` now give the wall time of the rebuild, of Rider and of the whole run.
+  `WarningsParityTests` reads the engines' output for such a library, recorded under
+  `tests/RefTrace.Tests/Recorded/warnings`; `docs/REFERENCE.md` has the measurements.
 - **Solution-wide analysis**, since 0.17.0: `ref warnings` runs jb with `--no-swea`. Measured on 2026-12-10 on
   nami at `8f3e442` with the shared rule set of R8 taken in (ANcpLua.NET.Sdk 5.0.0), jb 2026.3.1, Debug, each
   run with an empty jb cache: the whole solution gave the same 20 warnings with `--swea` and with `--no-swea`

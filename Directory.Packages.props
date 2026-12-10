@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <GlobalPackageReference Include="Meziantou.Analyzer" Version="3.0.317" />
+    <!-- The logger of `ref warnings` compiles against it and ships without it. -->
+    <PackageVersion Include="Microsoft.Build.Framework" Version="18.11.0" />
     <PackageVersion Include="NuGet.ProjectModel" Version="8.0.0" />
     <PackageVersion Include="System.CommandLine" Version="3.0.0" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
