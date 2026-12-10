@@ -14,6 +14,9 @@ public sealed record EngineFinding(string Level, string Code, string Path, int L
     public string RiderKind { get; init; } = "";
     // Build only: the project that reported it.
     public string Project { get; init; } = "";
+    // Build only: the file of an SDK or a package that raised it, with the line, when the finding is listed at
+    // its project instead.
+    public string RaisedIn { get; init; } = "";
 }
 
 public static partial class DiagnosticSources
@@ -35,13 +38,18 @@ public static partial class DiagnosticSources
 
     public static string Of(string code)
     {
+        // A task or a tool that the build runs can log a warning without an ID (`tool : warning : text`).
+        if (code.Length == 0) return "a task or a tool of the build, which gives this message no ID";
         var match = DiagnosticId().Match(code);
         return match.Success && BuildSources.TryGetValue(match.Groups["prefix"].Value.ToUpperInvariant(), out var source)
             ? source
             : "analyzer from a package or project reference";
     }
 
-    // The kind and the diagnostic ID of an InspectCode rule ID.
+    // The kind and the diagnostic ID of an InspectCode rule ID. Rider names some compiler warnings together,
+    // as in CSharpWarnings::CS1574,CS1584,CS1581,CS1580 for a reference in an XML comment that cannot be
+    // resolved: six of jb 2026.3.1's 3,232 rules are such a list (its --dumpIssuesTypes, read on 2026-12-10).
+    // The code is then the list as Rider writes it, and the compiler reports one of them.
     public static (string Kind, string Code) RiderKind(string ruleId)
     {
         if (ruleId.EndsWith("CSharpErrors", StringComparison.Ordinal)) return ("compiler-error", "");
@@ -49,7 +57,7 @@ public static partial class DiagnosticSources
         if (separator >= 0)
         {
             var code = ruleId[(separator + 2)..];
-            if (ruleId[..separator].EndsWith("Warnings", StringComparison.Ordinal) && IsDiagnosticId(code))
+            if (ruleId[..separator].EndsWith("Warnings", StringComparison.Ordinal) && code.Split(',').All(IsDiagnosticId))
                 return ("compiler", code.ToUpperInvariant());
             ruleId = code;
         }
@@ -60,13 +68,17 @@ public static partial class DiagnosticSources
 
     // A path as the report names it: relative to the solution folder, or unchanged when it lies outside.
     internal static string Relative(string path, string root, string? baseDirectory = null)
+        => Within(path, root, baseDirectory) ?? path;
+
+    // The path relative to the solution folder, with forward slashes; null when it lies outside.
+    internal static string? Within(string path, string root, string? baseDirectory = null)
     {
         string relative;
         try { relative = Path.GetRelativePath(root, Path.GetFullPath(path, baseDirectory ?? root)); }
-        catch (ArgumentException) { return path; }
+        catch (ArgumentException) { return null; }
         if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
             || Path.IsPathRooted(relative))
-            return path;
+            return null;
         return relative.Replace('\\', '/');
     }
 
@@ -74,48 +86,77 @@ public static partial class DiagnosticSources
     private static partial Regex DiagnosticId();
 }
 
-public static partial class BuildOutput
+public static partial class BuildEvents
 {
     private static readonly HashSet<string> Tools = [with(StringComparer.OrdinalIgnoreCase), "CSC", "MSBUILD", "EXEC"];
 
-    // The warnings and errors in the console output of dotnet build. A project built for several target
-    // frameworks repeats each diagnostic once per framework; one copy is kept.
-    public static IReadOnlyList<EngineFinding> Parse(string text, string root)
+    // The warnings and errors of a build as RefTrace's logger wrote them, one JSON object per line. A project
+    // built for several target frameworks raises each diagnostic once per framework, and a target that runs in
+    // the restore and in the build raises its warning in both, as NETSDK1212 was (SDK 11.0.101, 2026-12-10);
+    // one copy is kept.
+    public static IReadOnlyList<EngineFinding> Parse(string lines, string root)
     {
         List<EngineFinding> findings = [];
         HashSet<(string, string, int, string, string)> seen = [];
-        foreach (var raw in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        foreach (var raw in lines.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var match = Line().Match(raw.Trim());
-            if (!match.Success) continue;
-            var message = match.Groups["msg"].Value;
-            var help = "";
-            if (HelpSuffix().Match(message) is { Success: true } suffix)
+            JsonDocument document;
+            try { document = JsonDocument.Parse(raw); }
+            catch (JsonException error)
             {
-                help = suffix.Groups["url"].Value;
-                message = message[..suffix.Index];
+                throw new InspectionException("invalid-artifact", "The diagnostics that the build logged have a line that is no JSON: " + error.Message);
             }
-            var project = match.Groups["project"].Success ? match.Groups["project"].Value.Split("::")[0] : "";
-            var file = match.Groups["file"].Value;
-            // MSBuild prints a relative path as the project's task saw it, from the project's folder.
-            var projectDirectory = project.Length != 0 && Path.IsPathRooted(project) ? Path.GetDirectoryName(project) : null;
-            var finding = new EngineFinding(match.Groups["level"].Value, match.Groups["code"].Value.ToUpperInvariant(),
-                Tools.Contains(file) ? "" : DiagnosticSources.Relative(file, root, projectDirectory),
-                match.Groups["line"].Success ? int.Parse(match.Groups["line"].Value, System.Globalization.CultureInfo.InvariantCulture) : 0,
-                message)
+            using (document)
             {
-                Help = help,
-                Project = project.Length == 0 ? "" : DiagnosticSources.Relative(project, root)
-            };
-            if (seen.Add((finding.Code, finding.Path, finding.Line, finding.Message, finding.Project))) findings.Add(finding);
+                var raised = document.RootElement;
+                var message = (SolutionFolder.Text(raised, "message") ?? "").ReplaceLineEndings("\n").Trim();
+                var help = "";
+                if (HelpSuffix().Match(message) is { Success: true } suffix)
+                {
+                    help = suffix.Groups["url"].Value;
+                    message = message[..suffix.Index];
+                }
+                var project = SolutionFolder.Text(raised, "project") ?? "";
+                var file = SolutionFolder.Text(raised, "file") ?? "";
+                var line = raised.TryGetProperty("line", out var number) && number.TryGetInt32(out var value) ? value : 0;
+                // MSBuild names a relative path as the project's task saw it, from the project's folder.
+                var projectDirectory = project.Length != 0 && Path.IsPathRooted(project) ? Path.GetDirectoryName(project) : null;
+                // MSBuild takes the origin of a tool's line as the file: `ld : warning : text` comes with the file
+                // `ld`. A name without a folder, an extension and a line is such a tool's and no file of the
+                // solution. It stays in the message, unless it is CSC, MSBUILD or EXEC, which name the compiler,
+                // the engine and the task that ran a tool.
+                var tool = file.Length != 0 && (Tools.Contains(file) || (line == 0 && Path.GetFileName(file) == file && !Path.HasExtension(file)));
+                if (tool && !Tools.Contains(file)) message = $"{file}: {message}";
+                var located = file.Length != 0 && !tool;
+                var inside = located ? DiagnosticSources.Within(file, root, projectDirectory) : null;
+                var path = located ? inside ?? file : "";
+                var ownProject = project.Length == 0 ? null : DiagnosticSources.Within(project, root);
+                var raisedIn = "";
+                if (located && inside is null && Path.GetExtension(file).ToLowerInvariant() is ".targets" or ".props")
+                {
+                    var full = Path.GetFullPath(file, projectDirectory ?? root);
+                    // A Directory.Build.targets in a folder above the solution's is found by its name from every
+                    // project below it and belongs to the repository: it is named from the solution's folder.
+                    if (SolutionFolder.IsWithin(root, Path.GetDirectoryName(full)!)) path = SolutionFolder.Shown(full, root);
+                    // Any other .targets or .props file out there is an SDK's or a package's, or shared with
+                    // another solution, at a path that each machine spells its own way. What it raises for a
+                    // project of the solution is listed at that project, where the property that causes it is set.
+                    else if (ownProject is not null)
+                    {
+                        raisedIn = line == 0 ? Path.GetFileName(file) : $"{Path.GetFileName(file)}:{line}";
+                        (path, line) = (ownProject, 0);
+                    }
+                }
+                var finding = new EngineFinding(SolutionFolder.Text(raised, "level") == "error" ? "error" : "warning",
+                    (SolutionFolder.Text(raised, "code") ?? "").ToUpperInvariant(), path, line, message)
+                {
+                    Help = help, Project = ownProject ?? project, RaisedIn = raisedIn
+                };
+                if (seen.Add((finding.Code, finding.Path, finding.Line, finding.Message, finding.Project))) findings.Add(finding);
+            }
         }
         return findings;
     }
-
-    // file(line,col): warning CODE: message [project]   or   project : error CODE: message [project]
-    [GeneratedRegex(@"^(?<file>.+?)(?:\((?<line>\d+)(?:,\d+)*\))?\s*:\s*(?<level>warning|error)\s+(?<code>[A-Za-z]+\d+)\s*:\s*(?<msg>.*?)(?:\s+\[(?<project>[^\]]+)\])?$",
-        RegexOptions.CultureInvariant)]
-    private static partial Regex Line();
 
     [GeneratedRegex(@"\s+\((?<url>https?://[^\s()]+)\)$", RegexOptions.CultureInvariant)]
     private static partial Regex HelpSuffix();

@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/RefTrace.Assets/RefTrace.Assets.csproj" />
     <Project Path="src/RefTrace.Build/RefTrace.Build.csproj" />
+    <Project Path="src/RefTrace.BuildLogger/RefTrace.BuildLogger.csproj" />
     <Project Path="src/RefTrace.Cli/RefTrace.Cli.csproj" />
     <Project Path="src/RefTrace.Metadata/RefTrace.Metadata.csproj" />
     <Project Path="src/RefTrace.Model/RefTrace.Model.csproj" />

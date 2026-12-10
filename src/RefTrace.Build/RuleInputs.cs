@@ -6,6 +6,10 @@ using RefTrace.Core;
 
 namespace RefTrace.Build;
 
+// Key is one value for one state of the rule inputs: every changed, added or removed file gives another one.
+// Projects are the project files that were evaluated, and NoWarn what their NoWarn keeps out of both engines.
+public sealed record RuleInputState(string Key, IReadOnlyList<string> Projects, IReadOnlyList<NoWarnId> NoWarn);
+
 // The files that decide what the engines report for a solution. jb keeps the results of Roslyn analyzers in
 // its cache and does not notice when a rule changes: with jb 2026.3.1 a CA rule set to `none` in .editorconfig,
 // or named in a project's NoWarn, was still reported from the cache, and an empty cache reported nothing
@@ -19,8 +23,7 @@ public static partial class RuleInputs
     private static readonly string[] InheritedFiles =
         [".editorconfig", ".globalconfig", "global.json", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"];
 
-    // One value for one state of the rule inputs: every changed, added or removed file gives another one.
-    public static async Task<string> KeyAsync(string target, string root, string? configuration,
+    public static async Task<RuleInputState> ReadAsync(string target, string root, string? configuration,
         Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start)
     {
         SortedSet<string> files = new(StringComparer.Ordinal);
@@ -40,15 +43,19 @@ public static partial class RuleInputs
         // What MSBuild hands the compiler beyond that: rule files a package or an SDK brings in from its own folder
         // (ANcpLua.NET.Sdk's Config/*.editorconfig, for one), and the packages each project restored, analyzers among them.
         using var slots = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount, 1, 8));
-        List<Task<IReadOnlyList<string>>> evaluating = [];
-        foreach (var project in Projects(target)) evaluating.Add(EvaluateAsync(project, configuration, start, slots));
+        var projects = Projects(target);
+        // The MSBuild files of the solution's folder and the Directory.* files above it, before a package's are added.
+        var ownFiles = files.ToArray();
+        List<Task<(IReadOnlyList<string> Files, IReadOnlyList<(string Framework, string NoWarn)> NoWarn)>> evaluating = [];
+        foreach (var project in projects) evaluating.Add(EvaluateAsync(project, configuration, start, slots));
         var evaluations = await Task.WhenAll(evaluating).ConfigureAwait(false);
         SortedSet<string> restored = new(StringComparer.Ordinal);
-        foreach (var file in evaluations.SelectMany(evaluated => evaluated))
+        foreach (var file in evaluations.SelectMany(evaluated => evaluated.Files))
         {
             if (Path.GetFileName(file) != AssetsFile) files.Add(file);
             else foreach (var package in RestoredPackages(file)) restored.Add(package);
         }
+        var noWarn = NoWarnIds.BeyondTheSdk(projects.Zip(evaluations, (project, evaluated) => (project, evaluated.NoWarn)), ownFiles, root);
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         foreach (var file in files)
@@ -61,7 +68,7 @@ public static partial class RuleInputs
             hash.AppendData(content);
         }
         hash.AppendData(Encoding.UTF8.GetBytes(string.Join('\n', restored)));
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+        return new(Convert.ToHexStringLower(hash.GetHashAndReset()), projects, noWarn);
     }
 
     private const string AssetsFile = "project.assets.json";
@@ -114,21 +121,24 @@ public static partial class RuleInputs
             || Path.GetExtension(name).ToLowerInvariant() is ".dotsettings" or ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj";
     }
 
-    private static async Task<IReadOnlyList<string>> EvaluateAsync(string project, string? configuration,
-        Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots)
+    // The rule files of a project, and its NoWarn for each target framework it is built for; the framework is ""
+    // for a project that names one.
+    private static async Task<(IReadOnlyList<string> Files, IReadOnlyList<(string Framework, string NoWarn)> NoWarn)> EvaluateAsync(string project,
+        string? configuration, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots)
     {
-        var (frameworks, files) = await EvaluateAsync(project, configuration, null, start, slots).ConfigureAwait(false);
-        // A project built for several target frameworks reads its rule files in the build of each one.
-        if (frameworks.Count == 0) return files;
-        var inner = await Task.WhenAll(frameworks.Select(framework => EvaluateAsync(project, configuration, framework, start, slots))).ConfigureAwait(false);
-        return [.. files, .. inner.SelectMany(evaluated => evaluated.Files)];
+        var outer = await EvaluateAsync(project, configuration, null, start, slots).ConfigureAwait(false);
+        // A project built for several target frameworks reads its rule files, and its NoWarn, in the build of each one.
+        if (outer.Frameworks.Count == 0) return (outer.Files, [("", outer.NoWarn)]);
+        var inner = await Task.WhenAll(outer.Frameworks.Select(framework => EvaluateAsync(project, configuration, framework, start, slots))).ConfigureAwait(false);
+        return ([.. outer.Files, .. inner.SelectMany(evaluated => evaluated.Files)],
+            [.. outer.Frameworks.Zip(inner, (framework, evaluated) => (framework, evaluated.NoWarn))]);
     }
 
-    private static async Task<(IReadOnlyList<string> Frameworks, IReadOnlyList<string> Files)> EvaluateAsync(string project, string? configuration,
+    private static async Task<(IReadOnlyList<string> Frameworks, IReadOnlyList<string> Files, string NoWarn)> EvaluateAsync(string project, string? configuration,
         string? framework, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots)
     {
         List<string> arguments = ["msbuild", project, "-nologo", "-v:q", "-getItem:EditorConfigFiles", "-getItem:GlobalAnalyzerConfigFiles",
-            "-getProperty:ProjectAssetsFile", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks"];
+            "-getProperty:ProjectAssetsFile", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks", "-getProperty:NoWarn"];
         if (configuration is not null) arguments.Add("-p:Configuration=" + configuration);
         if (framework is not null) arguments.Add("-p:TargetFramework=" + framework);
         await slots.WaitAsync().ConfigureAwait(false);
@@ -149,7 +159,7 @@ public static partial class RuleInputs
             var single = SolutionFolder.Text(properties, "TargetFramework") is { Length: not 0 };
             var several = framework is not null || single ? []
                 : (SolutionFolder.Text(properties, "TargetFrameworks") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            return (several, files);
+            return (several, files, SolutionFolder.Text(properties, "NoWarn") ?? "");
         }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
         {

@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+## 0.18.0
+
+* `ref warnings` lists a message of several lines as one finding. MSBuild's console text prints every line
+  of a message as a diagnostic of its own, with the same file, code and project, so 0.17.1 listed NETSDK1212,
+  whose message has two lines, as two findings, and would have listed NuGet's NU1605 once per line. The
+  build's findings now come from a logger that `ref warnings` hands to MSBuild
+  (`-logger:RefTrace.BuildLogger.DiagnosticLogger`), which gets each warning and error as one event with its
+  whole message. The assembly ships beside the tool's own and targets `netstandard2.0`, so the SDK that the
+  judged solution pins can load it. A build that ran without it is exit 2 (`build-failed`).
+* A warning that a task or a tool of the build raises without an ID is a finding, with an empty `code`. The
+  console reader left it out. A tool's name that MSBuild takes for the file of such a line (`ld : warning :
+  text`) stays in the message and is no longer read as a path below the project.
+* What MSBuild raises for a project from a `.targets` or `.props` file of an SDK or a package is listed at the
+  project file, and a note names the file it came from. 0.17.1 listed it at the SDK's file, whose path
+  differs between machines (`/usr/local/share/dotnet/sdk/…` on macOS), so `--gate` printed another line for
+  the same commit on another machine. A `Directory.Build.targets` above the solution's folder keeps its place
+  and is named from that folder.
+* `ref warnings` works with a cache folder whose path has a comma or a semicolon. MSBuild splits `-p:` and
+  `-logger:` there, so every version since 0.16.0 exited 2 (`build-failed`, MSB1006) with such a folder
+  (measured with SDK 11.0.101).
+* A Rider finding whose ID lists several compiler codes shares its row with the build's finding of one of
+  them at the same file and line. jb 2026.3.1 has six such IDs, among them `CS1574,CS1584,CS1581,CS1580` for a
+  reference in an XML comment that does not resolve; 0.17.1 listed each such finding twice, as `build only`
+  under the compiler's code and as a `Rider only` inspection under the list. Where the build reports none of
+  the codes, the row keeps the list as its ID.
+* `ref warnings` names the IDs that `NoWarn` hides. An ID in a project's `NoWarn` reaches neither the build's
+  output nor Rider's report, so no run could list what it hides: in one repository two entries had hidden four
+  broken references in XML comments and an ignored property (2026-12-10). The header now names each ID that a
+  project's evaluated `NoWarn` holds beyond the .NET SDK's own (CS1701, CS1702, IL2121 and Visual Basic's
+  ten), with the projects that hide it and the files of the solution's folder that name it; an ID that no
+  such file names comes from an SDK or a package, and the line says so. A project that hides an ID only for
+  some of its target frameworks is named with them. These lines are no findings: they
+  have no level, are not counted and change neither the verdict nor the exit code. In JSON they are `noWarn`,
+  with `projects` for the number of projects read.
+* `ref warnings` prints how long it took: the wall time of the rebuild and of Rider at the end of their
+  header lines, and a `time` line with the whole run, the restore and the build in place. In JSON they are
+  `seconds`, with `total`, `restore`, `buildInPlace`, `build` and `rider`.
+* `ref help warnings`, the README and the technical reference say which mode prints Rider's suggestions:
+  `--all` lists them, and without it, as with `--gate`, none is printed.
+
 ## 0.17.1
 
 * `ref warnings` lists every finding of a solution that treats warnings as errors, on the first run. Such a

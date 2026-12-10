@@ -17,6 +17,7 @@ flowchart TD
     CLI --> Build[Build: project inputs, publish audit, engines]
     Build --> Model
     Build --> Assets
+    Build -. hands to MSBuild .-> Logger[BuildLogger: MSBuild logger]
 ```
 
 `Model` has no runtime package dependencies. `Metadata` uses the BCL and Model; it has no NuGet,
@@ -45,9 +46,14 @@ transport and cache in Python.
 `ApiSurface` decodes declared signatures from metadata without loading the inspected DLL.
 `ProcessCapture` owns cancellation, deadlines, child termination and both output pipes.
 `WarningsInspector` runs `dotnet build` and `jb inspectcode` side by side and joins their findings.
-`BuildOutput` and `InspectCodeSarif` adapt the two output formats; `DiagnosticRows` decides which findings
+`BuildEvents` and `InspectCodeSarif` adapt the two formats; `DiagnosticRows` decides which findings
 of the two engines are the same one. The CLI only prints the joined rows. `RuleInputs` names the files that
-decide what the engines report, so that jb's cache is never older than a rule.
+decide what the engines report, so that jb's cache is never older than a rule, and `NoWarnIds` what the
+projects' `NoWarn` keeps out of both reports.
+`RefTrace.BuildLogger` is the one assembly that runs outside the tool: MSBuild loads it into the build of
+the judged solution, where it writes each warning and error as one line of JSON. The build's findings come
+from those events and not from the console text, which prints a message of several lines as several
+diagnostics. It has no dependency of its own, and the tool never loads it.
 `OutdatedInspector` asks `dotnet list package`, `dotnet package search` and Microsoft's release index
 (`DotNetReleases`) and compares versions through `ReleaseCatalog`. `CleanupInspector` hands `jb cleanupcode`
 the named files and asks Git which other files changed. `MachineHost` is what the three commands take from
@@ -76,7 +82,7 @@ The full report includes suggestions for review.
 | Where are known reflection APIs referenced? | Method-body IL | Static calls/delegate targets at exact offsets; not execution or reachability |
 | What loaded in this process? | EventPipe + completed rundown | Observed assemblies/modules over a recorded interval; not an atomic snapshot |
 | Does this configured app publish with Native AOT? | Explicit SDK publish | That command's SDK, RID, output, compiler diagnostics and exit status |
-| Which warnings do the build and Rider report? | A full rebuild into a separate folder, and InspectCode's SARIF report | The findings of that SDK, that jb version and the repository's settings for the files on disk; not what another jb version or a machine's personal Rider settings would show |
+| Which warnings do the build and Rider report? | The warning and error events of a full rebuild into a separate folder, and InspectCode's SARIF report | The findings of that SDK, that jb version and the repository's settings for the files on disk; not what another jb version or a machine's personal Rider settings would show |
 | Which pinned versions are behind? | `dotnet list package --outdated`, `dotnet package search`, Microsoft's .NET release index | What those sources listed at that moment for the versions the repository pins; not whether a newer version works |
 
 An `IsAotCompatible` declaration is not a publish result. No matching reflection call is

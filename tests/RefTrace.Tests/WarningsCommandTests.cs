@@ -34,7 +34,12 @@ public sealed class WarningsCommandTests(TestContext context)
         public string Cache { get; }
         public string? Manifest { get; set; }
         public string Sdk { get; init; } = "11.0.101";
+        // What RefTrace's logger writes for the rebuild of one target: a line of JSON per warning or error.
         public Func<string, string> BuildOutput { get; set; } = _ => "";
+        // What the rebuild prints, which is read only when it fails without a diagnostic.
+        public string BuildConsole { get; set; } = "";
+        // A rebuild into which MSBuild did not load the logger.
+        public bool LoggerMissing { get; set; }
         public int BuildExit { get; set; }
         public string? Sarif { get; set; } = WarningsParityTests.Sarif();
         public int RestoreExit { get; set; }
@@ -51,6 +56,18 @@ public sealed class WarningsCommandTests(TestContext context)
         public Func<string, string>? InspectFromCache { get; set; }
         // Rule files that MSBuild names for each project beyond the ones in the solution's folder.
         public List<string> RuleFilesOfPackages { get; } = [];
+        // The NoWarn that MSBuild evaluates for a project file, by its name, or by `name|framework` for one of
+        // the target frameworks that TargetFrameworks gives it; the SDK's own for the others.
+        public Dictionary<string, string> NoWarn { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> TargetFrameworks { get; } = new(StringComparer.Ordinal);
+        // MSBuild's whole answer for a project file, by its name, in place of the one made up here.
+        public Dictionary<string, string> Evaluations { get; } = new(StringComparer.Ordinal);
+        // The clock stands still unless an engine takes its seconds, so every run prints the same times.
+        private StoppedClock Clock { get; } = new();
+        public double RestoreSeconds { get; set; }
+        public double BuildInPlaceSeconds { get; set; }
+        public double BuildSeconds { get; set; }
+        public double InspectSeconds { get; set; }
         public string InspectOutput { get; set; } = "";
         public bool JbMissing { get; set; }
         public ConcurrentQueue<ProcessRequest> Requests { get; } = [];
@@ -64,7 +81,7 @@ public sealed class WarningsCommandTests(TestContext context)
             return path;
         }
 
-        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root };
+        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root, Time = Clock };
 
         // The command's own rebuild, which goes to a folder of its own; a build in place has no such folder.
         public static bool IsRebuild(ProcessRequest request) => request.Arguments[0] == "build" && request.Arguments.Contains("--no-incremental");
@@ -85,6 +102,8 @@ public sealed class WarningsCommandTests(TestContext context)
         public static string CacheHome(ProcessRequest inspection)
             => inspection.Arguments.Single(argument => argument.StartsWith("--caches-home=", StringComparison.Ordinal))["--caches-home=".Length..];
 
+        private static void WriteLog(string path, string lines) => File.WriteAllText(path, lines);
+
         private async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -102,20 +121,34 @@ public sealed class WarningsCommandTests(TestContext context)
             var stops = StopsAtAWarning && (StopsOnlyIn is null || Path.GetFileName(arguments[1]) == StopsOnlyIn);
             var stopped = stops && !LeavesWarnings(request) ? 1 : 0;
             if (request.Executable == "dotnet" && arguments[0] == "restore")
+            {
+                Clock.Advance(RestoreSeconds);
                 return new(RestoreExit != 0 ? RestoreExit : stopped, stopped != 0 ? "error NU1510: PackageReference X will not be pruned." : RestoreOutput, "");
+            }
             if (request.Executable == "dotnet" && arguments[0] == "clean")
             {
                 Assert.IsFalse(arguments.Any(argument => argument.StartsWith("-p:", StringComparison.Ordinal)), "the clean removes what the repository's own build writes");
                 return new(CleanExit, CleanExit == 0 ? "" : "error MSB3231: Unable to remove directory", "");
             }
             if (request.Executable == "dotnet" && arguments[0] == "msbuild")
-                return new(0, JsonSerializer.Serialize(new
+            {
+                CollectionAssert.IsSubsetOf(new[] { "-getProperty:NoWarn", "-getItem:EditorConfigFiles" }, arguments.ToArray());
+                var project = Path.GetFileName(arguments[1]);
+                var framework = arguments.SingleOrDefault(argument => argument.StartsWith("-p:TargetFramework=", StringComparison.Ordinal))?["-p:TargetFramework=".Length..];
+                var several = TargetFrameworks.GetValueOrDefault(project, "");
+                return new(0, Evaluations.TryGetValue(project, out var recorded) ? recorded : JsonSerializer.Serialize(new
                 {
-                    Properties = new { ProjectAssetsFile = "", TargetFramework = "net11.0", TargetFrameworks = "" },
+                    Properties = new
+                    {
+                        ProjectAssetsFile = "", TargetFramework = framework ?? (several.Length == 0 ? "net11.0" : ""), TargetFrameworks = several,
+                        NoWarn = NoWarn.GetValueOrDefault($"{project}|{framework}", NoWarn.GetValueOrDefault(project, "1701;1702"))
+                    },
                     Items = new { EditorConfigFiles = RuleFilesOfPackages.Select(path => new { Identity = path, FullPath = path }), GlobalAnalyzerConfigFiles = Array.Empty<string>() }
                 }), "");
+            }
             if (IsBuildInPlace(request))
             {
+                Clock.Advance(BuildInPlaceSeconds);
                 Assert.IsFalse(arguments.Any(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal)), "a build in place goes to the solution's own folders");
                 // A warning that counts as an error is printed either way: as an error by the solution's own build,
                 // else as a warning. A build that breaks prints the same both times, an ordinary warning included.
@@ -128,11 +161,23 @@ public sealed class WarningsCommandTests(TestContext context)
                 var artifacts = arguments.Single(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal))["-p:ArtifactsPath=".Length..];
                 ArtifactFolders.Enqueue(artifacts);
                 Assert.IsTrue(Directory.Exists(artifacts), "the build's own folder exists while it runs");
-                return new(BuildExit, BuildOutput(arguments[1]), "");
+                // -logger:<class>,"<assembly>";"<file>": MSBuild loads the class from the assembly and hands it the
+                // file. Both paths are quoted, since MSBuild splits the switch at commas and semicolons.
+                var logger = arguments.Single(argument => argument.StartsWith("-logger:", StringComparison.Ordinal))["-logger:".Length..].Split("\";\"");
+                Assert.HasCount(2, logger);
+                Assert.StartsWith("RefTrace.BuildLogger.DiagnosticLogger,\"", logger[0]);
+                Assert.EndsWith("\"", logger[1]);
+                Assert.IsTrue(File.Exists(logger[0][(logger[0].IndexOf('"') + 1)..]), "the logger's assembly lies beside the tool's");
+                // Written before this call returns, as every answer of the build and the restore is: then the clock
+                // moves for the engine that is asked and for no other.
+                if (!LoggerMissing) WriteLog(logger[1][..^1], BuildOutput(arguments[1]));
+                Clock.Advance(BuildSeconds);
+                return new(BuildExit, BuildConsole, "");
             }
             Assert.IsTrue(arguments.Contains("inspectcode"), string.Join(' ', arguments));
             if (JbMissing) throw new System.ComponentModel.Win32Exception(2, "No such file or directory");
             var output = arguments.Single(argument => argument.StartsWith("--output=", StringComparison.Ordinal))["--output=".Length..];
+            Clock.Advance(InspectSeconds);
             if (InspectFromCache is not null) await File.WriteAllTextAsync(output, InspectFromCache(CacheHome(request)), token);
             else if (Sarif is not null) await File.WriteAllTextAsync(output, Sarif, token);
             return new(InspectExit, InspectOutput, "");
@@ -147,8 +192,21 @@ public sealed class WarningsCommandTests(TestContext context)
         return (exit, output.ToString(), error.ToString());
     }
 
+    // One line of the logger for a diagnostic written as the console shows it: `warning CS0168: text`.
     private static string Located(Engines engines, string file, int line, string diagnostic, string project = "src/App/App.csproj")
-        => $"{Path.Combine(engines.Root, file)}({line},9): {diagnostic} [{Path.Combine(engines.Root, project)}]\n";
+    {
+        var parts = diagnostic.Split(' ', 3);
+        return WarningsParityTests.Raised(parts[0], parts[1].TrimEnd(':'), Path.Combine(engines.Root, file), line, parts[2], Path.Combine(engines.Root, project)) + "\n";
+    }
+
+    // A clock that moves only when a test moves it.
+    private sealed class StoppedClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public void Advance(double seconds) => Interlocked.Add(ref _ticks, TimeSpan.FromSeconds(seconds).Ticks);
+    }
 
     [TestMethod]
     public async Task NoFindings_PassWithExitZeroAndNameTheVersionsAndSettings()
@@ -159,8 +217,10 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual(0, result.Exit);
         Assert.AreEqual("", result.Error);
         Assert.Contains($"ref warnings  {Path.GetFileName(engines.Root)}/App.slnx", result.Output);
-        Assert.Contains("dotnet build       0 errors, 0 warnings  (SDK 11.0.101, pinned by global.json, build succeeded)", result.Output);
-        Assert.Contains("Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json)", result.Output);
+        Assert.Contains("dotnet build       0 errors, 0 warnings  (SDK 11.0.101, pinned by global.json, build succeeded, 0.0 s)", result.Output);
+        Assert.Contains("Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 0.0 s)", result.Output);
+        // Nothing is hidden by NoWarn beyond the SDK's own entries, so the header has no line about it.
+        Assert.DoesNotContain("NoWarn", result.Output);
         Assert.Contains("off: GlobalAll, GlobalPerProduct, SolutionPersonal, ProjectPersonal", result.Output);
         Assert.EndsWith("\nPASS  no warnings or errors\n", result.Output);
         Assert.AreEqual((await RunAsync(engines, "--plain")).Output, result.Output);
@@ -298,7 +358,7 @@ public sealed class WarningsCommandTests(TestContext context)
 
         // Counted and printed as any warning is, and it fails the gate.
         Assert.AreEqual(1, result.Exit);
-        Assert.Contains("dotnet build       0 errors, 2 warnings  (SDK 11.0.101, pinned by global.json, Release, build succeeded)", result.Output);
+        Assert.Contains("dotnet build       0 errors, 2 warnings  (SDK 11.0.101, pinned by global.json, Release, build succeeded, 0.0 s)", result.Output);
         Assert.Contains(string.Join('\n',
             "src/App/A.cs:5: warning CS0168: The variable 'x' is declared but never used  [build + Rider; C# compiler]",
             "src/Lib/C.cs:4: warning CS0168: The variable 'x' is declared but never used  [build only; C# compiler]",
@@ -475,6 +535,21 @@ public sealed class WarningsCommandTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task AWarningWithoutAnId_IsListedAsTheBuildPrintsIt()
+    {
+        // A tool that a task runs can print `tool : warning : text`; MSBuild raises it without a code.
+        var engines = new Engines(context);
+        engines.BuildOutput = _ => WarningsParityTests.Raised("warning", "", "EXEC", 0, "the generator skipped 2 files", Path.Combine(engines.Root, "src/App/App.csproj")) + "\n";
+        var result = await RunAsync(engines);
+        Assert.AreEqual(1, result.Exit);
+        Assert.Contains(string.Join('\n',
+            "warning  no ID (1)  ·  a task or a tool of the build, which gives this message no ID",
+            "  (no file)  build only     the generator skipped 2 files"), result.Output);
+        Assert.Contains("(no file): warning : the generator skipped 2 files  [build only; a task or a tool of the build, which gives this message no ID]\n\nFAIL  0 errors, 1 warning\n",
+            (await RunAsync(engines, "--gate")).Output);
+    }
+
+    [TestMethod]
     public async Task ManyPlacesOfOneRule_AreAllPrinted()
     {
         var engines = new Engines(context)
@@ -504,7 +579,7 @@ public sealed class WarningsCommandTests(TestContext context)
     {
         var engines = new Engines(context);
         engines.BuildOutput = project => Located(engines, "src/App/A.cs", 5, Unused) + Located(engines, "src/App/Sub/B.cs", 6, Unused)
-            + $"{Path.Combine(engines.Root, "src/App/App.csproj")} : warning NU1603: App depends on X [{project}]\n";
+            + WarningsParityTests.Raised("warning", "NU1603", Path.Combine(engines.Root, "src/App/App.csproj"), 0, "App depends on X", project) + "\n";
         engines.Sarif = WarningsParityTests.Sarif(
             ("RedundantUsingDirective", "warning", "src/App/Sub/B.cs", 1, "Using directive is not required by the code"),
             ("RedundantUsingDirective", "warning", "src/App/A.cs", 1, "Using directive is not required by the code"));
@@ -613,7 +688,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual("jb", engines.Inspect.Executable);
         Assert.AreEqual("inspectcode", engines.Inspect.Arguments[0]);
         Assert.StartsWith(Path.Combine(engines.Cache, "inspectcode", "global", "App-"), Engines.CacheHome(engines.Inspect));
-        Assert.Contains("(JetBrains Inspect Code 2026.3.1, global jb)", global.Output);
+        Assert.Contains("(JetBrains Inspect Code 2026.3.1, global jb, 0.0 s)", global.Output);
         Assert.Contains("No tool manifest pins JetBrains.ReSharper.GlobalTools, so this run used the global jb", global.Output);
 
         var contradictory = await RunAsync(new Engines(context), "--gate", "--all");
@@ -647,7 +722,12 @@ public sealed class WarningsCommandTests(TestContext context)
         }, "inspection-failed"));
         await Failure(engines => engines.Sarif = "{ not sarif", "invalid-artifact");
         await Failure(engines => engines.Sarif = """{"runs": [{"results": [], "invocations": [{"executionSuccessful": false}]}]}""", "inspection-failed");
-        Assert.Contains("MSB1009", await Failure(engines => { engines.BuildExit = 1; engines.BuildOutput = _ => "MSBUILD : something broke MSB1009\n"; }, "build-failed"));
+        // MSBuild prints an error of its command line without raising it, so the console text is the evidence.
+        Assert.Contains("MSB1009", await Failure(engines => { engines.BuildExit = 1; engines.BuildConsole = "MSBUILD : error MSB1009: Project file does not exist.\n"; }, "build-failed"));
+        // The same when it could not load the logger; a build that succeeds without it has told nothing.
+        Assert.Contains("MSB1021", await Failure(engines => { engines.BuildExit = 1; engines.LoggerMissing = true; engines.BuildConsole = "MSBUILD : error MSB1021: Cannot create an instance of the logger.\n"; }, "build-failed"));
+        Assert.Contains("succeeded without loading RefTrace's logger", await Failure(engines => engines.LoggerMissing = true, "build-failed"));
+        Assert.Contains("no JSON", await Failure(engines => engines.BuildOutput = _ => "half a li", "invalid-artifact"));
         Assert.Contains("dotnet new tool-manifest", await Failure(engines => { engines.Manifest = null; engines.JbMissing = true; }, "tool-unavailable"));
 
         var noSdk = new Engines(context) { Sdk = "" };
@@ -666,7 +746,7 @@ public sealed class WarningsCommandTests(TestContext context)
         engines.Sarif = WarningsParityTests.Sarif((".CSharpErrors", "error", "src/App/A.cs", 3, "Cannot resolve symbol 'y'"));
         var result = await RunAsync(engines);
         Assert.AreEqual(1, result.Exit);
-        Assert.Contains("dotnet build       1 error, 0 warnings  (SDK 11.0.101, pinned by global.json, build failed)", result.Output);
+        Assert.Contains("dotnet build       1 error, 0 warnings  (SDK 11.0.101, pinned by global.json, build failed, 0.0 s)", result.Output);
         Assert.Contains("error    CS0103 (1)  ·  C# compiler", result.Output);
         Assert.Contains("src/App/A.cs:3  build + Rider  Cannot resolve symbol 'y'", result.Output);
         // The projects behind an error report nothing, so the list is complete only after the error is fixed.
@@ -722,6 +802,107 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual(("InconsistentNaming", "Rider only", 2, "ConstraintViolation"),
             (findings[1].GetProperty("code").GetString(), findings[1].GetProperty("where").GetString(), findings[1].GetProperty("count").GetInt32(), findings[1].GetProperty("riderCategory").GetString()));
         Assert.EndsWith("/InconsistentNaming.html", findings[1].GetProperty("help").GetString()!);
+        // What NoWarn hides, and the times: nothing is hidden here, and the test's clock stands still. The
+        // project of the named file was built, but this solution does not list it, so its NoWarn was not read.
+        Assert.AreEqual(0, data.GetProperty("noWarn").GetArrayLength());
+        Assert.AreEqual(0, data.GetProperty("projects").GetInt32());
+        Assert.AreEqual(0.0, data.GetProperty("seconds").GetProperty("total").GetDouble());
+    }
+
+    [TestMethod]
+    public async Task IdsThatNoWarnHides_AreNamedInTheHeaderAndAreNoFindings()
+    {
+        var engines = new Engines(context);
+        engines.Write("App.slnx", """<Solution><Project Path="Lib/Lib.csproj" /><Project Path="src/App/App.csproj" /><Project Path="tests/Tests/Tests.csproj" /></Solution>""");
+        // MSBuild's answer for the library of Recorded/warnings/README.md with two IDs in its NoWarn, recorded with
+        // SDK 11.0.101 on 2026-12-10. With them the build raised nothing and jb 2026.3.1 reported nothing.
+        engines.Write("Lib/Lib.csproj", """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><NoWarn>$(NoWarn);CS1574;NETSDK1212</NoWarn></PropertyGroup></Project>""");
+        engines.Write("Lib/Worker.cs", "");
+        engines.Evaluations["Lib.csproj"] = WarningsParityTests.Recorded("shapes.nowarn.evaluation.json", engines.Root);
+        // A bare number is a warning of the project's compiler; CS1591 and CA1014 are in no file of the folder,
+        // as when an SDK or a package sets them.
+        engines.Write("src/Directory.Build.props", "<Project><PropertyGroup><NoWarn>$(NoWarn);618</NoWarn></PropertyGroup></Project>");
+        engines.NoWarn["App.csproj"] = "1701;1702;0618;CS1591;ca1014";
+        engines.Write("tests/Directory.Build.props", "<Project><PropertyGroup><NoWarn>$(NoWarn),CA1707</NoWarn></PropertyGroup></Project>");
+        engines.Write("tests/Tests/Tests.csproj", "<Project />");
+        engines.NoWarn["Tests.csproj"] = ";CA1707;CS1591; CA1014 ;;IL2121";
+        var result = await RunAsync(engines);
+
+        // What is hidden is no finding: nothing is counted, and the run passes.
+        Assert.AreEqual(0, result.Exit);
+        Assert.Contains(string.Join('\n',
+            "  NoWarn             hides findings with these IDs from the build and from Rider, so this report cannot list them:",
+            "                     CA1014, CS1591 in src/App/App.csproj, tests/Tests/Tests.csproj; no NoWarn in a project, .props or .targets file here names them: an SDK, a package or another property does",
+            "                     CA1707 in tests/Tests/Tests.csproj; named in tests/Directory.Build.props",
+            "                     CS0618 in src/App/App.csproj; named in src/Directory.Build.props",
+            "                     CS1574, NETSDK1212 in Lib/Lib.csproj; named in Lib/Lib.csproj",
+            "",
+            "PASS  no warnings or errors"), result.Output);
+        Assert.Contains("dotnet build       0 errors, 0 warnings", result.Output);
+        // The .NET SDK's own entries are left out: 1701 and 1702, and IL2121 where trim analysis is on.
+        foreach (var own in new[] { "1701", "1702", "IL2121" }) Assert.DoesNotContain(own, result.Output);
+        // No line of it has the shape of a diagnostic, which a gate's log is searched for.
+        Assert.DoesNotMatchRegex(@"(?im)\b(warning|error)\s+[A-Z]+\d+\s*:|(^|:\s+)(warning|error)\s*:", result.Output);
+
+        // The gate says it too: it is what the gate did not judge.
+        var gate = await RunAsync(engines, "--gate");
+        Assert.AreEqual(0, gate.Exit);
+        Assert.Contains("CS1574, NETSDK1212 in Lib/Lib.csproj; named in Lib/Lib.csproj\n\nPASS  no warnings or errors\n", gate.Output);
+
+        using var json = JsonDocument.Parse((await RunAsync(engines, "--json")).Output);
+        var data = json.RootElement.GetProperty("data");
+        Assert.AreEqual(("pass", 0, 3), (data.GetProperty("verdict").GetString(), data.GetProperty("warnings").GetInt32(), data.GetProperty("projects").GetInt32()));
+        Assert.IsEmpty(data.GetProperty("findings").EnumerateArray());
+        CollectionAssert.AreEqual(new[]
+        {
+            "CA1014 | src/App/App.csproj, tests/Tests/Tests.csproj | ",
+            "CA1707 | tests/Tests/Tests.csproj | tests/Directory.Build.props",
+            "CS0618 | src/App/App.csproj | src/Directory.Build.props",
+            "CS1574 | Lib/Lib.csproj | Lib/Lib.csproj",
+            "CS1591 | src/App/App.csproj, tests/Tests/Tests.csproj | ",
+            "NETSDK1212 | Lib/Lib.csproj | Lib/Lib.csproj"
+        }, data.GetProperty("noWarn").EnumerateArray().Select(id => string.Join(" | ", id.GetProperty("id").GetString(),
+            string.Join(", ", id.GetProperty("projects").EnumerateArray().Select(project => project.GetProperty("path").GetString())),
+            string.Join(", ", id.GetProperty("namedIn").EnumerateArray().Select(file => file.GetString())))).ToArray());
+
+        // With --files it covers the projects that are built for them.
+        var named = await RunAsync(engines, "--files", "Lib/Worker.cs");
+        Assert.Contains("CS1574, NETSDK1212 in Lib/Lib.csproj; named in Lib/Lib.csproj", named.Output);
+        Assert.DoesNotContain("CA1707", named.Output);
+
+        // An ID that every project hides takes one short line. A project that hides one for a single target
+        // framework says so: its findings for the other framework are in the report.
+        var all = new Engines(context);
+        all.Write("App.slnx", """<Solution><Project Path="src/App/App.csproj" /><Project Path="src/Lib/Lib.csproj" /></Solution>""");
+        all.NoWarn["App.csproj"] = "1701;1702;CS1591";
+        all.TargetFrameworks["Lib.csproj"] = "netstandard2.0;net11.0";
+        all.NoWarn["Lib.csproj"] = "1701;1702;CS1591";
+        all.NoWarn["Lib.csproj|net11.0"] = "1701;1702;CS1591;CS1574";
+        var partly = await RunAsync(all);
+        Assert.Contains(string.Join('\n',
+            "                     CS1574 in src/Lib/Lib.csproj (net11.0 only); no NoWarn in a project, .props or .targets file here names it: an SDK, a package or another property does",
+            "                     CS1591 in every project; no NoWarn in a project, .props or .targets file here names it: an SDK, a package or another property does",
+            ""), partly.Output);
+        using var partlyJson = JsonDocument.Parse((await RunAsync(all, "--json")).Output);
+        Assert.AreEqual("""[{"path":"src/Lib/Lib.csproj","frameworks":["net11.0"]}]""",
+            partlyJson.RootElement.GetProperty("data").GetProperty("noWarn")[0].GetProperty("projects").GetRawText());
+    }
+
+    [TestMethod]
+    public async Task Times_OfEachEngineAndOfTheWholeRunAreInTheHeaderAndInJson()
+    {
+        // The fake engines answer one after the other, so here the whole run is the sum of its parts; the real
+        // build and Rider run side by side.
+        var engines = new Engines(context) { RestoreSeconds = 0.26, BuildInPlaceSeconds = 1.5, BuildSeconds = 6.04, InspectSeconds = 61.98 };
+        var result = await RunAsync(engines, "--gate");
+        Assert.AreEqual(0, result.Exit);
+        Assert.Contains("  dotnet build       0 errors, 0 warnings  (SDK 11.0.101, pinned by global.json, build succeeded, 6.0 s)\n", result.Output);
+        Assert.Contains("  Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 62.0 s)\n", result.Output);
+        Assert.Contains("  time               69.8 s in all: restore 0.3 s, build in place 1.5 s, then the build and Rider side by side\n", result.Output);
+
+        // With --files each named project is built in place and rebuilt on its own, and the times add up.
+        using var json = JsonDocument.Parse((await RunAsync(engines, "--json", "--files", "src/App/A.cs", "src/Lib/C.cs")).Output);
+        Assert.AreEqual("""{"total":77.3,"restore":0.3,"buildInPlace":3,"build":12.1,"rider":62}""", json.RootElement.GetProperty("data").GetProperty("seconds").GetRawText());
     }
 
     [TestMethod]
@@ -751,6 +932,12 @@ public sealed class WarningsCommandTests(TestContext context)
         // What a solution that treats warnings as errors gets, and which cache folder belongs to a checkout.
         var text = string.Join(' ', help.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         Assert.Contains("A warning is listed as a warning also where the solution treats warnings as errors", text);
+        // Which mode prints Rider's suggestions, and what the header says beyond the findings.
+        Assert.Contains("Rider's suggestions are listed only with --all; without it, and with --gate, none is printed.", text);
+        Assert.Contains("Print only what fails, one finding per line in a fixed order, and no suggestions", text);
+        Assert.Contains("Also list Rider's suggestions, which never fail; without it they are not listed. Not with --gate.", text);
+        Assert.Contains("An ID in a project's NoWarn is hidden from both engines, so no finding has it.", text);
+        Assert.Contains("The header also gives the wall time of each engine and of the whole run.", text);
         Assert.Contains("the folder <cache>/inspectcode/<jb version>/<solution name>-<hash>", text);
         Assert.Contains("<cache> is the folder that REFTRACE_CACHE names, else ~/Library/Caches/RefTrace (macOS)", text);
         Assert.Contains("<hash> is the first 16 hex digits of the SHA-256 of the solution file's full path", text);

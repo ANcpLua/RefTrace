@@ -152,6 +152,36 @@ its folder can ignore `.editorconfig` sections.
   analyzers (IDE rules) in the build. `NuGetAudit` is off: it asks the package source for known
   vulnerabilities, and its answer changes with the day and the network. The restore inside the build reads
   the packages already on the machine and reaches a package source only for one that is missing.
+* **The build's findings** come from a logger, not from the console text. `warnings` adds
+  `-logger:RefTrace.BuildLogger.DiagnosticLogger,<RefTrace.BuildLogger.dll>;<file>` to the build; the
+  assembly lies beside the tool's own, targets `netstandard2.0` and writes each warning and error that MSBuild
+  raises as one line of JSON (`level`, `code`, `file`, `line`, `message`, `project`). The console text cannot
+  carry that: MSBuild prints every line of a message as a diagnostic of its own, with the same file, code and
+  project, so a message of two lines reads exactly like two diagnostics at one place. Measured on 2026-12-10
+  with SDK 11.0.101 on a library for `netstandard2.0` that sets `IsTrimmable`: the console printed NETSDK1212
+  as two lines per event, and 0.17.1 listed two findings; the logger got one event with a message of two
+  lines. NuGet's NU1605, NU1608 and NU1107 have such messages, too. Up to 0.17.1 `warnings` read the console
+  text. Three things follow from reading events:
+  * A warning that a task or a tool raises without an ID is a finding with an empty `code`; the console
+    reader left it out. `--gate` prints it as MSBuild does, `warning : text`. For a tool's line such as
+    `ld : warning : text` MSBuild takes the name before the first colon as the file. A name without a folder,
+    an extension and a line is read as the tool's: the finding has no file, and the name stays in the message
+    (`ld: text`), except for `CSC`, `MSBUILD` and `EXEC`.
+  * A `.targets` or `.props` file of an SDK or a package lies outside the solution's folder, at a path that
+    each machine spells its own way (`/usr/local/share/dotnet/sdk/…` on macOS). What MSBuild raises there
+    for a project of the solution is listed at the project file, without a line, and the finding's `note`
+    names the file and line it came from. So `--gate` prints the same line for it on every machine, and
+    `--files` with the project file reports it. The same holds for a file that the repository keeps beside
+    the solution's folder. A file in a folder above it, such as a `Directory.Build.targets` that MSBuild finds
+    by its name, keeps its own place and is named from the solution's folder: `../Directory.Build.targets`.
+  * A build that succeeds without the logger's file has said nothing about its warnings and is
+    `build-failed`, exit 2. A build that fails before MSBuild loads the logger is reported with the last
+    lines of its console text, as every build that fails without a diagnostic is.
+  * MSBuild splits `-p:` and `-logger:` at commas and semicolons, which a folder's name can have. Measured on
+    2026-12-10 with SDK 11.0.101: such a folder in `-p:ArtifactsPath=` is MSB1006, which every version since
+    0.16.0 ran into when the cache folder had one, and in the logger's paths MSB1021. The property now carries
+    them as `%2C` and `%3B`, and the logger's paths are quoted. `WarningsBuildTests` builds with such a cache
+    folder.
 * **Warnings stay warnings.** A solution that treats warnings as errors stops its build at the first project
   with a warning. The projects that reference it are never compiled, so their findings are missing, and a
   second run after the fix lists new ones. On nami's Release configuration 0.17.0 listed 24 of 32 findings
@@ -255,7 +285,20 @@ its folder can ignore `.editorconfig` sections.
   file and line: Rider repeats compiler diagnostics in its own implementation (`CSharpWarnings::CS8600`, or
   an inspection whose documentation is the compiler's page, such as `UnusedVariable.Compiler` for CS0168) and
   runs Roslyn analyzers itself. IDE1006 and Rider's `InconsistentNaming` at one place share a row. A
-  diagnostic repeated for each target framework counts once. Each row names where it was seen (`build only`,
+  diagnostic repeated for each target framework counts once.
+
+  Rider names some compiler warnings together. Of the 3,232 rules that jb 2026.3.1 lists with
+  `--dumpIssuesTypes` (read on 2026-12-10), 247 are in a `CompilerWarnings` category: 217 carry one compiler
+  code (`CSharpWarnings::CS8600`), 6 are the inspections named `*.Compiler` whose documentation is the
+  compiler's page, 18 belong to C++ and XAML, and 6 list several codes: `CS0108,CS0114`, `CS0252,CS0253`,
+  `CS0660,CS0661` and `CS1574,CS1584,CS1581,CS1580` for C#, `BC42105,BC42106,BC42107` and
+  `BC42353,BC42354,BC42355` for Visual Basic. The lists are no `*.Compiler` inspection: their documentation
+  is a JetBrains page, so that rule does not reach them, and up to 0.17.1 such a finding was a `Rider only`
+  inspection beside the build's `build only` row. A Rider finding of such a list now shares its row with the
+  build's finding of any of its codes at that file and line, under the build's code; when two of the codes
+  are at one line, each Rider finding takes one, in the order of Rider's report: the engines word their
+  messages differently, so nothing says which of the two belongs to which code. Where the build reports
+  none, the row keeps the list as its ID. Each row names where it was seen (`build only`,
   `Rider only`, `build + Rider`) and the source of its ID: `CS` the C# compiler, `CA` and `IDE` the SDK's
   analyzers, `IL` ILLink, `SYSLIB`, `NETSDK`, `NU` NuGet restore, `MSB` MSBuild, anything else an analyzer from
   a package or project reference, and for a Rider inspection ReSharper's engine.
@@ -265,6 +308,27 @@ its folder can ignore `.editorconfig` sections.
   from the SDK dotnet selected; a failed build, whose findings can be incomplete because the projects that
   reference a failing project are not compiled; a build in place that ran with warnings left as warnings and
   was cleaned afterwards; names only Rider cannot resolve.
+* **`NoWarn`.** An ID in a project's `NoWarn` reaches neither report: the compiler drops the diagnostic,
+  MSBuild turns its own into a message (the SDK fills `MSBuildWarningsAsMessages` from `NoWarn`), and jb
+  leaves the finding out. Measured on 2026-12-10 with SDK 11.0.101 and jb 2026.3.1 on the library above:
+  with `<NoWarn>$(NoWarn);CS1574;NETSDK1212</NoWarn>` the build raised nothing and jb reported nothing, where
+  both had three findings without it. So `warnings` names what is hidden that way. It reads the `NoWarn`
+  that MSBuild evaluates for each project, in the evaluation that names the rule inputs. A project built for
+  several target frameworks is evaluated for each of them, and one that hides an ID only for some is named
+  with those (`Lib/Lib.csproj (net11.0 only)`), because its findings for the others are listed. IDs are compared as the engines print them: a bare number is a
+  warning of the project's compiler, so `1591` in a C# project is CS1591 and `42353` in a Visual Basic
+  project BC42353. Left out are the IDs that the SDK's
+  own files put there, read in SDK 11.0.101: CS1701 and CS1702 (`Microsoft.NET.Sdk.CSharp.props`, when the
+  project sets none), IL2121 (`Microsoft.NET.ILLink.targets`, for a project that is published trimmed, which
+  `PublishAot` implies) and the ten of `Microsoft.NET.Sdk.VisualBasic.props`. For each remaining ID the header
+  lists the projects and the files that name it in a `NoWarn` property: the project files, `.props` and
+  `.targets` files of the solution's folder and the `Directory.*` files above it. An ID that none of them
+  names comes from an SDK or a package, or reaches `NoWarn` through another property; the line says so. IDs with the same projects and files share
+  a line, and `every project` stands for all projects of the run. With `--files` the lines cover the projects
+  that were built for the named files; a project that the solution does not list is built but not read. The lines are in the header, in `--gate` too, because they say what
+  the run could not judge. They are no findings: they have no level, are not counted, and change neither the
+  verdict nor the exit code. Other ways to hide a finding are not read: `#pragma warning disable`,
+  `[SuppressMessage]`, a `NoWarn` on one `PackageReference`, and `MSBuildWarningsAsMessages` set on its own.
 * **`--files`.** Named files are given relative to the current folder or absolute and must lie in the
   solution's folder. jb gets them as `--include`; the build compiles the nearest project above each file,
   with the projects it references, instead of the whole solution, and falls back to the solution when a file
@@ -286,20 +350,32 @@ its folder can ignore `.editorconfig` sections.
   everything restored and built: one file with `--files` took 26 s and 27 s (the restore 0.3 s, the build in
   place 0.4 s, the rebuild of the file's project 3 s, jb 19.5 s); the whole solution took 63 s (the rebuild
   6 s, jb 62 s). On a fresh worktree, never restored or built and with an empty cache, the whole solution
-  took 65 s.
+  took 65 s. Since 0.18.0 every run prints its own: the build's and Rider's wall time at the end of their
+  header lines, and a `time` line with the whole run, the restore and the build in place. The build's time is
+  that of the rebuild; Rider's is that of its side of the run, which reads the rule inputs (an MSBuild
+  evaluation of every project) before jb starts. The rebuild and Rider run side by side, so the whole run is
+  shorter than the sum of its parts.
 * **`--gate`.** Prints the header and one line per warning or error,
   `path:line: level ID: message  [where; source]`, sorted by path, line, ID and message, then `PASS` or `FAIL`.
-  Notes that depend on the machine, such as the installed Rider, are left out.
+  Notes that depend on the machine, such as the installed Rider, are left out; the times in the header are
+  the run's own, and every other line is the same on every machine for one commit. Rider's suggestions are
+  never printed: jb runs with `--severity=WARNING`, and `--gate` refuses `--all`.
 * **`--all`** runs jb with `--severity=SUGGESTION` and lists its suggestions as level `note`; they never fail.
+  Without `--all` jb runs with `--severity=WARNING`, and no suggestion is listed or counted.
   **`--configuration`** passes `-c` to the build and `Configuration` to jb.
 
 `warnings` exits 2 when an engine could not run: no SDK for the folder, no jb, a jb that fails or writes no
 readable SARIF report, a restore or a build in place that fails also with warnings left as warnings, a
-`dotnet clean` that fails after such a build, a project MSBuild cannot evaluate, or a
-build that fails without a diagnostic. Otherwise it exits 1 when a warning or an
+`dotnet clean` that fails after such a build, a project MSBuild cannot evaluate, a build that fails
+without a diagnostic, or one that ran without RefTrace's logger. Otherwise it exits 1 when a warning or an
 error is listed, else 0. Its JSON `data` has `verdict` (`pass` or `fail`), the counts, `build` and `rider`
 (versions, pins, settings), `notes`, and `findings` with `level`, `code`, `path` relative to the solution
-folder, `line`, `message`, `where`, `source` and `count`.
+folder, `line`, `message` (with its line breaks), `where`, `source` and `count`. Since 0.18.0 it also has
+`seconds` (`total`, `restore`, `buildInPlace`, `build` and `rider`, wall time to a tenth of a second),
+`projects` (the number of projects whose `NoWarn` was read) and `noWarn`: one entry per hidden ID with `id`,
+`projects` and `namedIn`. A project has its `path` and, when it hides the ID only for some of its target
+frameworks, `frameworks`. Paths are relative to the solution folder, and `namedIn` is empty when no file
+there names the ID.
 
 `outdated` is the one version check: it asks for newer versions of everything a repository pins. It takes the
 same input as `warnings` and runs in the solution's folder.
@@ -564,6 +640,9 @@ Layout:
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.
 * `RefTrace.Build`: project/SDK selection, bounded process capture, publish execution and compiler evidence,
   the two engines of `warnings` with the parsers of their output, and the checks of `outdated` and `cleanup`.
+* `RefTrace.BuildLogger`: the MSBuild logger that `warnings` hands to the build it runs. It targets
+  `netstandard2.0`, because the SDK that the judged solution pins loads it, and it compiles against
+  `Microsoft.Build.Framework` without shipping it. The tool reads two constants from it and never loads it.
 * `RefTrace.Cli`: command parsing, Spectre.Console presentation and exit-code mapping.
 * `RefTrace.Tests`: reader, graph, policy, metadata and CLI tests using MSTest with native MTP.
 * `RefTrace.RuntimeFixture`: a controlled child process for live-observation integration tests.
@@ -608,7 +687,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.17.1 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version 0.18.0 --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 

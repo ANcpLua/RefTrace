@@ -5,7 +5,7 @@ using RefTrace.Core;
 
 namespace RefTrace.Tests;
 
-// The key that says whether jb's cache still belongs to the rules of a solution.
+// The key that says whether jb's cache still belongs to the rules of a solution, and what NoWarn hides.
 [TestClass]
 public sealed class RuleInputsTests(TestContext context)
 {
@@ -26,6 +26,9 @@ public sealed class RuleInputsTests(TestContext context)
         public List<string> Items { get; } = [];
         public string? AssetsFile { get; set; }
         public bool EvaluationFails { get; set; }
+        // The NoWarn MSBuild evaluates: by target framework for a project that has several, by the project
+        // file's name, or under "" for every other evaluation.
+        public Dictionary<string, string> NoWarn { get; } = new(StringComparer.Ordinal) { [""] = "1701;1702" };
         public ConcurrentQueue<IReadOnlyList<string>> Evaluations { get; } = [];
 
         public string Write(string name, string text)
@@ -36,15 +39,21 @@ public sealed class RuleInputsTests(TestContext context)
             return path;
         }
 
-        public Task<string> KeyAsync(string? configuration = null) => RuleInputs.KeyAsync(Target, Root, configuration, (executable, arguments, _) =>
+        public async Task<string> KeyAsync(string? configuration = null) => (await ReadAsync(configuration)).Key;
+
+        public Task<RuleInputState> ReadAsync(string? configuration = null) => RuleInputs.ReadAsync(Target, Root, configuration, (executable, arguments, _) =>
         {
             Assert.AreEqual("dotnet", executable);
             Evaluations.Enqueue(arguments);
             if (EvaluationFails) return Task.FromResult(new ProcessResult(1, "", "error MSB4025: The project file could not be loaded."));
-            var inner = arguments.Any(argument => argument.StartsWith("-p:TargetFramework=", StringComparison.Ordinal));
+            var framework = arguments.SingleOrDefault(argument => argument.StartsWith("-p:TargetFramework=", StringComparison.Ordinal))?["-p:TargetFramework=".Length..];
             return Task.FromResult(new ProcessResult(0, JsonSerializer.Serialize(new
             {
-                Properties = new { ProjectAssetsFile = AssetsFile ?? "", TargetFramework = inner ? "net11.0" : TargetFramework, TargetFrameworks },
+                Properties = new
+                {
+                    ProjectAssetsFile = AssetsFile ?? "", TargetFramework = framework ?? TargetFramework, TargetFrameworks,
+                    NoWarn = NoWarn.GetValueOrDefault(framework ?? Path.GetFileName(arguments[1]), NoWarn[""])
+                },
                 Items = new { EditorConfigFiles = Items.Select(path => new { Identity = path, FullPath = path }), GlobalAnalyzerConfigFiles = new[] { new { Identity = "/.globalconfig", FullPath = "/.globalconfig" } } }
             }), ""));
         });
@@ -100,7 +109,7 @@ public sealed class RuleInputsTests(TestContext context)
         await solution.KeyAsync("Release");
         var evaluation = solution.Evaluations.Single();
         CollectionAssert.AreEqual(new[] { "msbuild", Path.Combine(solution.Root, "src", "App", "App.csproj") }, evaluation.Take(2).ToArray());
-        CollectionAssert.IsSubsetOf(new[] { "-getItem:EditorConfigFiles", "-getItem:GlobalAnalyzerConfigFiles", "-getProperty:ProjectAssetsFile", "-p:Configuration=Release" }, evaluation.ToArray());
+        CollectionAssert.IsSubsetOf(new[] { "-getItem:EditorConfigFiles", "-getItem:GlobalAnalyzerConfigFiles", "-getProperty:ProjectAssetsFile", "-getProperty:NoWarn", "-p:Configuration=Release" }, evaluation.ToArray());
 
         solution.Evaluations.Clear();
         (solution.TargetFramework, solution.TargetFrameworks) = ("", "net10.0; net11.0");
@@ -128,6 +137,66 @@ public sealed class RuleInputsTests(TestContext context)
         var failed = await Assert.ThrowsExactlyAsync<InspectionException>(() => solution.KeyAsync());
         Assert.AreEqual("evaluation-failed", failed.Code);
         Assert.Contains("MSB4025", failed.Message);
+    }
+
+    [TestMethod]
+    public async Task NoWarn_NamesWhatEachProjectHidesBeyondTheSdksOwnEntries()
+    {
+        static string[] Shown(RuleInputState state)
+            => [.. state.NoWarn.Select(id => $"{id.Id} | {string.Join(", ", id.Projects.Select(project => project.Frameworks is null ? project.Path : $"{project.Path} for {string.Join("+", project.Frameworks)}"))} | {string.Join(", ", id.NamedIn)}")];
+
+        // What the SDK sets when a project sets nothing (Microsoft.NET.Sdk.CSharp.props of SDK 11.0.101) hides nothing worth a word.
+        var solution = new Solution(context);
+        var state = await solution.ReadAsync();
+        Assert.IsEmpty(state.NoWarn);
+        CollectionAssert.AreEqual(new[] { Path.Combine(solution.Root, "src", "App", "App.csproj") }, state.Projects.ToArray());
+
+        // A project that hides an ID for one of its target frameworks says for which one: its findings for the
+        // other are still listed. IDs are read in any case, between semicolons, commas and spaces, and a bare
+        // number is a warning of the project's compiler.
+        (solution.TargetFramework, solution.TargetFrameworks) = ("", "net10.0;net11.0");
+        solution.NoWarn[""] = "1701;1702;cs1591";
+        solution.NoWarn["net11.0"] = "1701;1702;cs1591, cs618 ;;NU1701;IL2121";
+        solution.Write("src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <NoWarn>$(NoWarn);CS1591</NoWarn>
+                <NoWarn Condition="'$(TargetFramework)' == 'net11.0'">$(NoWarn), 0618 ;;$(Hidden)</NoWarn>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Old.Package"><NoWarn>NU1701</NoWarn></PackageReference>
+              </ItemGroup>
+            </Project>
+            """);
+        // A file above the solution's folder that MSBuild finds by its name counts; a source file never does.
+        await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(solution.Root)!, "Directory.Build.props"),
+            "<Project><PropertyGroup><Hidden>NU1701</Hidden><NoWarn>$(NoWarn);cs1591</NoWarn></PropertyGroup></Project>", context.CancellationToken);
+        solution.Write("src/App/NoWarn.cs", "// <NoWarn>NU1701</NoWarn>");
+        solution.Write("src/App/Broken.targets", "<Project><NoWarn>NU1701</NoWarn>");
+        CollectionAssert.AreEqual(new[]
+        {
+            "CS0618 | src/App/App.csproj for net11.0 | src/App/App.csproj",
+            "CS1591 | src/App/App.csproj | ../Directory.Build.props, src/App/App.csproj",
+            // Set through another property: no NoWarn property names it, and the report says only that. The
+            // NoWarn of one PackageReference is no such property.
+            "NU1701 | src/App/App.csproj for net11.0 | "
+        }, Shown(await solution.ReadAsync()));
+
+        // Visual Basic and F# number their own warnings.
+        solution.Write("lib/Lib.fsproj", "<Project />");
+        solution.Write("lib/Old.vbproj", "<Project><PropertyGroup><NoWarn>41999,42016;42353</NoWarn></PropertyGroup></Project>");
+        solution.Target = solution.Write("App.sln", """
+            Project("{F2A71F9B-5D33-465A-A702-920D77279786}") = "Lib", "lib\Lib.fsproj", "{33333333-3333-3333-3333-333333333333}"
+            EndProject
+            Project("{F184B08F-C81C-45F6-A57F-5ABD9991F28F}") = "Old", "lib\Old.vbproj", "{55555555-5555-5555-5555-555555555555}"
+            EndProject
+            """);
+        (solution.TargetFramework, solution.TargetFrameworks) = ("net11.0", "");
+        // 41999 and 42016 are two of the ten that Microsoft.NET.Sdk.VisualBasic.props sets.
+        solution.NoWarn["Old.vbproj"] = "41999,42016;42353";
+        solution.NoWarn["Lib.fsproj"] = "25;FS0064";
+        CollectionAssert.AreEqual(new[] { "BC42353 | lib/Old.vbproj | lib/Old.vbproj", "FS0025 | lib/Lib.fsproj | ", "FS0064 | lib/Lib.fsproj | " },
+            Shown(await solution.ReadAsync()));
     }
 
     [TestMethod]

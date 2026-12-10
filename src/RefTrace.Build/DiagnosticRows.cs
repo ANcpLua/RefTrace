@@ -4,23 +4,30 @@ namespace RefTrace.Build;
 public sealed record DiagnosticRow(string Level, string Code, string Path, int Line, string Message,
     bool InBuild, bool InRider, string RiderKind, string Help, string Category, int Count = 1)
 {
+    // The file outside the solution's folder in which MSBuild raised a finding that is listed at its project.
+    public string RaisedIn { get; init; } = "";
+
     public string Where => InBuild && InRider ? "build + Rider" : InBuild ? "build only" : "Rider only";
 
     // The tool that owns the rule.
     public string Origin => (InBuild, RiderKind) switch
     {
         (false, "inspection") => "ReSharper inspection (Rider's own engine; dotnet build never runs it)",
+        // Rider names some compiler warnings together; which one applies, only the compiler says.
+        (false, "compiler") when Code.Contains(',') => $"Rider's own copy of the compiler diagnostics {Code.Replace(",", ", ")}",
         (false, "compiler") => $"Rider's own copy of compiler diagnostic {Code}",
         (false, "compiler-error") => "compiler error as Rider parses the code",
         (false, "roslyn") => $"{DiagnosticSources.Of(Code)}, run inside Rider",
         _ => DiagnosticSources.Of(Code)
     };
 
-    // Why only Rider reports a diagnostic that belongs to the build's engine; empty when there is nothing to say.
+    // Why only Rider reports a diagnostic that belongs to the build's engine, or where MSBuild raised one that
+    // is listed at its project; empty when there is nothing to say.
     public string Note => (InBuild, RiderKind) switch
     {
         (false, "compiler" or "compiler-error") => "the compiler does not report this here: Rider's analysis differs from the compiler's",
         (false, "roslyn") => "the build does not show it: its severity is below warning, or the build does not load it",
+        _ when RaisedIn.Length != 0 => $"MSBuild raised it in {RaisedIn}, a file outside the solution's folder such as an SDK's or a package's, for the project it is listed at",
         _ => ""
     };
 }
@@ -30,7 +37,8 @@ public static class DiagnosticRows
     private static int LevelOrder(string level) => level switch { "error" => 0, "warning" => 1, "note" => 2, "none" => 3, _ => 9 };
 
     // Joins the findings of both engines: the same rule at the same file and line is one row. IDE1006 and
-    // Rider's InconsistentNaming at one place are the same finding under two names and share a row.
+    // Rider's InconsistentNaming at one place are the same finding under two names and share a row. So do a
+    // Rider finding whose ID lists several compiler codes and the build's finding of one of them.
     public static IReadOnlyList<DiagnosticRow> Join(IReadOnlyList<EngineFinding> build, IReadOnlyList<EngineFinding> rider)
     {
         Dictionary<(string Code, string Path, int Line), EngineFinding> byPlace = [];
@@ -63,7 +71,11 @@ public static class DiagnosticRows
                 alias = riderNaming.GetValueOrDefault(place);
             }
             else if (finding.RiderKind == "compiler-error") twin = firstError.GetValueOrDefault(place);
-            else if (finding.RiderKind is "compiler" or "roslyn") twin = byPlace.GetValueOrDefault((finding.Code, finding.Path, finding.Line));
+            else if (finding.RiderKind is "compiler" or "roslyn")
+                // Of several codes at this place, the one that no Rider finding has taken yet: two broken
+                // references on one line can be CS1574 and CS1584.
+                twin = finding.Code.Split(',').Select(code => byPlace.GetValueOrDefault((code, finding.Path, finding.Line))).OfType<EngineFinding>()
+                    .OrderBy(candidate => matched.Contains((candidate.Code, candidate.Path, candidate.Line))).FirstOrDefault();
 
             var code = (twin ?? alias ?? finding).Code is { Length: not 0 } known ? known : "compiler error";
             var level = finding.Level;
@@ -86,7 +98,7 @@ public static class DiagnosticRows
         foreach (var finding in build.Where(f => !matched.Contains((f.Code, f.Path, f.Line))))
         {
             var row = new DiagnosticRow(finding.Level, finding.Code, finding.Path, finding.Line, finding.Message,
-                true, false, "", finding.Help, "");
+                true, false, "", finding.Help, "") { RaisedIn = finding.RaisedIn };
             var key = (finding.Code, finding.Path, finding.Line, finding.Message);
             if (index.TryGetValue(key, out var existing)) rows[existing] = row;
             else

@@ -7,7 +7,7 @@ public sealed record ProcessRequest(string Executable, IReadOnlyList<string> Arg
     TimeSpan Timeout, IReadOnlyDictionary<string, string?> Environment);
 
 // What `warnings`, `outdated` and `cleanup` take from the machine. Tests replace the processes, the cache,
-// the Rider installation and the .NET release index.
+// the Rider installation, the clock and the .NET release index.
 public sealed record MachineHost
 {
     public Func<ProcessRequest, CancellationToken, Task<ProcessResult>> Run { get; init; } = (request, token) =>
@@ -16,6 +16,8 @@ public sealed record MachineHost
     public string CacheDirectory { get; init; } = DefaultCacheDirectory();
     public IReadOnlyList<string> RiderApps { get; init; } = InspectCodeNotes.DefaultRiderApps();
     public string CurrentDirectory { get; init; } = Directory.GetCurrentDirectory();
+    // What `warnings` reads its wall times from.
+    public TimeProvider Time { get; init; } = TimeProvider.System;
     // The JSON document that lists the newest SDK of every .NET release channel.
     public Func<CancellationToken, Task<string>> SdkReleaseIndex { get; init; } = DotNetReleases.DownloadIndexAsync;
 
@@ -136,9 +138,10 @@ internal static class SolutionFolder
         return relative.Replace('\\', '/');
     }
 
+    // A root that ends with a separator is that of a drive or of the file system.
     internal static bool IsWithin(string folder, string root)
         => folder.Length >= root.Length && folder.StartsWith(root, PathComparison)
-            && (folder.Length == root.Length || folder[root.Length] == Path.DirectorySeparatorChar);
+            && (folder.Length == root.Length || root.EndsWith(Path.DirectorySeparatorChar) || folder[root.Length] == Path.DirectorySeparatorChar);
 
     internal static bool IsSolution(string path) => Path.GetExtension(path).ToLowerInvariant() is ".slnx" or ".sln";
     internal static bool IsProject(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";

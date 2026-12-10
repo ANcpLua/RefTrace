@@ -14,12 +14,16 @@ public static partial class CliApplication
 
             A warning is listed as a warning also where the solution treats warnings as errors (TreatWarningsAsErrors, WarningsAsErrors and the like), so the build does not stop at the first one and reaches every project. A rule that a rule file sets to error stays an error; fix it and run again, because the projects that reference the failing one are not compiled.
 
+            Rider's suggestions are listed only with --all; without it, and with --gate, none is printed. They never fail.
+
+            An ID in a project's NoWarn is hidden from both engines, so no finding has it. The header names these IDs, beyond the ones the .NET SDK sets itself (CS1701, CS1702, IL2121), with their projects and the files that name them. They are no findings and do not fail; remove an entry to see what it hides. The header also gives the wall time of each engine and of the whole run.
+
             jb's cache for a solution is the folder <cache>/inspectcode/<jb version>/<solution name>-<hash>, with a file <solution name>-<hash>.rules beside it. <cache> is the folder that REFTRACE_CACHE names, else ~/Library/Caches/RefTrace (macOS), $XDG_CACHE_HOME/RefTrace or ~/.cache/RefTrace (Linux), %LOCALAPPDATA%\RefTrace\Cache (Windows). <hash> is the first 16 hex digits of the SHA-256 of the solution file's full path. Deleting the folder costs one slower run.
             """);
         var solution = new Argument<string>("solution") { Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => ".", Description = ".slnx, .sln or project file, or a folder with one (default: current directory)." };
         var files = new Option<string[]>("--files") { Arity = ArgumentArity.OneOrMore, AllowMultipleArgumentsPerToken = true, Description = "Report only these files, for example the ones you changed; relative to the current directory or absolute." };
-        var gate = new Option<bool>("--gate") { Description = "Print only what fails, one finding per line in a fixed order; needs jb pinned in the repository's tool manifest." };
-        var all = new Option<bool>("--all") { Description = "Also list Rider's suggestions, which never fail." };
+        var gate = new Option<bool>("--gate") { Description = "Print only what fails, one finding per line in a fixed order, and no suggestions; needs jb pinned in the repository's tool manifest." };
+        var all = new Option<bool>("--all") { Description = "Also list Rider's suggestions, which never fail; without it they are not listed. Not with --gate." };
         var configuration = new Option<string>("--configuration", "-c") { Description = "Build configuration for both engines (default: the projects' own, usually Debug). Rider reads the solution's bin and obj of this configuration." };
         command.Arguments.Add(solution);
         command.Options.Add(files);
@@ -57,12 +61,14 @@ internal static class WarningsText
         List<string> lines =
         [
             $"ref warnings{(report.Gate ? " --gate" : "")}  {Path.GetRelativePath(Path.GetDirectoryName(report.Root) ?? report.Root, report.Solution).Replace('\\', '/')}",
-            $"  dotnet build       {Counts(build.Errors, build.Warnings, null)}  ({sdk}{(build.Configuration is null ? "" : $", {build.Configuration}")}, build {(build.Succeeded ? "succeeded" : "failed")})",
-            $"  Rider inspections  {Counts(rider.Errors, rider.Warnings, report.Gate ? null : rider.Suggestions)}  ({rider.Tool}, {jb})",
+            $"  dotnet build       {Counts(build.Errors, build.Warnings, null)}  ({sdk}{(build.Configuration is null ? "" : $", {build.Configuration}")}, build {(build.Succeeded ? "succeeded" : "failed")}, {Time(report.Seconds.Build)})",
+            $"  Rider inspections  {Counts(rider.Errors, rider.Warnings, report.Gate ? null : rider.Suggestions)}  ({rider.Tool}, {jb}, {Time(report.Seconds.Rider)})",
             $"  settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: {string.Join(", ", rider.DisabledSettingsLayers)}"
         ];
         if (report.Files is { } files)
             lines.Add($"  files              {string.Join(", ", files)}  ·  built: {string.Join(", ", build.Targets)}");
+        lines.Add($"  time               {Time(report.Seconds.Total)} in all: restore {Time(report.Seconds.Restore)}, build in place {Time(report.Seconds.BuildInPlace)}, then the build and Rider side by side");
+        lines.AddRange(NoWarn(report));
         lines.AddRange(report.Notes.Select(note => "  " + note));
         if (report.Gate) lines.AddRange(report.Findings.OrderBy(finding => finding.Path, StringComparer.Ordinal).ThenBy(finding => finding.Line)
             .ThenBy(finding => finding.Code, StringComparer.Ordinal).ThenBy(finding => finding.Message, StringComparer.Ordinal).Select(GateLine));
@@ -73,6 +79,33 @@ internal static class WarningsText
             : $"FAIL  {Counts(report.Errors, report.Warnings, null)}");
         return string.Join('\n', lines);
     }
+
+    // What NoWarn hides is a statement about the projects' settings, in the header with the other ones: it is
+    // no finding, is not counted and has no line of the shape a finding has.
+    private static IEnumerable<string> NoWarn(WarningsReport report)
+    {
+        if (report.NoWarn.Count == 0) yield break;
+        yield return "  NoWarn             hides findings with these IDs from the build and from Rider, so this report cannot list them:";
+        // IDs that the same projects hide and the same files name share a line. A project that hides an ID only
+        // for some of its target frameworks says for which: its findings for the others are listed.
+        foreach (var group in report.NoWarn.GroupBy(id => (Projects: string.Join(", ", id.Projects.Select(Shown)), NamedIn: string.Join(", ", id.NamedIn))))
+        {
+            var ids = group.Select(id => id.Id).ToArray();
+            var hiding = group.First().Projects;
+            var projects = report.Projects > 1 && hiding.Count == report.Projects && hiding.All(project => project.Frameworks is null)
+                ? "every project" : group.Key.Projects;
+            // An ID that no file here names reaches NoWarn from outside the solution's folder, or through a
+            // property of another name.
+            var named = group.Key.NamedIn.Length != 0 ? "named in " + group.Key.NamedIn
+                : $"no NoWarn in a project, .props or .targets file here names {(ids.Length == 1 ? "it" : "them")}: an SDK, a package or another property does";
+            yield return $"                     {string.Join(", ", ids)} in {projects}; {named}";
+        }
+    }
+
+    private static string Shown(NoWarnProject project)
+        => project.Frameworks is null ? project.Path : $"{project.Path} ({string.Join(", ", project.Frameworks)} only)";
+
+    private static string Time(double seconds) => seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s";
 
     // One finding per line, for a gate's log: where, what, and who reports it.
     private static string GateLine(WarningFinding finding)
@@ -85,7 +118,8 @@ internal static class WarningsText
         {
             var rows = group.ToArray();
             lines.Add("");
-            lines.Add($"{group.Key.Level,-8} {group.Key.Code} ({rows.Sum(finding => finding.Count)})  ·  {group.Key.Source}");
+            // A task or a tool of the build can log a message without an ID.
+            lines.Add($"{group.Key.Level,-8} {(group.Key.Code.Length == 0 ? "no ID" : group.Key.Code)} ({rows.Sum(finding => finding.Count)})  ·  {group.Key.Source}");
             var width = rows.Max(finding => Place(finding).Length);
             lines.AddRange(rows.Select(finding => $"  {Place(finding).PadRight(width)}  {finding.Where,-13}  {OneLine(finding.Message)}{Times(finding)}"));
             lines.AddRange(rows.Select(finding => finding.Note).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(note => "  " + note));

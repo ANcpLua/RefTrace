@@ -1,0 +1,5 @@
+{"level":"warning","code":"CS8600","file":"/repo/App/Worker.cs","line":13,"message":"Converting null literal or possible null value to non-nullable type.","project":"/repo/App/App.csproj"}
+{"level":"warning","code":"CS0168","file":"/repo/App/Worker.cs","line":12,"message":"The variable 'x' is declared but never used","project":"/repo/App/App.csproj"}
+{"level":"warning","code":"CA1822","file":"/repo/App/Worker.cs","line":10,"message":"Member 'Run' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822)","project":"/repo/App/App.csproj"}
+{"level":"warning","code":"CA1822","file":"/repo/App/Worker.cs","line":18,"message":"Member 'Twice' does not access instance data and can be marked as static (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/quality-rules/ca1822)","project":"/repo/App/App.csproj"}
+{"level":"warning","code":"IDE1006","file":"/repo/App/Worker.cs","line":8,"message":"Naming rule violation: Missing prefix: 's_' (https://learn.microsoft.com/dotnet/fundamentals/code-analysis/style-rules/ide1006)","project":"/repo/App/App.csproj"}

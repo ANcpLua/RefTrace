@@ -6,5 +6,8 @@
   <ItemGroup>
     <ProjectReference Include="../RefTrace.Model/RefTrace.Model.csproj" />
     <ProjectReference Include="../RefTrace.Assets/RefTrace.Assets.csproj" />
+    <!-- The logger that `ref warnings` hands to MSBuild. The reference puts its DLL beside the tool's; this
+         project reads two constants from it and never loads it. -->
+    <ProjectReference Include="../RefTrace.BuildLogger/RefTrace.BuildLogger.csproj" />
   </ItemGroup>
 </Project>
