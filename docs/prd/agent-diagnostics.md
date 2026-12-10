@@ -183,19 +183,20 @@ What has shipped, with the release that carries it and the date. `status` above 
 
 - **R1 to R5 and R13**, `ref warnings`: RefTrace 0.16.0 (2026-12-09, pull request 23). G1's threshold holds: one
   file of nami took 17 s and 21 s with jb's cache filled, and 286 s on the first run (measured 2026-12-09).
-- **R6 and R9**, `ref outdated`: RefTrace 0.17.0 (2026-12-10). The "Parity: outdated" list is pinned by
-  `OutdatedCommandTests`, with output of the real commands under `tests/RefTrace.Tests/Recorded/outdated`. R6's
+- **R6 and R9**, `ref outdated`: RefTrace 0.17.0 (2026-12-10, pull request 24). The "Parity: outdated" list
+  is pinned by `OutdatedCommandTests`, with output of the real commands under
+  `tests/RefTrace.Tests/Recorded/outdated`. R6's
   one version check is one rule in one place, `ReleaseCatalog`: a stable version is compared with stable
   releases, a prerelease with prereleases too. `ref versions`, which `ref review` calls for every package, and
   `ref outdated` both ask there; `--prerelease` on each compares every version with prereleases, which is what
   `ref review` did for all versions before. Beyond the list: a package that MSTest.Sdk adds does not fail the
   run when MSTest.Sdk itself has no newer release, because nothing can be raised then.
-- **R7**, `ref cleanup`: RefTrace 0.17.0 (2026-12-10). The "Parity: cleanup" list is pinned by
+- **R7**, `ref cleanup`: RefTrace 0.17.0 (2026-12-10, pull request 24). The "Parity: cleanup" list is pinned by
   `CleanupCommandTests`. It runs the jb the repository pins, with the settings layers of `ref warnings`.
 - **R4**, since 0.17.0: `ref warnings` restores the solution and builds it in place before either engine
-  starts, so a fresh clone's first run gives the result of every later one. jb's cache belongs to one state of the rule files: jb 2026.3.1 kept reporting
-  a CA rule from its cache after the rule was set to `none` (measured 2026-12-10), so the cache is emptied
-  when a rule file, a project file or the restore changes.
+  starts, so a fresh clone's first run gives the result of every later one. jb's cache belongs to one state
+  of the rule files: jb 2026.3.1 kept reporting a CA rule from its cache after the rule was set to `none`
+  (measured 2026-12-10), so the cache is emptied when a rule file, a project file or the restore changes.
 - **Solution-wide analysis**, since 0.17.0: `ref warnings` runs jb with `--no-swea`. Measured on 2026-12-10 on
   nami at `8f3e442` with the shared rule set of R8 taken in (ANcpLua.NET.Sdk 5.0.0), jb 2026.3.1, Debug, each
   run with an empty jb cache: the whole solution gave the same 20 warnings with `--swea` and with `--no-swea`
@@ -208,12 +209,13 @@ What has shipped, with the release that carries it and the date. `status` above 
   whole solution: jb took 62 s without solution-wide analysis and 20 s with it (2026-12-10), since the cache
   holds the solution-wide results. One file with `--files` and a filled cache took 26 s and 27 s on nami
   with 0.17.0, inside G1's 30 s; 0.16.0 took 17 s and 21 s.
-- **R12**, first step (2026-12-10): agents find the three commands through this repository's plugin. The
-  routing that the `why` skill gave is a section of the `debug-trace` skill, "Warnings, code style and
-  versions of a .NET solution", and its description carries the words that ask for it. It is a section and no
+- **R12** (2026-12-10): agents find the three commands through this repository's plugin. The routing that
+  the `why` skill gave is a section of the `debug-trace` skill, "Warnings, code style and versions of a .NET
+  solution", and its description carries the words that ask for it (pull request 25). It is a section and no
   skill of its own, because that one skill already reaches every place agents load skills from, and a second
-  one would need a first upload where no sync exists. Removing `why`'s install, skill and links from the
-  developer machine's setup and archiving `ANcpLua/why` come after this merge, in that order.
+  one would need a first upload where no sync exists. After that merge, on the same day, `why`'s install, its
+  skill and the links to it were removed from the developer machine's setup, and `ANcpLua/why` was archived;
+  its history stays readable there.
 
 ## Risks and open questions
 
