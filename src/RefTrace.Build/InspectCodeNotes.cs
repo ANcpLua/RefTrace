@@ -51,26 +51,40 @@ public static partial class InspectCodeNotes
             : "";
     }
 
-    // jb --no-build reads packages, source generators and generated code from the solution's own bin and obj,
-    // which `ref warnings` brings up to date with a build in place before it inspects. Names Rider still cannot
-    // resolve where the build reports no error are its own: a language feature it does not know yet, for one.
-    public static int UnresolvedNames(IReadOnlyList<DiagnosticRow> rows)
-        => rows.Count(row => row is { RiderKind: "compiler-error", InBuild: false }
-            && row.Message.StartsWith("Cannot resolve symbol", StringComparison.Ordinal));
+    // Compiler errors that Rider reports where the build reports none.
+    public static int RiderOnlyErrorCount(IReadOnlyList<DiagnosticRow> rows) => rows.Count(IsRiderOnlyError);
 
-    public static string Unresolved(IReadOnlyList<DiagnosticRow> rows, bool buildSucceeded)
+    // What a compiler error that only Rider reports most likely is. jb --no-build reads packages, source generators
+    // and generated code from the solution's own bin and obj, which `ref warnings` builds in place before it
+    // inspects, and jb leaves out the projects that the build skips. So after a build without an error such a
+    // finding is jb's reading of code the compiler accepts: jb 2026.3.1 read `condition ? dictionary :
+    // [with(comparer)]`, valid C# 15, as 9 compiler errors (2026-12-10). It still counts: Rider shows it as an
+    // error, and the same kind of finding, 7 names jb could not resolve, was how a run that read the wrong outputs
+    // showed (2026-12-10, fixed in 0.19.0). compiled is false when jb inspected code that no build compiled, or
+    // lacks outputs it reads; a note says which. After a failed build the outputs Rider reads can be missing.
+    public static string RiderOnlyErrors(IReadOnlyList<DiagnosticRow> rows, bool buildSucceeded, bool compiled = true)
     {
-        var count = UnresolvedNames(rows);
-        if (count == 0) return "";
-        var names = $"{count} name{(count == 1 ? "" : "s")}";
-        return buildSucceeded
-            ? $"Rider can't resolve {names} the build compiles. This command ran `dotnet build` on the solution in place "
-                + "before it inspected, so the outputs Rider reads are current: its analysis differs from the compiler's at "
-                + "these places."
-            : $"Rider can't resolve {names} where the build reports no error. The build failed, so the generated code and "
-                + "source generators that Rider reads from the solution's own bin and obj can be missing: fix the build's "
-                + "errors first.";
+        if (buildSucceeded)
+        {
+            var count = RiderOnlyErrorCount(rows);
+            if (count == 0) return "";
+            var (errors, places) = count == 1 ? ("1 compiler error", "this place") : ($"{count} compiler errors", "these places");
+            var counts = $"{(count == 1 ? "It counts as an error" : "They count as errors")}, as Rider shows {(count == 1 ? "it" : "them")}";
+            return compiled
+                ? $"Rider reports {errors} where the build, which succeeded, reports none: jb most likely misreads code the compiler "
+                    + $"accepts at {places} (a jb defect). {counts}: write that code in a form both engines accept, or raise jb once a release reads it."
+                : $"Rider reports {errors} where the build, which succeeded, reports none. What a note here names can explain "
+                    + $"{(count == 1 ? "it" : "them")}: code that no build compiled, or outputs jb could not read; otherwise jb most likely misreads "
+                    + $"code the compiler accepts (a jb defect). {counts}.";
+        }
+        var names = rows.Count(row => IsRiderOnlyError(row) && row.Message.StartsWith("Cannot resolve symbol", StringComparison.Ordinal));
+        return names == 0 ? ""
+            : $"Rider can't resolve {names} name{(names == 1 ? "" : "s")} where the build reports no error. The build failed, so the "
+                + "generated code and source generators that Rider reads from the solution's own bin and obj can be missing: "
+                + "fix the build's errors first.";
     }
+
+    private static bool IsRiderOnlyError(DiagnosticRow row) => row is { RiderKind: "compiler-error", InBuild: false };
 
     public static string NamingDefaults(IReadOnlyList<EngineFinding> rider)
     {

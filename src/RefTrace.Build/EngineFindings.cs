@@ -109,6 +109,8 @@ public static partial class BuildEvents
             using (document)
             {
                 var raised = document.RootElement;
+                // A project that the build started, which Started reads.
+                if (raised.ValueKind == JsonValueKind.Object && raised.TryGetProperty("started", out _)) continue;
                 var message = (SolutionFolder.Text(raised, "message") ?? "").ReplaceLineEndings("\n").Trim();
                 var help = "";
                 if (HelpSuffix().Match(message) is { Success: true } suffix)
@@ -156,6 +158,31 @@ public static partial class BuildEvents
             }
         }
         return findings;
+    }
+
+    // The .NET project files that the build started, as the logger wrote them: each once, with its full path.
+    // A line that is no JSON is Parse's to report.
+    public static IReadOnlyList<string> Started(string lines)
+    {
+        SortedSet<string> projects = new(StringComparer.Ordinal);
+        foreach (var raw in lines.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(raw);
+                if (SolutionFolder.Text(document.RootElement, "started") is { Length: not 0 } project && SolutionFolder.IsProject(project))
+                    projects.Add(Spelled(project));
+            }
+            catch (JsonException) { }
+        }
+        return [.. projects];
+
+        // A link that cannot be resolved, such as a loop, keeps the path as MSBuild gave it.
+        static string Spelled(string path)
+        {
+            try { return PathSpelling.RealPath(path); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return path; }
+        }
     }
 
     [GeneratedRegex(@"\s+\((?<url>https?://[^\s()]+)\)$", RegexOptions.CultureInvariant)]

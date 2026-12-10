@@ -15,10 +15,12 @@ public static class DiagnosticLog
 // `-logger:RefTrace.BuildLogger.DiagnosticLogger,<this assembly>;<file>`. MSBuild's console text prints every
 // line of a message as a diagnostic of its own, with the same file, code and project, so a message of two
 // lines cannot be told from two diagnostics there (NETSDK1212 and NuGet's NU1605 have such messages). The
-// event has the message in one piece.
+// event has the message in one piece. Each project file the build starts is written once, as
+// `{"started":"<path>"}`, so that `ref warnings` knows which projects the build judged.
 public sealed class DiagnosticLogger : ILogger
 {
     private readonly object _gate = new();
+    private readonly HashSet<string> _started = new(StringComparer.Ordinal);
     private StreamWriter? _file;
 
     public LoggerVerbosity Verbosity { get; set; }
@@ -33,6 +35,19 @@ public sealed class DiagnosticLogger : ILogger
         _file = new StreamWriter(file, append: true, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         eventSource.WarningRaised += (_, raised) => Write("warning", raised.Code, raised.File, raised.LineNumber, raised.Message, raised.ProjectFile);
         eventSource.ErrorRaised += (_, raised) => Write("error", raised.Code, raised.File, raised.LineNumber, raised.Message, raised.ProjectFile);
+        // A project starts once per target framework and once for each call of another project into it.
+        eventSource.ProjectStarted += (_, started) => Started(started.ProjectFile);
+    }
+
+    private void Started(string? project)
+    {
+        if (project is not { Length: not 0 }) return;
+        lock (_gate)
+        {
+            if (!_started.Add(project)) return;
+            _file?.WriteLine(Member(new StringBuilder("{"), "started", project).Append('}').ToString());
+            _file?.Flush();
+        }
     }
 
     public void Shutdown()

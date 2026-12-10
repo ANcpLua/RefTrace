@@ -36,8 +36,8 @@ public sealed record WarningsReport(string Solution, string Root, string Verdict
     int Suggestions, bool Gate, IReadOnlyList<string>? Files, BuildCheck Build, RiderCheck Rider,
     IReadOnlyList<string> Notes, IReadOnlyList<WarningFinding> Findings)
 {
-    // The number of projects whose NoWarn was read: the solution's, or with --files the ones of them that were
-    // built for the named files.
+    // The number of projects whose NoWarn counts: the solution's, or with --files the ones of them that were built
+    // for the named files, without the ones that neither engine judged.
     public required int Projects { get; init; }
     // What NoWarn keeps out of both engines. These are no findings and do not change the verdict.
     public required IReadOnlyList<NoWarnId> NoWarn { get; init; }
@@ -77,6 +77,14 @@ public static partial class WarningsInspector
         var files = options.Files.Select(file => SolutionFolder.NamedFile(file, host.CurrentDirectory, root, "--files"))
             .Distinct(PathComparer).Order(StringComparer.Ordinal).ToArray();
         var environment = SolutionFolder.Environment(root);
+        // jb reads a project that its solution does not hold from that project's output. For a project run alone
+        // with Configuration=Release among the --properties, jb 2026.3.1 read the outputs of the projects it
+        // references from Debug, their default, although `dotnet build -c Release` of the project compiles them in
+        // Release; with only Release outputs on disk it could not resolve their names. With Configuration=Release
+        // in its environment, which MSBuild takes as a property that a project or a global property may still set,
+        // it read Release (measured on 2026-12-11). A solution is the other way round, below.
+        IReadOnlyDictionary<string, string?> jbEnvironment = options.Configuration is null || SolutionFolder.IsSolution(target) ? environment
+            : new Dictionary<string, string?>(environment, StringComparer.Ordinal) { ["Configuration"] = options.Configuration };
         // When one engine cannot run, the other stops: its result would not be reported.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var stopped = stop.Token;
@@ -123,14 +131,47 @@ public static partial class WarningsInspector
         string? run = null;
         try
         {
+            run = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(host.CacheDirectory, "runs",
+                $"{Path.GetFileNameWithoutExtension(target)}-{Guid.NewGuid():N}")).FullName);
             // First as the repository builds: no property that would leave the outputs in another state. When the
-            // code does not compile, this build fails and the rebuild below reports why.
+            // code does not compile, this build fails and the rebuild below reports why. RefTrace's logger, which
+            // changes no output, writes down the projects it starts.
+            var startedLog = Path.Combine(run, "in-place.jsonl");
             var inPlaceStarted = clock.GetTimestamp();
-            foreach (var project in buildTargets)
+            foreach (var project in buildTargets) await BuildInPlaceAsync(project).ConfigureAwait(false);
+            var judged = JudgedProjects.Of(target, root, files.Length == 0 && inPlaceFailure is null,
+                File.Exists(startedLog) ? BuildEvents.Started(await File.ReadAllTextAsync(startedLog, stopped).ConfigureAwait(false)) : []);
+            // A build of the solution compiles a project that the solution does not list in that project's default
+            // configuration, usually Debug: MSBuild removes Configuration from such a reference. jb read it in the
+            // configuration it was given: with -c Release jb 2026.3.1 could not resolve the names of such a project
+            // that had only Debug outputs (measured on 2026-12-11). So it is built in place in that one, too.
+            List<string> unbuiltForJb = [], builtForJb = [];
+            if (options.Configuration is not null && SolutionFolder.IsSolution(target))
+                foreach (var project in judged.Unlisted) await BuildForJbAsync(project).ConfigureAwait(false);
+            var inPlaceTime = clock.GetElapsedTime(inPlaceStarted);
+
+            // On its own, a project can fail where it builds as a reference: it builds every target framework, and
+            // its references hand it no properties. That costs jb its outputs and nothing else, so it is a note.
+            async Task BuildForJbAsync(string project)
             {
                 string[] arguments = ["build", project, "--no-restore", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off", .. configuration];
+                var built = await Start("dotnet", arguments, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+                if (built.ExitCode == 0) return;
+                var own = Lines(built).ToHashSet(StringComparer.Ordinal);
+                built = await Start("dotnet", [.. arguments, .. BuildWithWarnings], TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+                if (built.ExitCode != 0) unbuiltForJb.Add(project);
+                else if (!Lines(built).All(line => own.Contains(line) || !WarningLine().IsMatch(line)))
+                {
+                    builtWithWarnings.Add(project);
+                    builtForJb.Add(project);
+                }
+            }
+
+            async Task BuildInPlaceAsync(string project)
+            {
+                string[] arguments = ["build", project, "--no-restore", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off", .. configuration, LoggerSwitch(startedLog)];
                 var inPlace = await Start("dotnet", arguments, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
-                if (inPlace.ExitCode == 0) continue;
+                if (inPlace.ExitCode == 0) return;
                 // A warning that the solution treats as an error fails it too, and then Rider and the rebuild lack
                 // the outputs of that project and of every project that references it. So once more with warnings
                 // left as warnings. What this build compiles is removed when the run ends, unless each warning it
@@ -143,10 +184,6 @@ public static partial class WarningsInspector
                 if (Lines(inPlace).All(line => own.Contains(line) || !WarningLine().IsMatch(line))) builtWithWarnings.Remove(project);
             }
 
-            var inPlaceTime = clock.GetElapsedTime(inPlaceStarted);
-
-            run = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(host.CacheDirectory, "runs",
-                $"{Path.GetFileNameWithoutExtension(target)}-{Guid.NewGuid():N}")).FullName);
             // The trailing separator matters: repositories build paths such as $(ArtifactsPath)bin/ on it.
             var artifacts = Directory.CreateDirectory(Path.Combine(run, "build")).FullName + Path.DirectorySeparatorChar;
             var sarif = Path.Combine(run, "inspectcode.sarif");
@@ -181,11 +218,14 @@ public static partial class WarningsInspector
             if (options.Gate) rows = rows.Where(row => row.Level is "error" or "warning").ToArray();
 
             // With --files the note on NoWarn covers the projects that were built for them. A project that the
-            // solution does not list was not evaluated, and is not counted as read.
+            // solution does not list was not evaluated, and is not counted as read; one that neither engine judged
+            // hides nothing from them.
+            var skipped = judged.Skipped.Select(project => SolutionFolder.Shown(project, root)).ToHashSet(PathComparer);
             var builtProjects = buildTargets.Where(SolutionFolder.IsProject).Select(project => SolutionFolder.Shown(project, root)).ToHashSet(PathComparer);
-            var readProjects = rules.Projects.Select(project => SolutionFolder.Shown(project, root)).Where(builtProjects.Contains).Count();
-            var noWarn = builtProjects.Count == 0 ? rules.NoWarn
-                : rules.NoWarn.Select(id => id with { Projects = [.. id.Projects.Where(project => builtProjects.Contains(project.Path))] })
+            bool Read(string project) => !skipped.Contains(project) && (builtProjects.Count == 0 || builtProjects.Contains(project));
+            var readProjects = rules.Projects.Select(project => SolutionFolder.Shown(project, root)).Count(Read);
+            var noWarn = builtProjects.Count == 0 && skipped.Count == 0 ? rules.NoWarn
+                : rules.NoWarn.Select(id => id with { Projects = [.. id.Projects.Where(project => Read(project.Path))] })
                     .Where(id => id.Projects.Count != 0).ToArray();
 
             List<string> InspectArguments(string rulesKey)
@@ -204,6 +244,8 @@ public static partial class WarningsInspector
                     [.. options.Configuration is null ? (string[])[] : ["Configuration=" + options.Configuration], .. WarningsStayWarnings]));
                 // --include takes paths relative to the solution folder, separated by ';' (measured with jb 2026.3.1).
                 if (files.Length != 0) arguments.Add("--include=" + string.Join(';', files));
+                // Projects the solution's build skips; --exclude takes paths as --include does.
+                if (judged.Skipped.Count != 0) arguments.Add("--exclude=" + string.Join(';', judged.Excluded(root)));
                 return arguments;
             }
 
@@ -232,10 +274,16 @@ public static partial class WarningsInspector
             List<string> notes =
             [
                 InspectCodeNotes.KnownFalseFindings(report.ToolName, pinned, updateHint: gap.Length == 0), gap,
-                InspectCodeNotes.Unresolved(rows, buildSucceeded), InspectCodeNotes.NamingDefaults(rider),
+                InspectCodeNotes.RiderOnlyErrors(rows, buildSucceeded, judged.Uncompiled.Count == 0 && unbuiltForJb.Count == 0),
+                InspectCodeNotes.NamingDefaults(rider), .. judged.Notes(target, root),
+                unbuiltForJb.Count == 0 ? "" : $"jb reads {string.Join(", ", unbuiltForJb.Select(project => SolutionFolder.Shown(project, root)))} in {options.Configuration}, "
+                    + $"which the solution's build does not compile, and `dotnet build -c {options.Configuration}` of it failed here, also with warnings left as warnings, "
+                    + "so names from it can stay unresolved.",
+                builtForJb.Count == 0 ? "" : $"This command built {string.Join(", ", builtForJb.Select(project => SolutionFolder.Shown(project, root)))} in place in "
+                    + $"{options.Configuration} with warnings left as warnings, for jb to read, and removed those outputs afterwards with `dotnet clean`.",
                 pinned ? "" : $"No tool manifest pins {InspectCodeNotes.ToolPackage}, so this run used the global jb, and another machine can report other findings. "
                     + $"Pin it with `dotnet new tool-manifest` and `dotnet tool install {InspectCodeNotes.ToolPackage}`.",
-                builtWithWarnings.Count == 0 ? "" : "The solution's own `dotnet build` failed, so this command built it in place once more with warnings left "
+                builtWithWarnings.Count == builtForJb.Count ? "" : "The solution's own `dotnet build` failed, so this command built it in place once more with warnings left "
                     + $"as warnings, for Rider and the rebuild to read. It removed those outputs afterwards with `{string.Join(' ', ["dotnet", "clean", .. configuration])}`: "
                     + "the repository's next build compiles again instead of finding them up to date.",
                 buildSucceeded ? "" : "The build failed. A project with an error may stop before every analyzer ran, and the projects that "
@@ -263,7 +311,7 @@ public static partial class WarningsInspector
                     RiderCategory = row.Category.Length == 0 ? null : row.Category
                 }).ToArray())
             {
-                Projects = builtProjects.Count == 0 ? rules.Projects.Count : readProjects,
+                Projects = readProjects,
                 NoWarn = noWarn,
                 Seconds = new(Seconds(clock.GetElapsedTime(started)), Seconds(restoreTime), Seconds(inPlaceTime), Seconds(buildTime), Seconds(riderTime))
             };
@@ -304,8 +352,10 @@ public static partial class WarningsInspector
 
         async Task<ProcessResult> InspectAsync(IReadOnlyList<string> arguments)
         {
-            if (pin is not null) return await Start("dotnet", ["tool", "run", "jb", "--", .. arguments], TimeSpan.FromHours(1)).ConfigureAwait(false);
-            try { return await Start("jb", arguments, TimeSpan.FromHours(1)).ConfigureAwait(false); }
+            Task<ProcessResult> Jb(string executable, IReadOnlyList<string> line)
+                => host.Run(new(executable, line, root, TimeSpan.FromHours(1), jbEnvironment), stopped);
+            if (pin is not null) return await Jb("dotnet", ["tool", "run", "jb", "--", .. arguments]).ConfigureAwait(false);
+            try { return await Jb("jb", arguments).ConfigureAwait(false); }
             catch (System.ComponentModel.Win32Exception)
             {
                 throw new InspectionException("tool-unavailable",
@@ -371,6 +421,11 @@ public static partial class WarningsInspector
         return [.. projects];
     }
 
+    private static string LoggerAssembly => Path.Combine(AppContext.BaseDirectory, DiagnosticLog.AssemblyFile);
+
+    // RefTrace's logger writing to file. Both paths are quoted, since MSBuild splits the switch at commas and semicolons.
+    private static string LoggerSwitch(string file) => $"-logger:{DiagnosticLog.LoggerType},\"{LoggerAssembly}\";\"{file}\"";
+
     // Every build is a full rebuild: an incremental build that compiles nothing raises no warnings.
     // EnforceCodeStyleInBuild runs the SDK's code-style analyzers (IDE rules) in the build, too. NuGetAudit asks
     // the package source for known vulnerabilities, whose answer changes with the day and the network; it is off,
@@ -381,7 +436,6 @@ public static partial class WarningsInspector
         string artifacts, string run, string? configuration, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start,
         TimeProvider clock, CancellationToken stopped)
     {
-        var logger = Path.Combine(AppContext.BaseDirectory, DiagnosticLog.AssemblyFile);
         var succeeded = true;
         var elapsed = TimeSpan.Zero;
         System.Text.StringBuilder console = new(), events = new();
@@ -394,7 +448,7 @@ public static partial class WarningsInspector
                 // with SDK 11.0.101 on 2026-12-10: MSB1006 for such a property value and MSB1021 for such a logger
                 // path; the property takes them as %2C and %3B, the logger switch in quotes.
                 "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:ArtifactsPath={PropertyValue(artifacts)}", .. BuildWithWarnings,
-                $"-logger:{DiagnosticLog.LoggerType},\"{logger}\";\"{raised}\""];
+                LoggerSwitch(raised)];
             if (configuration is not null) arguments.AddRange(["-c", configuration]);
             var from = clock.GetTimestamp();
             var result = await start("dotnet", arguments, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
@@ -409,7 +463,7 @@ public static partial class WarningsInspector
             // about its warnings; one that fails without it is reported with its console text.
             if (File.Exists(log.File)) events.Append(await File.ReadAllTextAsync(log.File, stopped).ConfigureAwait(false)).Append('\n');
             else if (log.Succeeded)
-                throw new InspectionException("build-failed", $"dotnet build succeeded without loading RefTrace's logger ({logger}), so its warnings are not known.", log.Target);
+                throw new InspectionException("build-failed", $"dotnet build succeeded without loading RefTrace's logger ({LoggerAssembly}), so its warnings are not known.", log.Target);
         }
         return (succeeded, console.ToString(), events.ToString(), elapsed);
 

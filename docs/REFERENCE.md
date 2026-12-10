@@ -155,7 +155,9 @@ its folder can ignore `.editorconfig` sections.
 * **The build's findings** come from a logger, not from the console text. `warnings` adds
   `-logger:RefTrace.BuildLogger.DiagnosticLogger,<RefTrace.BuildLogger.dll>;<file>` to the build; the
   assembly lies beside the tool's own, targets `netstandard2.0` and writes each warning and error that MSBuild
-  raises as one line of JSON (`level`, `code`, `file`, `line`, `message`, `project`). The console text cannot
+  raises as one line of JSON (`level`, `code`, `file`, `line`, `message`, `project`), and each project file the
+  build starts once, as `{"started": "<path>"}`. The build in place gets it as well, for that second purpose
+  only; a logger changes no output. The console text cannot
   carry that: MSBuild prints every line of a message as a diagnostic of its own, with the same file, code and
   project, so a message of two lines reads exactly like two diagnostics at one place. Measured on 2026-12-10
   with SDK 11.0.101 on a library for `netstandard2.0` that sets `IsTrimmable`: the console printed NETSDK1212
@@ -225,7 +227,10 @@ its folder can ignore `.editorconfig` sections.
   the `jb` on `PATH` runs and a note says so, and `--gate` exits 2 instead. With `--no-build` jb reads source
   generators and references from the solution's own `bin` and `obj` of the selected configuration and leaves
   its design-time files in `obj`, as Rider does when it opens the solution. `--properties` carries the
-  configuration, when one is selected, and the five properties of "Warnings stay warnings".
+  configuration, when one is selected, and the five properties of "Warnings stay warnings". jb leaves out the
+  folders of the projects that the solution lists but does not build (`--exclude`, see "Projects that one
+  engine judges"). For a project run alone with a configuration, jb's environment carries `Configuration`
+  as well, see there.
 * **The solution's own outputs.** Before either engine starts, `warnings` runs `dotnet restore
   -p:NuGetAudit=false` on the solution and then `dotnet build --no-restore` in place, in the selected
   configuration and with no other property, so the outputs are the ones the repository's own build leaves.
@@ -307,7 +312,49 @@ its folder can ignore `.editorconfig` sections.
   installed on a Mac; Rider's built-in naming rules seen in its findings; a `global.json` pin that differs
   from the SDK dotnet selected; a failed build, whose findings can be incomplete because the projects that
   reference a failing project are not compiled; a build in place that ran with warnings left as warnings and
-  was cleaned afterwards; names only Rider cannot resolve.
+  was cleaned afterwards; projects that one engine judges or neither does (see there); compiler errors that
+  only Rider reports. After a build without an error such an error is most likely jb's reading of code the
+  compiler accepts, and the note says so: jb 2026.3.1 read `condition ? dictionary : [with(comparer)]`, valid
+  C# 15, as 9 compiler errors in one repository (2026-12-10), and as `Cannot convert expression type
+  'collection expression'` on a two-line sample (2026-12-11). Such an error still counts and fails the run:
+  Rider shows it as an error, the construct has a form both engines read (`new Dictionary<,>(comparer)`), and
+  the same kind of finding, 7 names jb could not resolve, was the only sign of a run that read the wrong
+  outputs (see "Projects that one engine judges"). After a failed build the note names only what Rider cannot
+  resolve, since the outputs it reads can be missing.
+* **Projects that one engine judges.** jb loads the projects that the solution lists, or the one project
+  named; the build compiles what the solution's configuration and the project references reach. The logger
+  names the projects that the build in place starts, and the header names where the two differ. Neither is a
+  finding: nothing is counted, and the exit code does not change.
+  * A project that the solution lists but does not build, because its configuration turns the build of it
+    off (`<Build Project="false" />` in a `.slnx`, no `Build.0` line in a `.sln`), is left out of jb with
+    `--exclude=<its folder>/**`, so neither engine judges it, and a note names it. In one repository a demo
+    whose code fails on purpose had given 9 errors that only Rider reported (2026-12-10). A project whose
+    folder holds the folder of a project that jb inspects, or that lies outside the solution's folder, cannot
+    be left out by its folder; nor can one whose folder lies in such a folder, since the SDK compiles every
+    file below a project's folder. jb inspects such a project, and a note says that Rider alone judged it, so
+    that a compiler error there is not taken for a jb defect. With `--files` the build compiles the projects
+    of the named files instead of the solution, and a build in place that failed may not have started every
+    project it would have, so in both cases nothing is left out.
+  * A project that the build compiles but the solution does not list, such as a tool that a test project
+    references, is read by jb only as an assembly: Rider never inspects its code, and its findings come from
+    the build alone. A note names it. In one repository that was a docs generator (2026-12-10). For a project
+    run alone, the projects it references are such projects.
+  * jb reads a project that its solution does not hold from that project's output. Measured on 2026-12-11
+    with jb 2026.3.1 and SDK 11.0.101 on `App` referencing `Lib`: for `App.csproj` run alone with
+    `Configuration=Release` in `--properties` and only Release outputs on disk, jb logged `Referenced project
+    'Lib' not found in the solution, it's output assembly wasn't found either` and reported `Cannot resolve
+    symbol 'Lib'`; with Debug outputs of `Lib` it reported nothing. With `Configuration=Release` in its
+    environment, which MSBuild takes as a property that a global property may still set, it read the Release
+    outputs. `dotnet build App.csproj -c Release` compiles `Lib` in Release, so for a project run alone with a
+    configuration jb's environment carries it; RefTrace 0.17.1 had given 7 such errors on a docs generator
+    run alone with `-c Release` (2026-12-10). A solution is the reverse: for `App.slnx` listing `App` and not
+    `Lib`, jb read `Lib` in the configuration of `--properties`, Release, while `dotnet build App.slnx -c
+    Release` compiled `Lib` in Debug, because MSBuild removes `Configuration` from a reference that the
+    solution does not list. So for a solution with a configuration, `warnings` also builds each such project
+    in place in that configuration; without a configuration both are Debug. On its own such a project can fail
+    where it builds as a reference (every target framework is built, and no reference hands it properties):
+    then a note says that jb lacks its outputs, and the run goes on. A build that succeeds only with warnings
+    left as warnings is removed afterwards with `dotnet clean`, as under "The solution's own outputs".
 * **`NoWarn`.** An ID in a project's `NoWarn` reaches neither report: the compiler drops the diagnostic,
   MSBuild turns its own into a message (the SDK fills `MSBuildWarningsAsMessages` from `NoWarn`), and jb
   leaves the finding out. Measured on 2026-12-10 with SDK 11.0.101 and jb 2026.3.1 on the library above:
@@ -372,7 +419,7 @@ error is listed, else 0. Its JSON `data` has `verdict` (`pass` or `fail`), the c
 (versions, pins, settings), `notes`, and `findings` with `level`, `code`, `path` relative to the solution
 folder, `line`, `message` (with its line breaks), `where`, `source` and `count`. Since 0.18.0 it also has
 `seconds` (`total`, `restore`, `buildInPlace`, `build` and `rider`, wall time to a tenth of a second),
-`projects` (the number of projects whose `NoWarn` was read) and `noWarn`: one entry per hidden ID with `id`,
+`projects` (the number of projects whose `NoWarn` counts: since 0.19.0 without the ones neither engine judged) and `noWarn`: one entry per hidden ID with `id`,
 `projects` and `namedIn`. A project has its `path` and, when it hides the ID only for some of its target
 frameworks, `frameworks`. Paths are relative to the solution folder, and `namedIn` is empty when no file
 there names the ID.
@@ -700,7 +747,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.18.0 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version 0.19.0 --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 

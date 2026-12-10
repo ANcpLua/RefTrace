@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 0.19.0
+
+* `ref warnings` names the projects that only one engine judges, or neither. A project that the solution lists
+  but does not build (`<Build Project="false" />`) is left out of jb as well, so a demo that fails on purpose no
+  longer reports Rider-only errors that no build ever sees (9 in one repository on 2026-12-10); a note names it.
+  A project that the build compiles but the solution does not list, such as a tool that a test project
+  references, is never inspected by Rider; a note names it, too, and for a project run alone the same note
+  names the projects it references. The logger writes the projects that the build in place starts, which is
+  where both come from. Neither note is a finding or changes the exit code.
+* A compiler error that only Rider reports after a build without an error is named as what it most likely is:
+  jb misreading code the compiler accepts, as jb 2026.3.1 does with `condition ? dictionary :
+  [with(comparer)]`. It still counts as an error and fails the run, as before. The note replaces the one on
+  names Rider cannot resolve where the build succeeded; the note after a failed build stays.
+* `ref warnings` on a project file with `-c Release` reads the outputs of the projects it references in
+  Release. jb read them in their default configuration, Debug, also with `Configuration=Release` among its
+  `--properties`: with only Release outputs on disk, 0.17.1 listed 7 names Rider could not resolve on a docs
+  generator run alone (2026-12-10). jb's environment now carries `Configuration`. For a solution with a
+  configuration it is the other way round: jb reads a project that the solution builds but does not list in
+  the selected configuration, and MSBuild compiles it in the project's default one, so it is also built in
+  place in the selected one. Where that build fails, a note says that jb lacks its outputs.
+* A project that the solution does not build and that jb cannot leave out by its folder, because that folder
+  holds or lies in the folder of a project jb inspects, is named as judged by Rider alone, and the note on
+  compiler errors only Rider reports says that such code can explain them.
 * The package ships System.CommandLine 3.0.1, NuGet 8.0.1 (NuGet.ProjectModel and the NuGet packages it brings)
   and TraceEvent 4.0.2, the newest stable releases on 2026-12-11; their license texts are unchanged.
 * The repository's gate runs `ref warnings --gate -c Release` of the working tree in place of its own InspectCode

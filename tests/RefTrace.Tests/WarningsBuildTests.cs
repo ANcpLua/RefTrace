@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using RefTrace.Build;
 using RefTrace.Cli;
@@ -31,8 +32,10 @@ public sealed class WarningsBuildTests(TestContext context)
         public string Root { get; }
         // A comma and a semicolon, which MSBuild takes for separators in the switches that name this folder.
         private string Cache => Path.Combine(Root, ".cache, of;tests");
+        // What jb was asked to do.
+        public ConcurrentQueue<ProcessRequest> Inspections { get; } = [];
 
-        private void Write(string name, string text)
+        public void Write(string name, string text)
         {
             var path = Path.Combine(Root, name);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -73,6 +76,7 @@ public sealed class WarningsBuildTests(TestContext context)
                     data = new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.1", commands = new[] { "jb" }, manifest = Path.Combine(Root, "dotnet-tools.json") } }
                 }), "");
             if (!arguments.Contains("inspectcode")) return await DotnetAsync(request, token);
+            Inspections.Enqueue(request);
             var output = arguments.Single(argument => argument.StartsWith("--output=", StringComparison.Ordinal))["--output=".Length..];
             await File.WriteAllTextAsync(output, WarningsParityTests.Sarif(), token);
             return new(0, "", "");
@@ -83,11 +87,11 @@ public sealed class WarningsBuildTests(TestContext context)
             .Where(path => !path.StartsWith(Cache, StringComparison.Ordinal)).ToArray();
     }
 
-    private async Task<(int Exit, JsonElement Data)> RunAsync(Solution solution)
+    private async Task<(int Exit, JsonElement Data)> RunAsync(Solution solution, params string[] arguments)
     {
         await using var output = new StringWriter();
         await using var error = new StringWriter();
-        var exit = await CliApplication.RunAsync(["warnings", "--json"], output, error, packageSource: null, context.CancellationToken, solution.Host);
+        var exit = await CliApplication.RunAsync(["warnings", "--json", .. arguments], output, error, packageSource: null, context.CancellationToken, solution.Host);
         Assert.AreEqual("", error.ToString());
         using var json = JsonDocument.Parse(output.ToString());
         Assert.AreEqual("warnings", json.RootElement.GetProperty("kind").GetString(), output.ToString());
@@ -180,5 +184,33 @@ public sealed class WarningsBuildTests(TestContext context)
         CollectionAssert.AreEquivalent(listed, Findings(data));
         Assert.Contains("the projects that reference it are not compiled", string.Join('\n', data.GetProperty("notes").EnumerateArray().Select(note => note.GetString())));
         Assert.IsEmpty(solution.Outputs());
+    }
+
+    [TestMethod]
+    public async Task ProjectsTheSolutionDoesNotListOrDoesNotBuild_AreNamedAndJbSkipsTheOnesNotBuilt()
+    {
+        // App references Lib, which the solution does not list. Demo is listed, but the solution does not build it,
+        // and its code does not compile.
+        var solution = new Solution(context, "<NoWarn>$(NoWarn);CS0168;CA2200</NoWarn>");
+        solution.Write("App.slnx", """<Solution><Project Path="App/App.csproj" /><Project Path="Demo/Demo.csproj"><Build Project="false" /></Project></Solution>""");
+        solution.Write("Demo/Demo.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""");
+        solution.Write("Demo/Demo.cs", "namespace Demo;\n\npublic static class Broken\n{\n    public static int Fails() => \"not an int\";\n}\n");
+        var (exit, data) = await RunAsync(solution, "-c", "Release");
+
+        Assert.AreEqual(0, exit);
+        var notes = data.GetProperty("notes").EnumerateArray().Select(note => note.GetString()).ToArray();
+        Assert.Contains(note => note!.StartsWith("Rider never inspects Lib/Lib.csproj: the build compiles it, but the solution does not list it", StringComparison.Ordinal), notes);
+        Assert.Contains(note => note!.StartsWith("Neither engine judged Demo/Demo.csproj: the solution's build skips it", StringComparison.Ordinal), notes);
+        // jb leaves out what the build skips, and Demo was never built.
+        Assert.Contains("--exclude=Demo/**", solution.Inspections.Single().Arguments.ToArray());
+        Assert.IsFalse(Directory.Exists(Path.Combine(solution.Root, "Demo", "bin")));
+        // The solution's build compiles Lib in its own default configuration; jb reads it in Release, which the
+        // command builds in place, too. jb loads App by the solution, so its environment carries no configuration.
+        Assert.IsTrue(Directory.Exists(Path.Combine(solution.Root, "Lib", "bin", "Debug")));
+        Assert.IsTrue(Directory.Exists(Path.Combine(solution.Root, "Lib", "bin", "Release")));
+        Assert.IsFalse(solution.Inspections.Single().Environment.ContainsKey("Configuration"));
+        // NoWarn is read for the one project that both engines judge.
+        Assert.AreEqual(1, data.GetProperty("projects").GetInt32());
+        Assert.AreEqual("""[{"path":"App/App.csproj"}]""", data.GetProperty("noWarn")[0].GetProperty("projects").GetRawText());
     }
 }

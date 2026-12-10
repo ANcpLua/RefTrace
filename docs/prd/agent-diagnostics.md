@@ -225,6 +225,21 @@ What has shipped, with the release that carries it and the date. `status` above 
   hand; the header and `--json` now give the wall time of the rebuild, of Rider and of the whole run.
   `WarningsParityTests` reads the engines' output for such a library, recorded under
   `tests/RefTrace.Tests/Recorded/warnings`; `docs/REFERENCE.md` has the measurements.
+- **Projects that one engine judges, and compiler errors only Rider reports**, since 0.19.0 (2026-12-11). WP8's
+  repositories showed three gaps on 2026-12-10. In ErrorOrX a demo that fails on purpose, listed in the solution
+  with its build turned off, gave 9 errors that only Rider reported. jb now leaves out what the solution's build
+  skips, and a note names it: `build only` and `Rider only` mean something only for projects that both engines
+  judge, and an error that no build of the solution sees is nothing a fix can answer (G2). ANcpLua.Analyzers'
+  docs generator, which the build compiles through a test project's reference and the solution does not list,
+  was never inspected by Rider; a note names such a project. Both are notes and no findings: what a run did not
+  judge is said in its own output (R13), as for `NoWarn`. A compiler error that only Rider reports after a build
+  without an error is named as most likely a jb defect (jb 2026.3.1 read `c ? dictionary : [with(comparer)]`,
+  valid C# 15, as 9 errors) and keeps failing: Rider shows it, the code has a form both engines read, and the
+  same kind of finding was the only sign of the third gap. A project file run with `-c Release` read its
+  references' Debug outputs: jb read them in their default configuration despite its `--properties`. jb's
+  environment now carries the configuration for a project run alone; for a solution, where jb reads an unlisted
+  project in the selected configuration and MSBuild compiles it in its default one, such a project is also
+  built in place in the selected configuration (measured on 2026-12-11).
 - **Solution-wide analysis**, since 0.17.0: `ref warnings` runs jb with `--no-swea`. Measured on 2026-12-10 on
   nami at `8f3e442` with the shared rule set of R8 taken in (ANcpLua.NET.Sdk 5.0.0), jb 2026.3.1, Debug, each
   run with an empty jb cache: the whole solution gave the same 20 warnings with `--swea` and with `--no-swea`

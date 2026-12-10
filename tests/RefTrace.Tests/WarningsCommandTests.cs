@@ -50,6 +50,11 @@ public sealed class WarningsCommandTests(TestContext context)
         public bool StopsAtAWarning { get; set; }
         // The one project file whose build stops that way; null for the restore and every build.
         public string? StopsOnlyIn { get; set; }
+        // The projects, relative to the folder, that the build in place starts for a target; nothing is written
+        // when it is null, as when MSBuild did not load RefTrace's logger.
+        public Func<string, IEnumerable<string>>? Started { get; set; }
+        // Project files, by name, whose build in place fails also with warnings left as warnings.
+        public HashSet<string> InPlaceFailsFor { get; } = new(StringComparer.Ordinal);
         public int CleanExit { get; set; }
         public int InspectExit { get; set; }
         // A jb that answers from its cache folder, as the real one does; null for the report in Sarif.
@@ -104,6 +109,18 @@ public sealed class WarningsCommandTests(TestContext context)
 
         private static void WriteLog(string path, string lines) => File.WriteAllText(path, lines);
 
+        // -logger:<class>,"<assembly>";"<file>": MSBuild loads the class from the assembly and hands it the file.
+        // Both paths are quoted, since MSBuild splits the switch at commas and semicolons.
+        private static string LoggerFile(IReadOnlyList<string> arguments)
+        {
+            var logger = arguments.Single(argument => argument.StartsWith("-logger:", StringComparison.Ordinal))["-logger:".Length..].Split("\";\"");
+            Assert.HasCount(2, logger);
+            Assert.StartsWith("RefTrace.BuildLogger.DiagnosticLogger,\"", logger[0]);
+            Assert.EndsWith("\"", logger[1]);
+            Assert.IsTrue(File.Exists(logger[0][(logger[0].IndexOf('"') + 1)..]), "the logger's assembly lies beside the tool's");
+            return logger[1][..^1];
+        }
+
         private async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -150,10 +167,14 @@ public sealed class WarningsCommandTests(TestContext context)
             {
                 Clock.Advance(BuildInPlaceSeconds);
                 Assert.IsFalse(arguments.Any(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal)), "a build in place goes to the solution's own folders");
+                // Only the builds in place of the solution's targets carry the logger, not one for jb's sake.
+                if (Started is not null && arguments.Any(argument => argument.StartsWith("-logger:", StringComparison.Ordinal)))
+                    await File.AppendAllLinesAsync(LoggerFile(arguments), Started(arguments[1]).Select(project => JsonSerializer.Serialize(new { started = Path.Combine(Root, project) })), token);
                 // A warning that counts as an error is printed either way: as an error by the solution's own build,
                 // else as a warning. A build that breaks prints the same both times, an ordinary warning included.
                 var printed = (BuildInPlaceExit != 0 ? "C.cs(2,9): warning CS0169: The field 'f' is never used\nerror MSB4018: the build in place broke\n" : "")
                     + (stops ? $"A.cs(5,9): {(stopped != 0 ? "error" : "warning")} CS0168: The variable 'x' is declared but never used\n" : "");
+                if (InPlaceFailsFor.Contains(Path.GetFileName(arguments[1]))) return new(1, "error NETSDK1100: To build a project targeting Windows on this operating system, set the EnableWindowsTargeting property to true.", "");
                 return new(BuildInPlaceExit != 0 ? BuildInPlaceExit : stopped, printed, "");
             }
             if (request.Executable == "dotnet" && arguments[0] == "build")
@@ -161,16 +182,9 @@ public sealed class WarningsCommandTests(TestContext context)
                 var artifacts = arguments.Single(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal))["-p:ArtifactsPath=".Length..];
                 ArtifactFolders.Enqueue(artifacts);
                 Assert.IsTrue(Directory.Exists(artifacts), "the build's own folder exists while it runs");
-                // -logger:<class>,"<assembly>";"<file>": MSBuild loads the class from the assembly and hands it the
-                // file. Both paths are quoted, since MSBuild splits the switch at commas and semicolons.
-                var logger = arguments.Single(argument => argument.StartsWith("-logger:", StringComparison.Ordinal))["-logger:".Length..].Split("\";\"");
-                Assert.HasCount(2, logger);
-                Assert.StartsWith("RefTrace.BuildLogger.DiagnosticLogger,\"", logger[0]);
-                Assert.EndsWith("\"", logger[1]);
-                Assert.IsTrue(File.Exists(logger[0][(logger[0].IndexOf('"') + 1)..]), "the logger's assembly lies beside the tool's");
                 // Written before this call returns, as every answer of the build and the restore is: then the clock
                 // moves for the engine that is asked and for no other.
-                if (!LoggerMissing) WriteLog(logger[1][..^1], BuildOutput(arguments[1]));
+                if (!LoggerMissing) WriteLog(LoggerFile(arguments), BuildOutput(arguments[1]));
                 Clock.Advance(BuildSeconds);
                 return new(BuildExit, BuildConsole, "");
             }
@@ -263,6 +277,120 @@ public sealed class WarningsCommandTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task ProjectsOnlyOneEngineJudges_AreNamedAndJbSkipsWhatTheSolutionDoesNotBuild()
+    {
+        // The solution lists Demo but does not build it, and its build compiles Docs, which it does not list.
+        Engines Solution(string slnx)
+        {
+            var engines = new Engines(context);
+            engines.Write("App.slnx", slnx);
+            engines.Write("samples/Demo/Demo.csproj", "<Project />");
+            engines.Write("src/Tools.csproj", "<Project />");
+            engines.Write("tools/Docs/Docs.csproj", "<Project />");
+            engines.NoWarn["Demo.csproj"] = "1701;1702;CS1591";
+            engines.Started = _ => ["src/App/App.csproj", "src/Lib/Lib.csproj", "tools/Docs/Docs.csproj"];
+            return engines;
+        }
+        const string listed = """<Solution><Project Path="src/App/App.csproj" /><Project Path="src/Lib/Lib.csproj" /><Project Path="samples/Demo/Demo.csproj"><Build Project="false" /></Project></Solution>""";
+        var engines = Solution(listed);
+        var result = await RunAsync(engines, "--gate");
+
+        Assert.AreEqual(0, result.Exit);
+        Assert.Contains("\n  Rider never inspects tools/Docs/Docs.csproj: the build compiles it, but the solution does not list it, so jb reads it only as an "
+            + "assembly and its findings come from the build alone. List it in the solution, or run `ref warnings` on it.\n", result.Output);
+        Assert.Contains("\n  Neither engine judged samples/Demo/Demo.csproj: the solution's build skips it, because its configuration does not build it, "
+            + "so jb skipped it as well. Run `ref warnings` on the project to judge it.\n", result.Output);
+        Assert.Contains("--exclude=samples/Demo/**", engines.Inspect.Arguments.ToArray());
+        // CS1591 is hidden only in the project that neither engine judged, so nothing is hidden from them.
+        Assert.DoesNotContain("NoWarn", result.Output);
+        // Without a configuration the solution's build compiles Docs in the one jb reads: one build in place.
+        Assert.HasCount(1, engines.Requests.Where(Engines.IsBuildInPlace));
+
+        // With --files the build compiles the projects of the named files, which says nothing about what the
+        // solution builds: nothing is skipped.
+        var scoped = Solution(listed);
+        var named = await RunAsync(scoped, "--files", "src/App/A.cs");
+        Assert.DoesNotContain("Neither engine judged", named.Output);
+        Assert.IsFalse(scoped.Inspect.Arguments.Any(argument => argument.StartsWith("--exclude", StringComparison.Ordinal)));
+
+        // A project whose folder holds, or lies in, the folder of a project jb inspects cannot be left out by its
+        // folder, since the SDK compiles every file below a project's folder: jb inspects it, and the note says
+        // that Rider alone judged it, so a compiler error there is not taken for a jb defect.
+        engines.Write("samples/Host.csproj", "<Project />");
+        foreach (var slnx in new[]
+                 {
+                     """<Solution><Project Path="src/App/App.csproj" /><Project Path="src/Tools.csproj"><Build Project="false" /></Project></Solution>""",
+                     """<Solution><Project Path="src/App/App.csproj" /><Project Path="samples/Host.csproj" /><Project Path="samples/Demo/Demo.csproj"><Build Project="false" /></Project></Solution>"""
+                 })
+        {
+            var nested = Solution(slnx);
+            nested.Write("samples/Host.csproj", "<Project />");
+            nested.Started = _ => ["src/App/App.csproj", "samples/Host.csproj"];
+            nested.Sarif = WarningsParityTests.Sarif((".CSharpErrors", "error", "src/App/A.cs", 2, "Cannot convert expression type 'string' to return type 'int'"));
+            var holding = await RunAsync(nested);
+            Assert.DoesNotContain("Neither engine judged", holding.Output);
+            Assert.IsFalse(nested.Inspect.Arguments.Any(argument => argument.StartsWith("--exclude", StringComparison.Ordinal)));
+            var project = slnx.Contains("Tools", StringComparison.Ordinal) ? "src/Tools.csproj" : "samples/Demo/Demo.csproj";
+            Assert.Contains($"  Rider alone judged {project}: the solution's build skips it, and jb could not leave it out", holding.Output);
+            Assert.Contains("Rider reports 1 compiler error where the build, which succeeded, reports none. What a note here names can explain it", holding.Output);
+            Assert.DoesNotContain("jb most likely misreads code the compiler accepts at", holding.Output);
+        }
+
+        // A build in place that failed may not have started every project it would have: nothing is left out then.
+        var failing = Solution(listed);
+        failing.BuildInPlaceExit = 1;
+        failing.BuildExit = 1;
+        failing.BuildOutput = _ => Located(failing, "src/App/A.cs", 3, "error CS0103: The name 'y' does not exist in the current context");
+        await RunAsync(failing);
+        Assert.IsFalse(failing.Inspect.Arguments.Any(argument => argument.StartsWith("--exclude", StringComparison.Ordinal)));
+
+        // A project file that a build starts and deletes, such as WPF's temporary one, is no project to name.
+        var temporary = Solution(listed);
+        temporary.Started = _ => ["src/App/App.csproj", "src/Lib/Lib.csproj", "src/App/App_k2x4w0_wpftmp.csproj"];
+        Assert.DoesNotContain("wpftmp", (await RunAsync(temporary)).Output);
+    }
+
+    [TestMethod]
+    public async Task Configuration_ReachesTheOutputsJbReadsForProjectsItsSolutionDoesNotHold()
+    {
+        // A project run alone: jb reads the outputs of its references in the configuration of its environment,
+        // which is the one the build of the project compiles them in.
+        var alone = new Engines(context);
+        await RunAsync(alone, "src/App/App.csproj", "-c", "Release");
+        Assert.AreEqual("Release", alone.Inspect.Environment["Configuration"]);
+        Assert.IsFalse(alone.Build.Environment.ContainsKey("Configuration"));
+        var debug = new Engines(context);
+        await RunAsync(debug, "src/App/App.csproj");
+        Assert.IsFalse(debug.Inspect.Environment.ContainsKey("Configuration"));
+
+        // A solution's build compiles a project that it does not list in that project's own default configuration,
+        // and jb reads it in the selected one: the command builds it in place in that one, too.
+        var solution = new Engines(context);
+        solution.Write("App.slnx", """<Solution><Project Path="src/App/App.csproj" /></Solution>""");
+        solution.Started = _ => ["src/App/App.csproj", "src/Lib/Lib.csproj"];
+        await RunAsync(solution, "-c", "Release");
+        Assert.IsFalse(solution.Inspect.Environment.ContainsKey("Configuration"));
+        var inPlace = solution.Requests.Where(Engines.IsBuildInPlace).ToArray();
+        CollectionAssert.AreEqual(new[] { Path.Combine(solution.Root, "App.slnx"), Path.Combine(solution.Root, "src", "Lib", "Lib.csproj") },
+            inPlace.Select(request => request.Arguments[1]).ToArray());
+        CollectionAssert.IsSubsetOf(new[] { "-c", "Release" }, inPlace[1].Arguments.ToArray());
+
+        // On its own such a project can fail where it builds as a reference, for a Windows target framework on
+        // macOS, for one. That costs jb its outputs, which a note says, and it is no failed build of the solution.
+        var alone2 = new Engines(context);
+        alone2.Write("App.slnx", """<Solution><Project Path="src/App/App.csproj" /></Solution>""");
+        alone2.Started = _ => ["src/App/App.csproj", "src/Lib/Lib.csproj"];
+        alone2.InPlaceFailsFor.Add("Lib.csproj");
+        alone2.Sarif = WarningsParityTests.Sarif((".CSharpErrors", "error", "src/App/A.cs", 4, "Cannot resolve symbol 'Lib'"));
+        var unbuilt = await RunAsync(alone2, "-c", "Release");
+        Assert.AreEqual(1, unbuilt.Exit, unbuilt.Output);
+        Assert.Contains("jb reads src/Lib/Lib.csproj in Release, which the solution's build does not compile, and `dotnet build -c Release` of it failed here", unbuilt.Output);
+        Assert.Contains("What a note here names can explain it: code that no build compiled, or outputs jb could not read", unbuilt.Output);
+        Assert.DoesNotContain("The solution's own `dotnet build` failed", unbuilt.Output);
+        Assert.IsFalse(alone2.Requests.Any(Engines.IsClean));
+    }
+
+    [TestMethod]
     public async Task Solution_IsRestoredAndBuiltInPlaceBeforeEitherEngineStarts()
     {
         // Rider reads packages, source generators and generated code from the solution's own bin and obj, and a
@@ -337,11 +465,11 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.DoesNotContain("dotnet clean", listed.Output);
         Assert.IsFalse(uncompiled.Requests.Any(Engines.IsClean));
 
-        // With current outputs, a name only Rider cannot resolve is Rider's own finding.
+        // After a build without an error, a name only Rider cannot resolve is most likely jb's defect, and it still counts.
         var differs = new Engines(context) { Sarif = uncompiled.Sarif };
         var kept = await RunAsync(differs);
         Assert.AreEqual(1, kept.Exit);
-        Assert.Contains("Rider can't resolve 1 name the build compiles. This command ran `dotnet build` on the solution in place before it inspected", kept.Output);
+        Assert.Contains("Rider reports 1 compiler error where the build, which succeeded, reports none: jb most likely misreads code the compiler accepts", kept.Output);
         Assert.Contains("src/App/A.cs:4  Rider only", kept.Output);
         Assert.AreEqual(1, differs.Requests.Count(Engines.IsInspection));
     }
@@ -663,7 +791,7 @@ public sealed class WarningsCommandTests(TestContext context)
             "",
             "FAIL  1 error, 3 warnings"), result.Output);
         Assert.DoesNotContain("UnusedMember.Global", result.Output);
-        Assert.Contains("Rider can't resolve 1 name the build compiles", result.Output);
+        Assert.Contains("Rider reports 1 compiler error where the build, which succeeded, reports none", result.Output);
 
         // The same findings in another order of arrival give the same output.
         engines.BuildOutput = _ => Located(engines, "src/App/A.cs", 2, Unused) + Located(engines, "src/App/A.cs", 5, Unused);
@@ -753,6 +881,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("A project with an error may stop before every analyzer ran, and the projects that reference it are not compiled, "
             + "so the build column can be incomplete: fix the errors and run again.", result.Output);
         Assert.DoesNotContain("Rider can't resolve", result.Output);
+        Assert.DoesNotContain("jb most likely misreads", result.Output);
     }
 
     [TestMethod]
@@ -937,6 +1066,9 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("Print only what fails, one finding per line in a fixed order, and no suggestions", text);
         Assert.Contains("Also list Rider's suggestions, which never fail; without it they are not listed. Not with --gate.", text);
         Assert.Contains("An ID in a project's NoWarn is hidden from both engines, so no finding has it.", text);
+        Assert.Contains("A project that the solution lists but does not build is skipped by jb as well, and one that the build compiles but the "
+            + "solution does not list is never inspected by Rider; the header names both.", text);
+        Assert.Contains("A compiler error that only Rider reports after a build without an error is most likely a jb defect; it still fails.", text);
         Assert.Contains("The header also gives the wall time of each engine and of the whole run.", text);
         Assert.Contains("the folder <cache>/inspectcode/<jb version>/<solution name>-<hash>", text);
         Assert.Contains("<cache> is the folder that REFTRACE_CACHE names, else ~/Library/Caches/RefTrace (macOS)", text);

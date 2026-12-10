@@ -35,7 +35,7 @@ Read the exit status alongside `schemaVersion`, `kind`, and `data`. In schema 2,
 
 ## Warnings, code style and versions of a .NET solution
 
-Three RefTrace commands answer these for a `.slnx` or `.sln` solution; `warnings` and `outdated` also take a project. Run them in the solution's folder or name the solution. They need RefTrace 0.17.0 or later (`ref version`); update an older `ref` first.
+Three RefTrace commands answer these for a `.slnx` or `.sln` solution; `warnings` and `outdated` also take a project. Run them in the solution's folder or name the solution. They need RefTrace 0.19.0 or later (`ref version`); update an older `ref` first.
 
 | Question | Command | Evidence |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ Three RefTrace commands answer these for a `.slnx` or `.sln` solution; `warnings
 
 Exit status 0 means nothing to report, 1 that something is listed, 2 that a check could not run; treat 2 as no answer. Add `--json` for a report to parse.
 
-- **Read the header of `ref warnings`.** It names the SDK and jb it ran and what explains a surprising finding: a `Rider only` finding that older jb versions report falsely, with its YouTrack ID; a jb that differs from the installed Rider; names Rider cannot resolve. A finding that only Rider reports for a compiler ID means its analysis differs from the compiler's there.
+- **Read the header of `ref warnings`.** It names the SDK and jb it ran and what explains a surprising result: a `Rider only` finding that older jb versions report falsely, with its YouTrack ID; a jb that differs from the installed Rider; compiler errors only Rider reports after a clean build, most likely a jb defect, which still fail; a project only the build judged (built but not listed in the solution) or neither engine did (listed but not built). Its `NoWarn` lines name the IDs a project's `NoWarn` hides from both engines; they never fail, and removing an entry shows what it hides.
 - **Name your files for a cleanup.** Several agents can edit one checkout. `jb cleanupcode App.slnx` rewrites every file of the solution, so another agent's half-finished edits land in your diff. `ref cleanup` hands jb the named files only and names any other file that changed while jb ran, with exit status 1. Review `git diff`, then build and run the tests. The default profile keeps member order and usings; `--profile "Built-in: Full Cleanup"` also removes unused usings, adds `readonly` and reorders members.
 - **The repository's rules decide.** `ref warnings` and `ref cleanup` run the jb that the repository's tool manifest pins, with its `.editorconfig` and team-shared `.DotSettings` files and none of the machine's settings. `ref warnings` and `ref outdated` change no source file. `ref warnings` first restores the solution and builds it in place, as `dotnet build` does, because Rider reads generated code from the solution's own `bin` and `obj`; its findings come from a second, full rebuild in a folder of its own.
 - **`ref outdated` lists, it does not raise.** Raise a version where its row says it is pinned, then run the repository's gate. The packages that MSTest.Sdk adds are one line that says to raise MSTest.Sdk. For a jb older than Rider it prints the exact `dotnet tool update`.
