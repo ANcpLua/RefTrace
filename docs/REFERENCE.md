@@ -142,7 +142,8 @@ path is resolved to its spelling on disk, links included, because a build starte
 its folder can ignore `.editorconfig` sections.
 
 * **The build.** `dotnet build --no-incremental -p:EnforceCodeStyleInBuild=true -p:NuGetAudit=false
-  -p:ArtifactsPath=<folder>`, run in the solution's folder, so `global.json` selects the SDK. Every run is a
+  -p:ArtifactsPath=<folder>` and the five properties under "Warnings stay warnings", run in the solution's
+  folder, so `global.json` selects the SDK. Every run is a
   full rebuild, because an incremental build that compiles nothing prints no warnings. Its output goes to a
   folder of its own below the user's cache folder (`~/Library/Caches/RefTrace` on macOS, `$XDG_CACHE_HOME` or
   `~/.cache/RefTrace` on Linux, `%LOCALAPPDATA%\RefTrace\Cache` on Windows), which the run deletes when it
@@ -151,6 +152,40 @@ its folder can ignore `.editorconfig` sections.
   analyzers (IDE rules) in the build. `NuGetAudit` is off: it asks the package source for known
   vulnerabilities, and its answer changes with the day and the network. The restore inside the build reads
   the packages already on the machine and reaches a package source only for one that is missing.
+* **Warnings stay warnings.** A solution that treats warnings as errors stops its build at the first project
+  with a warning. The projects that reference it are never compiled, so their findings are missing, and a
+  second run after the fix lists new ones. On nami's Release configuration 0.17.0 listed 24 of 32 findings
+  that way (2026-12-10). Since 0.17.1 the rebuild passes five global properties, and each finding is listed
+  on the first run, by its code and as a warning; a warning fails the run as an error does. Each property
+  answers another way of asking for errors. Measured on 2026-12-10 with SDK 11.0.101 on a solution where B
+  references A and both have a compiler warning (CS0168), an analyzer warning that is on by default (CA2200)
+  and a code-style warning (IDE0051):
+
+  | The solution sets | Its own build | Left a warning by |
+  | --- | --- | --- |
+  | `TreatWarningsAsErrors=true` | A's three as errors, B not compiled | `TreatWarningsAsErrors=false` |
+  | `WarningsAsErrors` with CS0168 | A's CS0168 as an error, B not compiled | `WarningsAsErrors=` (empty) |
+  | `CodeAnalysisTreatWarningsAsErrors=true` | A's CA2200 as an error, B not compiled | `CodeAnalysisTreatWarningsAsErrors=false` |
+  | `MSBuildTreatWarningsAsErrors=true` | all six as errors, both compiled | `MSBuildTreatWarningsAsErrors=false` |
+  | `MSBuildWarningsAsErrors` with CS0168 | both CS0168 as errors, both compiled | `MSBuildWarningsAsErrors=` (empty) |
+
+  No property of one row changed the result of another row, and with all five each of the solutions listed
+  six warnings. The first three reach the compiler: the SDK's targets hand `TreatWarningsAsErrors` and
+  `WarningsAsErrors` to `Csc`, and `CodeAnalysisTreatWarningsAsErrors` selects the SDK analyzers' rule files
+  that end in `_warnaserror`. The last two are read by MSBuild itself, which turns what a project logs into
+  errors without stopping the build. `WarningsAsErrors=` also leaves the two the SDK adds, NU1605 and
+  SYSLIB0011, as warnings. jb gets the same five as `--properties`: jb 2026.3.1 reported the compiler's and
+  the analyzers' warnings as errors for the first three rows and as warnings with the properties, and its
+  cache did not carry the level from one run to the next.
+
+  What stays an error:
+
+  * A rule that `.editorconfig`, `.globalconfig` or a rule set file sets to `error`. With CA2200 set to
+    `error` the build listed A's CA2200 as an error next to A's two warnings and did not compile B. Rider
+    still inspects B from its source, so B's findings that only the build reports are missing until the
+    error is fixed; a note says that the build column can be incomplete.
+  * `-warnaserror` in a `Directory.Build.rsp` is a switch of MSBuild's command line and no property: both
+    projects were compiled and every finding was listed, as an error.
 * **Rider's inspections.** `jb inspectcode --no-build --no-updates --no-swea` with the SDK version the build
   selected (`--dotnetcoresdk`) and `--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal`.
   `.editorconfig` and the team-shared `.DotSettings` layers of the solution and its projects count; settings
@@ -159,7 +194,8 @@ its folder can ignore `.editorconfig` sections.
   folder (package `JetBrains.ReSharper.GlobalTools`), started with `dotnet tool run jb`; without such a pin
   the `jb` on `PATH` runs and a note says so, and `--gate` exits 2 instead. With `--no-build` jb reads source
   generators and references from the solution's own `bin` and `obj` of the selected configuration and leaves
-  its design-time files in `obj`, as Rider does when it opens the solution.
+  its design-time files in `obj`, as Rider does when it opens the solution. `--properties` carries the
+  configuration, when one is selected, and the five properties of "Warnings stay warnings".
 * **The solution's own outputs.** Before either engine starts, `warnings` runs `dotnet restore
   -p:NuGetAudit=false` on the solution and then `dotnet build --no-restore` in place, in the selected
   configuration and with no other property, so the outputs are the ones the repository's own build leaves.
@@ -171,12 +207,41 @@ its folder can ignore `.editorconfig` sections.
   assemblies, because its test fixtures are built against the solution's own outputs. With the build in place,
   a fresh clone's first run prints what every later run prints. With `--files` the build in place compiles
   what the rebuild compiles, the projects of the named files, so a project that another agent is editing does
-  not stand in the way; the restore covers the whole solution. A restore that fails is `restore-failed`,
-  exit 2. A build in place that fails while the rebuild succeeds is `build-failed`, exit 2; when both fail,
-  the rebuild's errors are the report. Names that Rider cannot resolve where the build reports no error stay
-  in the report as findings, with a note.
-* **jb's cache.** jb keeps its caches in a folder per jb version and solution below the cache folder, which
-  makes later runs faster. jb 2026.3.1 also answers from that cache after a rule changed: a CA rule set to
+  not stand in the way; the restore covers the whole solution. Names that Rider cannot resolve where the
+  build reports no error stay in the report as findings, with a note.
+
+  A solution that treats warnings as errors fails this restore or this build at its first warning, and then
+  Rider and the rebuild lack the outputs of that project and of the projects that reference it. So a restore
+  or a build in place that fails runs once more with the five properties of "Warnings stay warnings". A
+  restore that fails both times is `restore-failed`, exit 2. A build in place that fails both times while the
+  rebuild succeeds is `build-failed`, exit 2; when the rebuild fails as well, its errors are the report.
+
+  Outputs that such a second build leaves in place must not stay. Measured on 2026-12-10 with SDK 11.0.101:
+  after it, the solution's own `dotnet build` found both projects up to date, compiled nothing and exited 0,
+  although the same build fails on a fresh clone; `TreatWarningsAsErrors` is no input of the compiler's
+  up-to-date check. So when both engines have finished, also after one of them failed, `warnings` runs
+  `dotnet clean` on what it built in place, with the configuration and no other property, and a note says so.
+  After the clean the solution's own build failed again at the same warnings. A clean that fails is
+  `build-failed`, exit 2, and its message says to run `dotnet clean`. The clean runs only when the second
+  build printed a warning that the first had not printed as a warning. When each of its warnings was a
+  warning for the solution's own build already, as when a project does not compile, it compiled nothing
+  that build refuses, and the outputs stay. A solution whose own build succeeds never gets the second build
+  or the clean: its outputs stay, as before. A second restore needs no undoing:
+  after it the solution's own build restored again and failed at the restore warning as before (measured with
+  NU1510 the same day).
+* **jb's cache.** jb keeps its caches in a folder per jb version and solution, which makes later runs
+  faster: `<cache>/inspectcode/<jb version>/<solution name>-<hash>`, with a file of that name ending in
+  `.rules` beside it, which holds the state of the rule inputs the cache belongs to. `<cache>` is the folder
+  that the environment variable `REFTRACE_CACHE` names, else the user's cache folder named under "The build".
+  `<jb version>` is the pinned version, or `global` for the `jb` on `PATH`. `<solution name>` is the file name
+  of the solution or project without its extension, and `<hash>` the first 16 hex digits of the SHA-256 of
+  its full path as the disk spells it, so two checkouts of one repository have two folders:
+  `printf %s "$(pwd -P)/MyApp.slnx" | shasum -a 256 | cut -c1-16` prints the hash on macOS and Linux. Deleting a
+  folder, or all of `<cache>/inspectcode`, costs one slower run and nothing else. 0.16.0 gave jb the version
+  folder itself for all solutions; the folders jb named there, `_<solution>.<number>.00`, are no longer read.
+  The folder `<cache>/runs` holds each run's rebuild until the run ends.
+
+  jb 2026.3.1 also answers from that cache after a rule changed: a CA rule set to
   `none` in `.editorconfig`, or named in a project's `NoWarn`, was still reported, and an empty cache reported
   nothing (measured on 2026-12-10; a ReSharper inspection and a compiler warning followed the change). So
   the cache belongs to one state of the rule inputs, and `warnings` empties it when they change. The rule
@@ -185,8 +250,7 @@ its folder can ignore `.editorconfig` sections.
   as `.git` left out); `.editorconfig`, `.globalconfig`, `global.json` and the `Directory.*` files of the
   folders above it; and, read from an MSBuild evaluation of every project, the files its `EditorConfigFiles`
   and `GlobalAnalyzerConfigFiles` items name, which is where a package or an SDK brings rule files in from
-  its own folder, and its `project.assets.json`, which names every analyzer package's resolved version. The
-  cache folder is the user's cache folder unless the environment variable `REFTRACE_CACHE` names another.
+  its own folder, and its `project.assets.json`, which names every analyzer package's resolved version.
 * **The join.** A build diagnostic and a Rider finding are one row when they have the same ID at the same
   file and line: Rider repeats compiler diagnostics in its own implementation (`CSharpWarnings::CS8600`, or
   an inspection whose documentation is the compiler's page, such as `UnusedVariable.Compiler` for CS0168) and
@@ -198,8 +262,9 @@ its folder can ignore `.editorconfig` sections.
 * **Notes.** Known false findings of the jb version in use, with their YouTrack IDs (below 2026.3.0.1:
   RSRP-505432; below 2026.3.1: RSRP-505479 and RSRP-505485); a jb version that differs from the Rider
   installed on a Mac; Rider's built-in naming rules seen in its findings; a `global.json` pin that differs
-  from the SDK dotnet selected; a failed build, whose findings can be incomplete; names only Rider cannot
-  resolve.
+  from the SDK dotnet selected; a failed build, whose findings can be incomplete because the projects that
+  reference a failing project are not compiled; a build in place that ran with warnings left as warnings and
+  was cleaned afterwards; names only Rider cannot resolve.
 * **`--files`.** Named files are given relative to the current folder or absolute and must lie in the
   solution's folder. jb gets them as `--include`; the build compiles the nearest project above each file,
   with the projects it references, instead of the whole solution, and falls back to the solution when a file
@@ -229,7 +294,8 @@ its folder can ignore `.editorconfig` sections.
   **`--configuration`** passes `-c` to the build and `Configuration` to jb.
 
 `warnings` exits 2 when an engine could not run: no SDK for the folder, no jb, a jb that fails or writes no
-readable SARIF report, a restore or a build in place that fails, a project MSBuild cannot evaluate, or a
+readable SARIF report, a restore or a build in place that fails also with warnings left as warnings, a
+`dotnet clean` that fails after such a build, a project MSBuild cannot evaluate, or a
 build that fails without a diagnostic. Otherwise it exits 1 when a warning or an
 error is listed, else 0. Its JSON `data` has `verdict` (`pass` or `fail`), the counts, `build` and `rider`
 (versions, pins, settings), `notes`, and `findings` with `level`, `code`, `path` relative to the solution
@@ -542,7 +608,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.17.0 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version 0.17.1 --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 

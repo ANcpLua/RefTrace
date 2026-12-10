@@ -52,7 +52,7 @@ internal static class CliHelp
         output.WriteLine();
         var rows = root.Subcommands.Where(command => !command.Hidden)
             .Select(command => (Label: string.Join(' ', new[] { command.Name }
-                .Concat(command.Arguments.Select(ArgumentLabel))), command.Description)).ToArray();
+                .Concat(command.Arguments.Select(ArgumentLabel))), Description: (command.Description ?? "").Split('\n')[0].TrimEnd())).ToArray();
         var width = rows.Max(item => item.Label.Length) + 2;
         foreach (var item in rows) output.WriteLine("  " + item.Label.PadRight(width) + item.Description);
         output.WriteLine();

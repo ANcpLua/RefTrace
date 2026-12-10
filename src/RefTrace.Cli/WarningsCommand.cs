@@ -8,7 +8,14 @@ public static partial class CliApplication
     private static void AddWarningsCommand(RootCommand root, Option<bool> json,
         TextWriter output, TextWriter error, MachineHost? host)
     {
-        var command = new Command("warnings", "List the warnings and errors of the build and of Rider, each with the engine that reports it.");
+        // The first line is the overview's; `ref help warnings` prints all of it.
+        var command = new Command("warnings", """
+            List the warnings and errors of the build and of Rider, each with the engine that reports it.
+
+            A warning is listed as a warning also where the solution treats warnings as errors (TreatWarningsAsErrors, WarningsAsErrors and the like), so the build does not stop at the first one and reaches every project. A rule that a rule file sets to error stays an error; fix it and run again, because the projects that reference the failing one are not compiled.
+
+            jb's cache for a solution is the folder <cache>/inspectcode/<jb version>/<solution name>-<hash>, with a file <solution name>-<hash>.rules beside it. <cache> is the folder that REFTRACE_CACHE names, else ~/Library/Caches/RefTrace (macOS), $XDG_CACHE_HOME/RefTrace or ~/.cache/RefTrace (Linux), %LOCALAPPDATA%\RefTrace\Cache (Windows). <hash> is the first 16 hex digits of the SHA-256 of the solution file's full path. Deleting the folder costs one slower run.
+            """);
         var solution = new Argument<string>("solution") { Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => ".", Description = ".slnx, .sln or project file, or a folder with one (default: current directory)." };
         var files = new Option<string[]>("--files") { Arity = ArgumentArity.OneOrMore, AllowMultipleArgumentsPerToken = true, Description = "Report only these files, for example the ones you changed; relative to the current directory or absolute." };
         var gate = new Option<bool>("--gate") { Description = "Print only what fails, one finding per line in a fixed order; needs jb pinned in the repository's tool manifest." };
