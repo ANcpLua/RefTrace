@@ -208,6 +208,12 @@ What has shipped, with the release that carries it and the date. `status` above 
   whole solution: jb took 62 s without solution-wide analysis and 20 s with it (2026-12-10), since the cache
   holds the solution-wide results. One file with `--files` and a filled cache took 26 s and 27 s on nami
   with 0.17.0, inside G1's 30 s; 0.16.0 took 17 s and 21 s.
+- **R12**, first step (2026-12-10): agents find the three commands through this repository's plugin. The
+  routing that the `why` skill gave is a section of the `debug-trace` skill, "Warnings, code style and
+  versions of a .NET solution", and its description carries the words that ask for it. It is a section and no
+  skill of its own, because that one skill already reaches every place agents load skills from, and a second
+  one would need a first upload where no sync exists. Removing `why`'s install, skill and links from the
+  developer machine's setup and archiving `ANcpLua/why` come after this merge, in that order.
 
 ## Risks and open questions
 

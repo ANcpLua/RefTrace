@@ -1,6 +1,6 @@
 ---
 name: debug-trace
-description: Debug wrong results, crashes, hangs, failing tests, and misleading or missing diagnostics. Trace execution, requests, unexpected loads, or dependencies in any language, including problems found mid-task. Use RefTrace for NuGet, managed assemblies, and CLR loader events.
+description: Debug wrong results, crashes, hangs, failing tests, and misleading or missing diagnostics. Trace execution, requests, unexpected loads, or dependencies in any language, including problems found mid-task. Use RefTrace for NuGet, managed assemblies, and CLR loader events. Also use when a question about a .NET solution concerns its warnings, code style or pinned versions - which engine reports a warning (the build or Rider, jb inspectcode), why Rider shows something the build does not, cleaning up the files you changed with Rider's cleanup (jb cleanupcode, reformat), or whether packages, local tools (dotnet-tools.json), MSBuild SDKs or the .NET SDK (global.json) are outdated.
 ---
 
 # Debug and trace
@@ -32,6 +32,26 @@ For a missing .NET analyzer diagnostic, run `ref packages <project> --package '<
 For graph queries, pass the relevant `.csproj`, `.fsproj`, `.vbproj`, or restored `project.assets.json`. On `ambiguous-target`, select the intended target from `data.candidates` with `--framework`. On `restore-required`, restore the selected project if current dependency evidence is needed, then retry.
 
 Read the exit status alongside `schemaVersion`, `kind`, and `data`. In schema 2, exit 1 has a command-specific meaning, such as an absent path for `why`. Exit 2 is inconclusive, even when a partial runtime report contains assemblies. `diagnostics-unavailable` means the endpoint could not be used. Report the artifact, target, or observation window that supports the finding.
+
+## Warnings, code style and versions of a .NET solution
+
+Three RefTrace commands answer these for a `.slnx` or `.sln` solution; `warnings` and `outdated` also take a project. Run them in the solution's folder or name the solution. They need RefTrace 0.17.0 or later (`ref version`); update an older `ref` first.
+
+| Question | Command | Evidence |
+| --- | --- | --- |
+| Which warnings and errors does this solution have, and which engine reports each: the build or Rider? Why does Rider show something the build does not? | `ref warnings`, or `ref warnings --files <file>...` for the files you changed. `--all` adds Rider's suggestions. | A full rebuild into a folder of its own, and `jb inspectcode`, Rider's inspections without Rider and without its solution-wide analysis. Each finding is marked `build only`, `Rider only` or `build + Rider`, with the source of its ID. |
+| Does this commit pass a gate on warnings? | `ref warnings --gate`, with `-c Release` when the gate builds Release | One line per failing finding in a fixed order, the same on every machine. It needs jb pinned in the repository's tool manifest. |
+| How do I apply the repository's code style to the files I changed? | `ref cleanup <file>...` | `jb cleanupcode` on those files and no others. |
+| Are packages, local tools (`dotnet-tools.json`), MSBuild SDKs or the .NET SDK (`global.json`) outdated? Is a tool manifest never read? Is jb behind Rider? | `ref outdated` | `dotnet list package --outdated`, the package sources and Microsoft's release index. It needs the network. |
+
+Exit status 0 means nothing to report, 1 that something is listed, 2 that a check could not run; treat 2 as no answer. Add `--json` for a report to parse.
+
+- **Read the header of `ref warnings`.** It names the SDK and jb it ran and what explains a surprising finding: a `Rider only` finding that older jb versions report falsely, with its YouTrack ID; a jb that differs from the installed Rider; names Rider cannot resolve. A finding that only Rider reports for a compiler ID means its analysis differs from the compiler's there.
+- **Name your files for a cleanup.** Several agents can edit one checkout. `jb cleanupcode App.slnx` rewrites every file of the solution, so another agent's half-finished edits land in your diff. `ref cleanup` hands jb the named files only and names any other file that changed while jb ran, with exit status 1. Review `git diff`, then build and run the tests. The default profile keeps member order and usings; `--profile "Built-in: Full Cleanup"` also removes unused usings, adds `readonly` and reorders members.
+- **The repository's rules decide.** `ref warnings` and `ref cleanup` run the jb that the repository's tool manifest pins, with its `.editorconfig` and team-shared `.DotSettings` files and none of the machine's settings. `ref warnings` and `ref outdated` change no source file. `ref warnings` first restores the solution and builds it in place, as `dotnet build` does, because Rider reads generated code from the solution's own `bin` and `obj`; its findings come from a second, full rebuild in a folder of its own.
+- **`ref outdated` lists, it does not raise.** Raise a version where its row says it is pinned, then run the repository's gate. The packages that MSTest.Sdk adds are one line that says to raise MSTest.Sdk. For a jb older than Rider it prints the exact `dotnet tool update`.
+
+`ref why` is a different question: why a package is in the dependency graph.
 
 ## Finish an investigation
 
