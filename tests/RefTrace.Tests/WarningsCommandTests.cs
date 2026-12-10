@@ -254,6 +254,9 @@ public sealed class WarningsCommandTests(TestContext context)
         CollectionAssert.IsSubsetOf(Engines.WithWarnings, build.Arguments.ToArray());
         Assert.AreEqual(engines.Root, build.Directory);
         Assert.AreEqual("en", build.Environment["DOTNET_CLI_UI_LANGUAGE"]);
+        // A null value removes what the process would inherit: no roll-forward policy of a caller reaches an engine.
+        Assert.IsTrue(build.Environment.TryGetValue("DOTNET_ROLL_FORWARD", out var rollForward) && rollForward is null);
+        Assert.IsTrue(engines.Inspect.Environment.TryGetValue("DOTNET_ROLL_FORWARD", out rollForward) && rollForward is null);
 
         var inspect = engines.Inspect;
         // The jb of the tool manifest, not whatever the machine has installed.

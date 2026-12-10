@@ -411,6 +411,13 @@ its folder can ignore `.editorconfig` sections.
   Without `--all` jb runs with `--severity=WARNING`, and no suggestion is listed or counted.
   **`--configuration`** passes `-c` to the build and `Configuration` to jb.
 
+Every process that `warnings`, `outdated` and `cleanup` start runs in the solution's folder with
+`DOTNET_CLI_UI_LANGUAGE=en`, so messages read the same on every machine, and without `DOTNET_ROLL_FORWARD`.
+Fallout's command line starts a build with `DOTNET_ROLL_FORWARD=Major`, which every process below it inherits;
+on a GitHub runner that also had the .NET 8 and 9 runtimes, jb 2026.3.1 then failed at startup with exit 134,
+unable to load `System.Runtime` 10.0.0.0 (2026-12-11, in Paperless's gate). Since 0.19.0 an inherited value is
+removed. `WarningsBuildTests` sets it and reads the variables of a process started for jb.
+
 `warnings` exits 2 when an engine could not run: no SDK for the folder, no jb, a jb that fails or writes no
 readable SARIF report, a restore or a build in place that fails also with warnings left as warnings, a
 `dotnet clean` that fails after such a build, a project MSBuild cannot evaluate, a build that fails

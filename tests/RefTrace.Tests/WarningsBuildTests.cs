@@ -32,8 +32,9 @@ public sealed class WarningsBuildTests(TestContext context)
         public string Root { get; }
         // A comma and a semicolon, which MSBuild takes for separators in the switches that name this folder.
         private string Cache => Path.Combine(Root, ".cache, of;tests");
-        // What jb was asked to do.
+        // What jb was asked to do, and the variables a process started for it has.
         public ConcurrentQueue<ProcessRequest> Inspections { get; } = [];
+        public string? JbEnvironment { get; private set; }
 
         public void Write(string name, string text)
         {
@@ -77,6 +78,8 @@ public sealed class WarningsBuildTests(TestContext context)
                 }), "");
             if (!arguments.Contains("inspectcode")) return await DotnetAsync(request, token);
             Inspections.Enqueue(request);
+            JbEnvironment = (await ProcessCapture.RunAsync(OperatingSystem.IsWindows() ? "cmd.exe" : "env", OperatingSystem.IsWindows() ? ["/c", "set"] : [],
+                Root, TimeSpan.FromSeconds(30), token, request.Environment)).Output;
             var output = arguments.Single(argument => argument.StartsWith("--output=", StringComparison.Ordinal))["--output=".Length..];
             await File.WriteAllTextAsync(output, WarningsParityTests.Sarif(), token);
             return new(0, "", "");
@@ -212,5 +215,33 @@ public sealed class WarningsBuildTests(TestContext context)
         // NoWarn is read for the one project that both engines judge.
         Assert.AreEqual(1, data.GetProperty("projects").GetInt32());
         Assert.AreEqual("""[{"path":"App/App.csproj"}]""", data.GetProperty("noWarn")[0].GetProperty("projects").GetRawText());
+    }
+
+    [TestMethod]
+    [DoNotParallelize] // Sets a variable of this process, which the processes of other tests would inherit.
+    public async Task AnInheritedRollForward_ReachesNoProcessTheCommandStarts()
+    {
+        // Fallout's command line starts a build with DOTNET_ROLL_FORWARD=Major, and jb 2026.3.1 failed under it at
+        // startup on a runner with the .NET 8 and 9 runtimes (exit 134, Paperless, 2026-12-11).
+        var rollForward = Environment.GetEnvironmentVariable("DOTNET_ROLL_FORWARD");
+        var probe = Environment.GetEnvironmentVariable("REFTRACE_INHERITED_PROBE");
+        Environment.SetEnvironmentVariable("DOTNET_ROLL_FORWARD", "Major");
+        Environment.SetEnvironmentVariable("REFTRACE_INHERITED_PROBE", "kept");
+        try
+        {
+            var solution = new Solution(context, "<NoWarn>$(NoWarn);CS0168;CA2200</NoWarn>");
+            var (exit, _) = await RunAsync(solution);
+
+            Assert.AreEqual(0, exit);
+            var variables = solution.JbEnvironment!.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            Assert.IsFalse(variables.Any(line => line.StartsWith("DOTNET_ROLL_FORWARD=", StringComparison.OrdinalIgnoreCase)), solution.JbEnvironment);
+            // What else the command's process has is still inherited.
+            Assert.Contains("REFTRACE_INHERITED_PROBE=kept", variables);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DOTNET_ROLL_FORWARD", rollForward);
+            Environment.SetEnvironmentVariable("REFTRACE_INHERITED_PROBE", probe);
+        }
     }
 }

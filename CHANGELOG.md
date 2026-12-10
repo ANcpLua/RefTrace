@@ -22,6 +22,11 @@
   configuration it is the other way round: jb reads a project that the solution builds but does not list in
   the selected configuration, and MSBuild compiles it in the project's default one, so it is also built in
   place in the selected one. Where that build fails, a note says that jb lacks its outputs.
+* No `DOTNET_ROLL_FORWARD` reaches the processes that `warnings`, `outdated` and `cleanup` start. Fallout's
+  command line starts a build with it set to `Major`, every process below inherits it, and on a GitHub runner
+  that also had the .NET 8 and 9 runtimes jb 2026.3.1 then failed at startup with exit 134, unable to load
+  `System.Runtime` 10.0.0.0 (2026-12-11). An inherited value is removed; every other variable is inherited as
+  before.
 * A project that the solution does not build and that jb cannot leave out by its folder, because that folder
   holds or lies in the folder of a project jb inspects, is named as judged by Rider alone, and the note on
   compiler errors only Rider reports says that such code can explain them.
