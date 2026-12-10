@@ -39,7 +39,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(2, len(by_name["Shared"]["origins"]))
 
     def review(self, rows, *, unavailable=(), unlisted=(), catalog=True, package=None,
-               source_status="retrieved-at-nuspec-commit"):
+               source_status="retrieved-at-nuspec-commit", prerelease=False, asked=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             manifest = root / "inputs.json"
@@ -62,6 +62,8 @@ class ReviewTests(unittest.TestCase):
                                    "published": "2026-11-20T00:00:00+00:00"}).encode()
 
             def versions(_ref, arguments):
+                if asked is not None:
+                    asked.append(arguments[2:])
                 available = json.loads(Path(arguments[1]).read_text())["versions"]
                 selected = max(available)
                 return {"current": "1.0.0", "selected": selected, "selection": "current" if selected == "1.0.0" else "stable"}
@@ -71,6 +73,8 @@ class ReviewTests(unittest.TestCase):
                 args.append("--catalog-only")
             if package:
                 args.extend(["--package", package])
+            if prerelease:
+                args.append("--prerelease")
             with (patch("tooling.reftrace_audit.__main__.inventory", return_value=copy.deepcopy(rows)),
                   patch("tooling.reftrace_audit.__main__.service_urls", return_value={"content": "https://feed/content/", "registration": "https://feed/registration/"}),
                   patch("tooling.reftrace_audit.__main__.Cache.get", side_effect=get),
@@ -97,6 +101,15 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual("catalogued", row["status"])
         # The listed candidate's registration date feeds the minimum publish age check.
         self.assertEqual("2026-11-20T00:00:00+00:00", row["selectedPublished"])
+
+    def test_the_version_rule_stays_with_ref_versions_and_prerelease_is_passed_on(self):
+        # `ref versions` decides which version is newer; the collector only says whether prereleases count for all.
+        asked = []
+        self.review([self.row("Example")], asked=asked)
+        self.assertEqual([["--current", "1.0.0"]], asked)
+        asked.clear()
+        self.review([self.row("Example")], unlisted=["3.0.0"], prerelease=True, asked=asked)
+        self.assertEqual([["--current", "1.0.0", "--prerelease"]] * 2, asked)
 
     def test_failed_coordinate_does_not_hide_successful_package_report(self):
         code, report = self.review([self.row("Broken"), self.row("Working")], unavailable=["broken"])

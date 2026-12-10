@@ -24,6 +24,7 @@ public static partial class CliApplication
         var offline = new Option<bool>("--offline") { Description = "Use saved evidence only; fail for missing cache entries." };
         var refresh = new Option<bool>("--refresh") { Description = "Refresh remote release metadata." };
         var package = new Option<string>("--package") { Description = "Only review package IDs matching this glob." };
+        var prerelease = new Option<bool>("--prerelease") { Description = "Compare stable versions with prereleases too; a prerelease always is." };
         var probes = new Option<string>("--probes") { Description = "Optional JSON file selecting source paths and types to decompile." };
         command.Arguments.Add(input);
         command.Options.Add(folder);
@@ -31,13 +32,14 @@ public static partial class CliApplication
         command.Options.Add(offline);
         command.Options.Add(refresh);
         command.Options.Add(package);
+        command.Options.Add(prerelease);
         command.Options.Add(probes);
         command.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "review", async () =>
         {
             if (parse.GetValue(offline) && parse.GetValue(refresh))
                 throw new InspectionException("invalid-argument", "Choose either --offline or --refresh.");
             var report = await ReviewAsync(parse.GetValue(input)!, parse.GetValue(folder), parse.GetValue(catalog),
-                parse.GetValue(offline), parse.GetValue(refresh), parse.GetValue(package), parse.GetValue(probes), token).ConfigureAwait(false);
+                parse.GetValue(offline), parse.GetValue(refresh), parse.GetValue(package), parse.GetValue(probes), parse.GetValue(prerelease), token).ConfigureAwait(false);
             return (report, report.FailureCount == 0 ? 0 : 1,
                 $"{report.PackageCount} packages; {report.UpdateCount} newer candidates; {report.YoungerThanMinimumCount} younger than the minimum publish age; {report.FailureCount} incomplete.\n"
                 + $"{DescribeMinimumPublishAge(report.MinimumPublishAge)}\nEvidence: {report.ReportPath}\n"
@@ -48,7 +50,7 @@ public static partial class CliApplication
     }
 
     private static async Task<ReviewReport> ReviewAsync(string input, string? output, bool catalogOnly,
-        bool offline, bool refresh, string? package, string? probes, CancellationToken token)
+        bool offline, bool refresh, string? package, string? probes, bool prerelease, CancellationToken token)
     {
         var path = Path.GetFullPath(input);
         var root = File.Exists(path) ? Path.GetDirectoryName(path)! : path;
@@ -74,6 +76,7 @@ public static partial class CliApplication
         if (catalogOnly) arguments.Add("--catalog-only");
         if (offline) arguments.Add("--offline");
         if (refresh) arguments.Add("--refresh");
+        if (prerelease) arguments.Add("--prerelease");
         if (package is not null) arguments.AddRange(["--package", package]);
         var result = await ProcessCapture.RunAsync("uv", arguments, backend, TimeSpan.FromMinutes(30), token).ConfigureAwait(false);
         var reportPath = Path.Combine(folder, "report.json");

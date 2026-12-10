@@ -51,17 +51,25 @@ public static partial class InspectCodeNotes
             : "";
     }
 
-    // jb --no-build reads source generators and references from the solution's own bin and obj. Rider's own
-    // C# errors, from a language feature it doesn't know yet, also show as Rider only, but a rebuild doesn't
-    // change those. A stale output shows as names Rider can't resolve.
-    public static string StaleOutputs(IReadOnlyList<DiagnosticRow> rows, bool buildSucceeded)
-    {
-        var count = rows.Count(row => row is { RiderKind: "compiler-error", InBuild: false }
+    // jb --no-build reads packages, source generators and generated code from the solution's own bin and obj,
+    // which `ref warnings` brings up to date with a build in place before it inspects. Names Rider still cannot
+    // resolve where the build reports no error are its own: a language feature it does not know yet, for one.
+    public static int UnresolvedNames(IReadOnlyList<DiagnosticRow> rows)
+        => rows.Count(row => row is { RiderKind: "compiler-error", InBuild: false }
             && row.Message.StartsWith("Cannot resolve symbol", StringComparison.Ordinal));
-        if (!buildSucceeded || count == 0) return "";
-        return $"Rider can't resolve {count} name{(count == 1 ? "" : "s")} the build compiles. jb reads source generators "
-            + "and references from the solution's own bin and obj, which this command's build leaves alone: if those are "
-            + "missing or stale, run `dotnet build` on the solution, then `ref warnings` again.";
+
+    public static string Unresolved(IReadOnlyList<DiagnosticRow> rows, bool buildSucceeded)
+    {
+        var count = UnresolvedNames(rows);
+        if (count == 0) return "";
+        var names = $"{count} name{(count == 1 ? "" : "s")}";
+        return buildSucceeded
+            ? $"Rider can't resolve {names} the build compiles. This command ran `dotnet build` on the solution in place "
+                + "before it inspected, so the outputs Rider reads are current: its analysis differs from the compiler's at "
+                + "these places."
+            : $"Rider can't resolve {names} where the build reports no error. The build failed, so the generated code and "
+                + "source generators that Rider reads from the solution's own bin and obj can be missing: fix the build's "
+                + "errors first.";
     }
 
     public static string NamingDefaults(IReadOnlyList<EngineFinding> rider)

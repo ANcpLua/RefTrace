@@ -14,21 +14,26 @@ flowchart TD
     Metadata --> Model
     CLI --> Runtime[Runtime: EventPipe observer]
     Runtime --> Model
-    CLI --> Build[Build: project inputs and publish audit]
+    CLI --> Build[Build: project inputs, publish audit, engines]
     Build --> Model
+    Build --> Assets
 ```
 
 `Model` has no runtime package dependencies. `Metadata` uses the BCL and Model; it has no NuGet,
 TraceEvent or Spectre dependency. `Assets` owns the NuGet client dependency. `Runtime`
-owns the diagnostic client and TraceEvent. `Build` owns subprocess execution. Spectre
+owns the diagnostic client and TraceEvent. `Build` owns subprocess execution, and asks `Assets`
+which of two versions is newer. Spectre
 belongs only to the CLI. The terminal renderer never decides whether a finding is valid.
 
 Callers reference the owning modules directly. The shared `RefTrace.Core` namespace
 contains the report and inspection API; there is no forwarding assembly.
 CLI JSON schema 2 and the dependency-first `why` syntax are the current contracts of the 0.x versions.
 
-`ReleaseCatalog` uses NuGet's version comparer. The C# 15 `ReleaseDecision` union keeps
-the two outcomes explicit, with exhaustive switch expressions and default-value rejection.
+`ReleaseCatalog` uses NuGet's version comparer and holds the one rule for "is there a newer
+version": a stable version is compared with stable releases, a prerelease with prereleases too.
+`ref versions`, through it `ref review`, and `ref outdated` all ask there. The C# 15
+`ReleaseDecision` union keeps the two outcomes explicit, with exhaustive switch expressions and
+default-value rejection.
 The installed `ref review` command evaluates the target projects, writes an input manifest,
 and launches its bundled Python collector. The collector calls the same installed
 RefTrace DLL and optional ILSpy probes and stores their evidence;
@@ -41,7 +46,12 @@ transport and cache in Python.
 `ProcessCapture` owns cancellation, deadlines, child termination and both output pipes.
 `WarningsInspector` runs `dotnet build` and `jb inspectcode` side by side and joins their findings.
 `BuildOutput` and `InspectCodeSarif` adapt the two output formats; `DiagnosticRows` decides which findings
-of the two engines are the same one. The CLI only prints the joined rows.
+of the two engines are the same one. The CLI only prints the joined rows. `RuleInputs` names the files that
+decide what the engines report, so that jb's cache is never older than a rule.
+`OutdatedInspector` asks `dotnet list package`, `dotnet package search` and Microsoft's release index
+(`DotNetReleases`) and compares versions through `ReleaseCatalog`. `CleanupInspector` hands `jb cleanupcode`
+the named files and asks Git which other files changed. `MachineHost` is what the three commands take from
+the machine: processes, the cache folder, the Rider installation and the release index; tests replace it.
 
 ## Report serialization and usage analysis
 
@@ -67,6 +77,7 @@ The full report includes suggestions for review.
 | What loaded in this process? | EventPipe + completed rundown | Observed assemblies/modules over a recorded interval; not an atomic snapshot |
 | Does this configured app publish with Native AOT? | Explicit SDK publish | That command's SDK, RID, output, compiler diagnostics and exit status |
 | Which warnings do the build and Rider report? | A full rebuild into a separate folder, and InspectCode's SARIF report | The findings of that SDK, that jb version and the repository's settings for the files on disk; not what another jb version or a machine's personal Rider settings would show |
+| Which pinned versions are behind? | `dotnet list package --outdated`, `dotnet package search`, Microsoft's .NET release index | What those sources listed at that moment for the versions the repository pins; not whether a newer version works |
 
 An `IsAotCompatible` declaration is not a publish result. No matching reflection call is
 not proof of no reflection. A native executable is not automatically a .NET Native AOT

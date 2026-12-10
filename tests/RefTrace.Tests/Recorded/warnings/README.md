@@ -1,7 +1,8 @@
 # Recorded output of the two engines
 
-`sample.build.txt` and `sample.sarif` are what `dotnet build` (SDK 11.0.101) and `jb inspectcode`
-(JetBrains.ReSharper.GlobalTools 2026.3.1) printed on 2026-12-09 for the small solution below.
+`sample.build.txt` and `sample.sarif` are what `dotnet build` (SDK 11.0.101, on 2026-12-09) and
+`jb inspectcode` (JetBrains.ReSharper.GlobalTools 2026.3.1, on 2026-12-10, since `ref warnings` runs it
+without solution-wide analysis) printed for the small solution below.
 `WarningsParityTests` reads them, so a change in either format shows up as a failing test once the files
 are recorded again. Only the solution's folder was renamed to `/repo`.
 
@@ -11,7 +12,8 @@ To record again, create the four files in an empty folder outside any repository
 ```sh
 dotnet build Sample.slnx --no-incremental -nologo -v:q -clp:NoSummary -tl:off \
   -p:EnforceCodeStyleInBuild=true -p:NuGetAudit=false -p:ArtifactsPath="$PWD/../recorded-build/" > sample.build.txt 2>&1
-dotnet tool run jb -- inspectcode Sample.slnx --no-build --no-updates --swea --severity=SUGGESTION \
+dotnet restore Sample.slnx -p:NuGetAudit=false
+dotnet tool run jb -- inspectcode Sample.slnx --no-build --no-updates --no-swea --severity=SUGGESTION \
   --format=Sarif --output=sample.sarif --dotnetcoresdk=11.0.101 \
   "--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal"
 ```

@@ -1,7 +1,7 @@
 ---
 type: prd
 status: agreed
-date: "2026-12-09"
+date: "2026-12-10"
 owner: "Alexander (ancplua)"
 ---
 
@@ -105,7 +105,7 @@ The owner set these on 2026-12-09.
 | R10 | After R8, compiler and analyzer findings appear while an agent edits: through `ref warnings --files`, or through a language server that works with the shared rule set. csharp-ls (a .NET global tool) is a candidate; built on the compiler, it shows compiler and analyzer findings, never Rider's, which come from R2. Language servers wait for R8 because the C# ones available were stale (owner, 2026-12-09). | G1 | none: evaluation first |
 | R11 | Each repository's gate runs `ref warnings --gate`: in RefTrace and ancplua-fprog in place of their own InspectCode step, in nami, whose gate has none (its lane `./eng/inspect.sh` runs by hand), as a new step. It is switched on in the same change that fixes the repository's last finding, so the gate is never red on `main`, and after the gate time with it has been measured. | G1, G2 | none |
 | R12 | Once R1 to R7 pass the parity lists, the standalone `why` is removed: its install, its agent skill and the links to it. | G4 | none |
-| R13 | Every `ref` command passes or fails with the exit codes of R3, with no pass that carries diagnostics; each finding or stale result it mentions is printed in its own output, a stale result with its age. On 2026-12-09 nami's gate printed `PASS WITH DIAGNOSTICS ... (7 diagnostic lines)`, the lines being three inspection lanes whose last run had exited 2, and the agent reading it reported a pass. | G1, G2 | none |
+| R13 | Every `ref` command passes or fails with the exit codes of R3, with no pass that carries diagnostics; each finding or stale result it mentions is printed in its own output, a stale result with its age. On 2026-12-09 nami's gate printed `PASS WITH DIAGNOSTICS ... (7 diagnostic lines)`, and the agent reading it reported a pass. The seven lines were the gate's own build output, which it counts in its log: IL2104 and IL3053 for DuckDB.NET.Data, and five lines of Apple's toolchain at the NativeAOT link (found on 2026-12-10; CI on Linux counts 2). They were not the records of its inspection lanes, as this requirement first said. Lines from outside a repository's code count like any other. A toolchain line is fixed at its cause, in the build's configuration. A dependency's line that no change to the repository removes is accepted by assembly and version in one place the gate reads, is printed as accepted, and counts again when the version changes. Every other line fails the gate. | G1, G2 | none |
 
 ### Parity
 
@@ -176,6 +176,38 @@ A useful first slice is R1 to R5 and R13, released, with `--files` measured on n
 ancplua-fprog against G1's threshold: from then on every agent can run `ref warnings`, anywhere. R8
 can start at the same time. nami comes first among the repositories, because its 156 warnings are
 measured; the others follow one at a time.
+
+## State of the work
+
+What has shipped, with the release that carries it and the date. `status` above stays `agreed` until all of it has.
+
+- **R1 to R5 and R13**, `ref warnings`: RefTrace 0.16.0 (2026-12-09, pull request 23). G1's threshold holds: one
+  file of nami took 17 s and 21 s with jb's cache filled, and 286 s on the first run (measured 2026-12-09).
+- **R6 and R9**, `ref outdated`: RefTrace 0.17.0 (2026-12-10). The "Parity: outdated" list is pinned by
+  `OutdatedCommandTests`, with output of the real commands under `tests/RefTrace.Tests/Recorded/outdated`. R6's
+  one version check is one rule in one place, `ReleaseCatalog`: a stable version is compared with stable
+  releases, a prerelease with prereleases too. `ref versions`, which `ref review` calls for every package, and
+  `ref outdated` both ask there; `--prerelease` on each compares every version with prereleases, which is what
+  `ref review` did for all versions before. Beyond the list: a package that MSTest.Sdk adds does not fail the
+  run when MSTest.Sdk itself has no newer release, because nothing can be raised then.
+- **R7**, `ref cleanup`: RefTrace 0.17.0 (2026-12-10). The "Parity: cleanup" list is pinned by
+  `CleanupCommandTests`. It runs the jb the repository pins, with the settings layers of `ref warnings`.
+- **R4**, since 0.17.0: `ref warnings` restores the solution and builds it in place before either engine
+  starts, so a fresh clone's first run gives the result of every later one. jb's cache belongs to one state of the rule files: jb 2026.3.1 kept reporting
+  a CA rule from its cache after the rule was set to `none` (measured 2026-12-10), so the cache is emptied
+  when a rule file, a project file or the restore changes.
+- **Solution-wide analysis**, since 0.17.0: `ref warnings` runs jb with `--no-swea`. Measured on 2026-12-10 on
+  nami at `8f3e442` with the shared rule set of R8 taken in (ANcpLua.NET.Sdk 5.0.0), jb 2026.3.1, Debug, each
+  run with an empty jb cache: the whole solution gave the same 20 warnings with `--swea` and with `--no-swea`
+  (the same rule, file, line and message), in 248 s and 62 s; one file (`src/nami/Tools/ReadTools.cs`) gave
+  none either way, in 288 s and 21 s. Rider's `.Global` inspections, which need solution-wide analysis, are
+  therefore out of `ref warnings` everywhere. The rule set had already decided that for a file run alone: it
+  turns them off, because a run limited to some files cannot reproduce them. A repository on Rider's default
+  rules loses what they would report as a warning; on nami's own rules that was 6 of 156
+  (`NotAccessedPositionalProperty.Global`, 2026-12-09). With a filled cache the order turns around for the
+  whole solution: jb took 62 s without solution-wide analysis and 20 s with it (2026-12-10), since the cache
+  holds the solution-wide results. One file with `--files` and a filled cache took 26 s and 27 s on nami
+  with 0.17.0, inside G1's 30 s; 0.16.0 took 17 s and 21 s.
 
 ## Risks and open questions
 

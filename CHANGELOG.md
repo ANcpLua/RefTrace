@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+## 0.17.0
+
+* Add `ref outdated [solution]`. It lists newer versions of everything a repository pins: the packages that
+  `dotnet list package --outdated` reports, and what that command leaves out: the local tools of the tool
+  manifest, the `msbuild-sdks` and the .NET SDK of `global.json`, and a tool manifest whose tools dotnet never
+  reads because the manifest before it sets `isRoot`. A version outdated in several projects, or pinned in
+  several files, is one row; the pins come first; the packages that MSTest.Sdk adds fold into one line. It
+  exits 1 when something is listed and 2 when a check could not run, with what the other checks found; a
+  restore that fails inside `dotnet list package` is such a check, with its error quoted. Without the network
+  it says that it needs it. `--json` gives the report as kind `outdated`.
+* `ref outdated` compares jb with Rider. On a Mac with Rider installed it names Rider's version, the jb the
+  repository pins and the jb installed globally, and prints the exact `dotnet tool update` that raises an
+  older jb to Rider's version; in JSON the command is a list of arguments. Without Rider it says so.
+* Add `ref cleanup <file>...`. It runs `jb cleanupcode` on the named files and no others, with the jb the
+  repository pins and the repository's settings. The default profile, `Built-in: Reformat & Apply Syntax Style`,
+  keeps member order and usings; `--profile "Built-in: Full Cleanup"` is there on request. Another file that
+  changed while jb ran is named, with exit 1; build output in `bin` and `obj` does not count. A file outside
+  the solution's folder, or a project in place of the solution, is refused. `--json` gives kind `cleanup`.
+* One rule decides what "newer" means, in `ref versions`, `ref review` and `ref outdated`: a stable version is
+  compared with stable releases, a prerelease with prereleases too, as `dotnet list package --outdated` does.
+  `ref versions` and `ref review` selected a newer prerelease for a stable version until now; `--prerelease`
+  on each of the three commands compares every version with prereleases.
+* `ref warnings` restores the solution and builds it in place before either engine starts, as
+  `dotnet build` does; with `--files` it builds the projects of the named files. Rider reads packages, source
+  generators and generated code from the solution's own `bin` and `obj`, and so can a build: on a fresh clone,
+  0.16.0 reported every name from a package as one Rider cannot resolve. The first run on a fresh clone now
+  gives the result of every later one. A restore that fails is exit 2 (`restore-failed`), and so is a build in
+  place that fails while the rebuild succeeds (`build-failed`).
+* `ref warnings` gives jb a cache folder per solution and empties it when a rule input changed: an
+  `.editorconfig`, `.globalconfig` or `.DotSettings` file, a project file, `global.json`, a rule file that a
+  package or an SDK brings in from its own folder, or the restore. jb 2026.3.1 kept reporting a CA rule from
+  its cache after the rule was set to `none` (measured on 2026-12-10). The first run with this version starts
+  with an empty cache. The environment variable `REFTRACE_CACHE` names the cache folder, for a CI job that
+  keeps it between runs.
+* `ref warnings` runs jb without solution-wide analysis (`--no-swea`). On a solution of twelve projects with a
+  rule set that leaves Rider's `.Global` inspections off, it found the same 20 warnings as with it, and a
+  first run with an empty cache took 62 s in place of 248 s (measured on 2026-12-10). The inspections whose
+  name ends in `.Global` are no longer in the report; a file gets the same findings alone and in a run on the
+  whole solution.
+* New error code: `cleanup-failed`.
+
 ## 0.16.0
 
 * Add `ref warnings [solution]`. It lists every warning and error of a .NET solution from both engines that

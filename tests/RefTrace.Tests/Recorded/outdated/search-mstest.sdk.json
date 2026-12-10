@@ -1,0 +1,207 @@
+{
+  "version": 2,
+  "problems": [],
+  "searchResult": [
+    {
+      "sourceName": "nuget.org",
+      "packages": [
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.3.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.3.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.4.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.4.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.4.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.4.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.5.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.5.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.5.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.6.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.6.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.6.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.6.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.6.4"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.7.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.7.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.7.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.7.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.8.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.8.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.8.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.8.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.9.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.9.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.9.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.9.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.10.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.10.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.10.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.10.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.10.4"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.10.5"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.11.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "3.11.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.0.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.0.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.0.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.1.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.2.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.2.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.2.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.3.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.3.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.3.3"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.4.0"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.4.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.5.1"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.5.2"
+        },
+        {
+          "id": "MSTest.Sdk",
+          "version": "4.5.3"
+        }
+      ]
+    }
+  ]
+}

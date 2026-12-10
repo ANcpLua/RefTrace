@@ -1,0 +1,1 @@
+{"version":1,"data":[{"manifest":"/repo/dotnet-tools.json","packageId":"jetbrains.resharper.globaltools","version":"2026.3.0.2","commands":["jb"]},{"manifest":"/repo/dotnet-tools.json","packageId":"reftrace","version":"0.15.0","commands":["ref"]}]}

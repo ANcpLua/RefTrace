@@ -1,0 +1,47 @@
+{
+  "version": 2,
+  "problems": [],
+  "searchResult": [
+    {
+      "sourceName": "nuget.org",
+      "packages": [
+        {
+          "id": "RefTrace",
+          "version": "0.10.0"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.11.0"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.11.1"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.12.0"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.12.1"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.13.0"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.14.0"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.15.0"
+        },
+        {
+          "id": "RefTrace",
+          "version": "0.16.0"
+        }
+      ]
+    }
+  ]
+}

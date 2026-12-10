@@ -209,110 +209,8 @@
           }
         },
         {
-          "ruleId": "UnusedMember.Global",
-          "ruleIndex": 4,
-          "level": "note",
-          "message": {
-            "text": "Method 'Run' is never used"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "App/Worker.cs",
-                  "uriBaseId": "solutionDir",
-                  "index": 0
-                },
-                "region": {
-                  "startLine": 10,
-                  "startColumn": 19,
-                  "endLine": 10,
-                  "endColumn": 22,
-                  "charOffset": 140,
-                  "charLength": 3
-                }
-              }
-            }
-          ],
-          "partialFingerprints": {
-            "contextRegionHash/v1": "4D5114903FACD31F9F8B2EE605562A9B380B8AD1CA4E13AEF3FCD62B9BB4B93F",
-            "primaryLocationLineHash": "faf61831f8a00e38:1"
-          },
-          "properties": {
-            "tags": ["C#",".NET 11.0"]
-          }
-        },
-        {
-          "ruleId": "UnusedMember.Global",
-          "ruleIndex": 4,
-          "level": "note",
-          "message": {
-            "text": "Method 'Twice' is never used"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "App/Worker.cs",
-                  "uriBaseId": "solutionDir",
-                  "index": 0
-                },
-                "region": {
-                  "startLine": 18,
-                  "startColumn": 16,
-                  "endLine": 18,
-                  "endColumn": 21,
-                  "charOffset": 302,
-                  "charLength": 5
-                }
-              }
-            }
-          ],
-          "partialFingerprints": {
-            "contextRegionHash/v1": "3FCC3B59E67744587F0B9CB65755BAFB4BCE317F438E802369FA6344FED18E81",
-            "primaryLocationLineHash": "c769baef5258fc52:1"
-          },
-          "properties": {
-            "tags": ["C#",".NET 11.0"]
-          }
-        },
-        {
-          "ruleId": "UnusedType.Global",
-          "ruleIndex": 5,
-          "level": "note",
-          "message": {
-            "text": "Class 'Worker' is never used"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "App/Worker.cs",
-                  "uriBaseId": "solutionDir",
-                  "index": 0
-                },
-                "region": {
-                  "startLine": 6,
-                  "startColumn": 14,
-                  "endLine": 6,
-                  "endColumn": 20,
-                  "charOffset": 63,
-                  "charLength": 6
-                }
-              }
-            }
-          ],
-          "partialFingerprints": {
-            "contextRegionHash/v1": "009607CE797F05463FD62D1953690539865A6E58CF2475CF8F5D46BDEA2DE4AA",
-            "primaryLocationLineHash": "ce6f21c3021eb294:1"
-          },
-          "properties": {
-            "tags": ["C#",".NET 11.0"]
-          }
-        },
-        {
           "ruleId": "UnusedVariable.Compiler",
-          "ruleIndex": 6,
+          "ruleIndex": 4,
           "level": "warning",
           "message": {
             "text": "Local variable 'x' is never used"
@@ -483,130 +381,6 @@
               ]
             },
             {
-              "id": "UnusedMember.Global",
-              "fullDescription": {
-                "text": "Type member is never used"
-              },
-              "help": {
-                "text": "https://www.jetbrains.com/help/resharper/UnusedMember.Global.html"
-              },
-              "shortDescription": {
-                "text": "Type member is never used: Non-private accessibility"
-              },
-              "defaultConfiguration": {
-                "level": "note"
-              },
-              "helpUri": "https://www.jetbrains.com/help/resharper/UnusedMember.Global.html",
-              "relationships": [
-                {
-                  "target": {
-                    "id": "ASPX.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                },
-                {
-                  "target": {
-                    "id": "ASXX.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                },
-                {
-                  "target": {
-                    "id": "CSHARP.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                },
-                {
-                  "target": {
-                    "id": "VBASIC.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                },
-                {
-                  "target": {
-                    "id": "XAML.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "UnusedType.Global",
-              "fullDescription": {
-                "text": "Type is never used"
-              },
-              "help": {
-                "text": "https://www.jetbrains.com/help/resharper/UnusedType.Global.html"
-              },
-              "shortDescription": {
-                "text": "Type is never used: Non-private accessibility"
-              },
-              "defaultConfiguration": {
-                "level": "note"
-              },
-              "helpUri": "https://www.jetbrains.com/help/resharper/UnusedType.Global.html",
-              "relationships": [
-                {
-                  "target": {
-                    "id": "CSHARP.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                },
-                {
-                  "target": {
-                    "id": "VBASIC.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                },
-                {
-                  "target": {
-                    "id": "XAML.DeclarationRedundancy",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                }
-              ]
-            },
-            {
               "id": "UnusedVariable.Compiler",
               "fullDescription": {
                 "text": "Local variable is never used (compiler warning)"
@@ -659,44 +433,6 @@
                 {
                   "target": {
                     "id": "ASPX",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "ASPX.DeclarationRedundancy",
-              "name": "Redundancies in Symbol Declarations",
-              "relationships": [
-                {
-                  "target": {
-                    "id": "ASPX",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "ASXX",
-              "name": "HttpHandler or WebService"
-            },
-            {
-              "id": "ASXX.DeclarationRedundancy",
-              "name": "Redundancies in Symbol Declarations",
-              "relationships": [
-                {
-                  "target": {
-                    "id": "ASXX",
                     "toolComponent": {
                       "name": "InspectCode"
                     }
@@ -763,23 +499,6 @@
               ]
             },
             {
-              "id": "CSHARP.DeclarationRedundancy",
-              "name": "Redundancies in Symbol Declarations",
-              "relationships": [
-                {
-                  "target": {
-                    "id": "CSHARP",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                }
-              ]
-            },
-            {
               "id": "VBASIC",
               "name": "VB.NET"
             },
@@ -818,46 +537,12 @@
               ]
             },
             {
-              "id": "VBASIC.DeclarationRedundancy",
-              "name": "Redundancies in Symbol Declarations",
-              "relationships": [
-                {
-                  "target": {
-                    "id": "VBASIC",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                }
-              ]
-            },
-            {
               "id": "XAML",
               "name": "XAML"
             },
             {
               "id": "XAML.ConstraintViolation",
               "name": "Constraints Violations",
-              "relationships": [
-                {
-                  "target": {
-                    "id": "XAML",
-                    "toolComponent": {
-                      "name": "InspectCode"
-                    }
-                  },
-                  "kinds": [
-                    "superset"
-                  ]
-                }
-              ]
-            },
-            {
-              "id": "XAML.DeclarationRedundancy",
-              "name": "Redundancies in Symbol Declarations",
               "relationships": [
                 {
                   "target": {

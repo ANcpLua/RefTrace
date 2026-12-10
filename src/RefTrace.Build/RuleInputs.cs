@@ -1,0 +1,163 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RefTrace.Core;
+
+namespace RefTrace.Build;
+
+// The files that decide what the engines report for a solution. jb keeps the results of Roslyn analyzers in
+// its cache and does not notice when a rule changes: with jb 2026.3.1 a CA rule set to `none` in .editorconfig,
+// or named in a project's NoWarn, was still reported from the cache, and an empty cache reported nothing
+// (measured on 2026-12-10). So `ref warnings` gives jb a cache that belongs to one state of these files.
+public static partial class RuleInputs
+{
+    private static readonly HashSet<string> SkippedFolders =
+        [with(StringComparer.OrdinalIgnoreCase), ".git", ".vs", ".idea", ".venv", "node_modules", "bin", "obj", "artifacts"];
+
+    // In a parent folder only the files that MSBuild and the engines look up by name count.
+    private static readonly string[] InheritedFiles =
+        [".editorconfig", ".globalconfig", "global.json", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"];
+
+    // One value for one state of the rule inputs: every changed, added or removed file gives another one.
+    public static async Task<string> KeyAsync(string target, string root, string? configuration,
+        Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start)
+    {
+        SortedSet<string> files = new(StringComparer.Ordinal);
+        // Rule files and the project files that set properties, packages and SDK versions, in the solution's folder.
+        Stack<string> pending = new([root]);
+        while (pending.TryPop(out var folder))
+        {
+            foreach (var file in Directory.EnumerateFiles(folder).Where(IsRuleInput)) files.Add(file);
+            foreach (var child in Directory.EnumerateDirectories(folder))
+                if (!SkippedFolders.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
+                    pending.Push(child);
+        }
+        for (var folder = Path.GetDirectoryName(root); folder is not null; folder = Path.GetDirectoryName(folder))
+            foreach (var name in InheritedFiles)
+                files.Add(Path.Combine(folder, name));
+
+        // What MSBuild hands the compiler beyond that: rule files a package or an SDK brings in from its own folder
+        // (ANcpLua.NET.Sdk's Config/*.editorconfig, for one), and the packages each project restored, analyzers among them.
+        using var slots = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount, 1, 8));
+        List<Task<IReadOnlyList<string>>> evaluating = [];
+        foreach (var project in Projects(target)) evaluating.Add(EvaluateAsync(project, configuration, start, slots));
+        var evaluations = await Task.WhenAll(evaluating).ConfigureAwait(false);
+        SortedSet<string> restored = new(StringComparer.Ordinal);
+        foreach (var file in evaluations.SelectMany(evaluated => evaluated))
+        {
+            if (Path.GetFileName(file) != AssetsFile) files.Add(file);
+            else foreach (var package in RestoredPackages(file)) restored.Add(package);
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var file in files)
+        {
+            byte[] content;
+            try { content = SHA256.HashData(await File.ReadAllBytesAsync(file).ConfigureAwait(false)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
+            hash.AppendData(Encoding.UTF8.GetBytes(file));
+            hash.AppendData([0]);
+            hash.AppendData(content);
+        }
+        hash.AppendData(Encoding.UTF8.GetBytes(string.Join('\n', restored)));
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    private const string AssetsFile = "project.assets.json";
+
+    // The packages and versions a restore selected. The rest of the file changes with settings that are no rule,
+    // such as NuGetAudit, which this command's restore switches off and the repository's own build leaves on.
+    private static string[] RestoredPackages(string assets)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllBytes(assets));
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("libraries", out var libraries) && libraries.ValueKind == JsonValueKind.Object
+                ? [.. libraries.EnumerateObject().Select(library => library.Name)] : [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return []; }
+    }
+
+    // jb's cache folder for one solution and one jb. The folder is emptied when the key beside it names another
+    // state of the rule inputs, or none.
+    public static string CacheFolder(string cacheDirectory, string jb, string target, string key)
+    {
+        var name = $"{Path.GetFileNameWithoutExtension(target)}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(target)))[..16]}";
+        var folder = Path.Combine(cacheDirectory, "inspectcode", jb, name);
+        var stamp = folder + ".rules";
+        string? known = null;
+        try { known = File.ReadAllText(stamp).Trim(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        if (known != key && Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(stamp, key + "\n");
+        return folder;
+    }
+
+    // The .NET projects of a solution, or the project itself.
+    public static IReadOnlyList<string> Projects(string target)
+    {
+        if (!string.Equals(Path.GetExtension(target), ".sln", StringComparison.OrdinalIgnoreCase)) return ProjectInputs.FindProjects(target);
+        var directory = Path.GetDirectoryName(target)!;
+        return SolutionProject().Matches(File.ReadAllText(target))
+            .Select(match => Path.GetFullPath(match.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar), directory))
+            .Where(path => SolutionFolder.IsProject(path) && File.Exists(path))
+            .Distinct(SolutionFolder.PathComparer).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool IsRuleInput(string path)
+    {
+        var name = Path.GetFileName(path);
+        return name is ".editorconfig" or ".globalconfig" or "global.json"
+            || Path.GetExtension(name).ToLowerInvariant() is ".dotsettings" or ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj";
+    }
+
+    private static async Task<IReadOnlyList<string>> EvaluateAsync(string project, string? configuration,
+        Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots)
+    {
+        var (frameworks, files) = await EvaluateAsync(project, configuration, null, start, slots).ConfigureAwait(false);
+        // A project built for several target frameworks reads its rule files in the build of each one.
+        if (frameworks.Count == 0) return files;
+        var inner = await Task.WhenAll(frameworks.Select(framework => EvaluateAsync(project, configuration, framework, start, slots))).ConfigureAwait(false);
+        return [.. files, .. inner.SelectMany(evaluated => evaluated.Files)];
+    }
+
+    private static async Task<(IReadOnlyList<string> Frameworks, IReadOnlyList<string> Files)> EvaluateAsync(string project, string? configuration,
+        string? framework, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots)
+    {
+        List<string> arguments = ["msbuild", project, "-nologo", "-v:q", "-getItem:EditorConfigFiles", "-getItem:GlobalAnalyzerConfigFiles",
+            "-getProperty:ProjectAssetsFile", "-getProperty:TargetFramework", "-getProperty:TargetFrameworks"];
+        if (configuration is not null) arguments.Add("-p:Configuration=" + configuration);
+        if (framework is not null) arguments.Add("-p:TargetFramework=" + framework);
+        await slots.WaitAsync().ConfigureAwait(false);
+        ProcessResult result;
+        try { result = await start("dotnet", arguments, TimeSpan.FromMinutes(5)).ConfigureAwait(false); }
+        finally { slots.Release(); }
+        try
+        {
+            using var document = JsonDocument.Parse(result.Output);
+            var properties = document.RootElement.GetProperty("Properties");
+            var directory = Path.GetDirectoryName(project)!;
+            List<string> files = [];
+            if (SolutionFolder.Text(properties, "ProjectAssetsFile") is { Length: not 0 } assets) files.Add(Path.GetFullPath(assets, directory));
+            if (document.RootElement.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Object)
+                foreach (var item in items.EnumerateObject().Where(kind => kind.Value.ValueKind == JsonValueKind.Array).SelectMany(kind => kind.Value.EnumerateArray()))
+                    if ((SolutionFolder.Text(item, "FullPath") ?? SolutionFolder.Text(item, "Identity")) is { Length: not 0 } path)
+                        files.Add(Path.GetFullPath(path, directory));
+            var single = SolutionFolder.Text(properties, "TargetFramework") is { Length: not 0 };
+            var several = framework is not null || single ? []
+                : (SolutionFolder.Text(properties, "TargetFrameworks") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return (several, files);
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new InspectionException("evaluation-failed",
+                $"MSBuild could not evaluate the project, so its rule files are not known:\n{SolutionFolder.LastLines(result.Output + "\n" + result.Error, 15)}", project);
+        }
+    }
+
+    [GeneratedRegex("""^Project\("\{[^"]+\}"\)\s*=\s*"[^"]*",\s*"([^"]+)",""", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex SolutionProject();
+}
