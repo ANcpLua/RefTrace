@@ -2,10 +2,10 @@
 
 The .NET tool `RefTrace` (command `ref`). `README.md` describes its commands, `docs/REFERENCE.md` the
 technical reference and the source layout. `docs/prd/agent-diagnostics.md` (agreed 2026-12-09) plans
-`ref warnings`, `ref outdated` and `ref cleanup`, which take over the standalone `why` command: its
-parity list says when they match `why`, and its order of work what comes first. `ref warnings` is in
-since 0.16.0 (requirements R1 to R5 and R13); `ref outdated` and `ref cleanup` are not written yet
-(2026-12-09).
+`ref warnings`, `ref outdated` and `ref cleanup`, which took over the standalone `why` command: its
+parity lists are the behaviour they keep, and its "State of the work" says what is done.
+`ref warnings` is in since 0.16.0 (requirements R1 to R5 and R13), `ref outdated` and `ref cleanup`
+since 0.17.0 (R6, R7 and R9; 2026-12-10).
 
 - Try your changes with the working tree: `dotnet run --project src/RefTrace.Cli -- <command> …`, or
   `make audit` to run `review` on this repository's packages. An installed `ref` is a published release,

@@ -6,7 +6,7 @@ namespace RefTrace.Cli;
 public static partial class CliApplication
 {
     private static void AddWarningsCommand(RootCommand root, Option<bool> json,
-        TextWriter output, TextWriter error, WarningsHost? host)
+        TextWriter output, TextWriter error, MachineHost? host)
     {
         var command = new Command("warnings", "List the warnings and errors of the build and of Rider, each with the engine that reports it.");
         var solution = new Argument<string>("solution") { Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => ".", Description = ".slnx, .sln or project file, or a folder with one (default: current directory)." };
@@ -27,7 +27,7 @@ public static partial class CliApplication
             {
                 var options = new WarningsOptions(parse.GetValue(solution)!, parse.GetValue(files) ?? [],
                     parse.GetValue(gate), parse.GetValue(all), parse.GetValue(configuration));
-                var report = await WarningsInspector.RunAsync(options, host ?? new WarningsHost(), token).ConfigureAwait(false);
+                var report = await WarningsInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
                 if (asJson) WriteJson(output, "warnings", report);
                 else await output.WriteAsync((WarningsText.Render(report) + "\n").AsMemory(), token).ConfigureAwait(false);
                 return report.Verdict == "pass" ? 0 : 1;
@@ -52,7 +52,7 @@ internal static class WarningsText
             $"ref warnings{(report.Gate ? " --gate" : "")}  {Path.GetRelativePath(Path.GetDirectoryName(report.Root) ?? report.Root, report.Solution).Replace('\\', '/')}",
             $"  dotnet build       {Counts(build.Errors, build.Warnings, null)}  ({sdk}{(build.Configuration is null ? "" : $", {build.Configuration}")}, build {(build.Succeeded ? "succeeded" : "failed")})",
             $"  Rider inspections  {Counts(rider.Errors, rider.Warnings, report.Gate ? null : rider.Suggestions)}  ({rider.Tool}, {jb})",
-            $"  settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis on; off: {string.Join(", ", rider.DisabledSettingsLayers)}"
+            $"  settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: {string.Join(", ", rider.DisabledSettingsLayers)}"
         ];
         if (report.Files is { } files)
             lines.Add($"  files              {string.Join(", ", files)}  ·  built: {string.Join(", ", build.Targets)}");

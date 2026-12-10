@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "parameters": "--outdated",
+  "sources": [
+    "https://api.nuget.org/v3/index.json"
+  ],
+  "projects": [
+    {
+      "path": "/repo/App/App.csproj",
+      "frameworks": [
+        {
+          "framework": "net11.0",
+          "topLevelPackages": [
+            {
+              "id": "Humanizer.Core",
+              "requestedVersion": "2.8.26",
+              "resolvedVersion": "2.8.26",
+              "latestVersion": "3.0.10"
+            },
+            {
+              "id": "Newtonsoft.Json",
+              "requestedVersion": "13.0.1",
+              "resolvedVersion": "13.0.1",
+              "latestVersion": "13.0.4"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

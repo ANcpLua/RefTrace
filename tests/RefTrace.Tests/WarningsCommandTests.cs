@@ -37,7 +37,14 @@ public sealed class WarningsCommandTests(TestContext context)
         public Func<string, string> BuildOutput { get; set; } = _ => "";
         public int BuildExit { get; set; }
         public string? Sarif { get; set; } = WarningsParityTests.Sarif();
+        public int RestoreExit { get; set; }
+        public string RestoreOutput { get; set; } = "";
+        public int BuildInPlaceExit { get; set; }
         public int InspectExit { get; set; }
+        // A jb that answers from its cache folder, as the real one does; null for the report in Sarif.
+        public Func<string, string>? InspectFromCache { get; set; }
+        // Rule files that MSBuild names for each project beyond the ones in the solution's folder.
+        public List<string> RuleFilesOfPackages { get; } = [];
         public string InspectOutput { get; set; } = "";
         public bool JbMissing { get; set; }
         public ConcurrentQueue<ProcessRequest> Requests { get; } = [];
@@ -51,10 +58,17 @@ public sealed class WarningsCommandTests(TestContext context)
             return path;
         }
 
-        public WarningsHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root };
+        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root };
 
-        public ProcessRequest Build => Requests.Single(request => request.Arguments[0] == "build");
-        public ProcessRequest Inspect => Requests.Single(request => request.Arguments.Contains("inspectcode"));
+        // The command's own rebuild, which goes to a folder of its own; a build in place has no such folder.
+        public static bool IsRebuild(ProcessRequest request) => request.Arguments[0] == "build" && request.Arguments.Contains("--no-incremental");
+        public static bool IsBuildInPlace(ProcessRequest request) => request.Arguments[0] == "build" && !request.Arguments.Contains("--no-incremental");
+        public static bool IsInspection(ProcessRequest request) => request.Arguments.Contains("inspectcode");
+        public ProcessRequest Build => Requests.Single(IsRebuild);
+        public ProcessRequest Inspect => Requests.Single(IsInspection);
+        public ProcessRequest Restore => Requests.Single(request => request.Arguments[0] == "restore");
+        public static string CacheHome(ProcessRequest inspection)
+            => inspection.Arguments.Single(argument => argument.StartsWith("--caches-home=", StringComparison.Ordinal))["--caches-home=".Length..];
 
         private async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken token)
         {
@@ -69,6 +83,18 @@ public sealed class WarningsCommandTests(TestContext context)
                     version = 1,
                     data = Manifest is null ? [] : new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.1", commands = new[] { "jb" }, manifest = Manifest } }
                 }), "");
+            if (request.Executable == "dotnet" && arguments[0] == "restore") return new(RestoreExit, RestoreOutput, "");
+            if (request.Executable == "dotnet" && arguments[0] == "msbuild")
+                return new(0, JsonSerializer.Serialize(new
+                {
+                    Properties = new { ProjectAssetsFile = "", TargetFramework = "net11.0", TargetFrameworks = "" },
+                    Items = new { EditorConfigFiles = RuleFilesOfPackages.Select(path => new { Identity = path, FullPath = path }), GlobalAnalyzerConfigFiles = Array.Empty<string>() }
+                }), "");
+            if (IsBuildInPlace(request))
+            {
+                Assert.IsFalse(arguments.Any(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal)), "a build in place goes to the solution's own folders");
+                return new(BuildInPlaceExit, BuildInPlaceExit == 0 ? "" : "error MSB4018: the build in place broke", "");
+            }
             if (request.Executable == "dotnet" && arguments[0] == "build")
             {
                 var artifacts = arguments.Single(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal))["-p:ArtifactsPath=".Length..];
@@ -79,7 +105,8 @@ public sealed class WarningsCommandTests(TestContext context)
             Assert.IsTrue(arguments.Contains("inspectcode"), string.Join(' ', arguments));
             if (JbMissing) throw new System.ComponentModel.Win32Exception(2, "No such file or directory");
             var output = arguments.Single(argument => argument.StartsWith("--output=", StringComparison.Ordinal))["--output=".Length..];
-            if (Sarif is not null) await File.WriteAllTextAsync(output, Sarif, token);
+            if (InspectFromCache is not null) await File.WriteAllTextAsync(output, InspectFromCache(CacheHome(request)), token);
+            else if (Sarif is not null) await File.WriteAllTextAsync(output, Sarif, token);
             return new(InspectExit, InspectOutput, "");
         }
     }
@@ -130,11 +157,139 @@ public sealed class WarningsCommandTests(TestContext context)
         CollectionAssert.AreEqual(new[] { "tool", "run", "jb", "--", "inspectcode", target }, inspect.Arguments.Take(6).ToArray());
         CollectionAssert.IsSubsetOf(new[]
         {
-            "--no-build", "--no-updates", "--swea", "--severity=WARNING", "--format=Sarif", "--dotnetcoresdk=11.0.101",
-            "--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal", "--properties=Configuration=Release",
-            "--caches-home=" + Path.Combine(engines.Cache, "inspectcode", "2026.3.1")
+            "--no-build", "--no-updates", "--no-swea", "--severity=WARNING", "--format=Sarif", "--dotnetcoresdk=11.0.101",
+            "--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal", "--properties=Configuration=Release"
         }, inspect.Arguments.ToArray());
+        // A cache folder per jb version and solution.
+        Assert.StartsWith(Path.Combine(engines.Cache, "inspectcode", "2026.3.1", "App-"), Engines.CacheHome(inspect));
         Assert.IsFalse(inspect.Arguments.Any(argument => argument.StartsWith("--include", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task Solution_IsRestoredAndBuiltInPlaceBeforeEitherEngineStarts()
+    {
+        // Rider reads packages, source generators and generated code from the solution's own bin and obj, and a
+        // build can read them too; a fresh clone has none. With them in place its first run gives the second one's result.
+        var engines = new Engines(context);
+        Assert.AreEqual(0, (await RunAsync(engines, "-c", "Release")).Exit);
+
+        var target = Path.Combine(engines.Root, "App.slnx");
+        var restore = engines.Restore;
+        CollectionAssert.AreEqual(new[] { "restore", target }, restore.Arguments.Take(2).ToArray());
+        CollectionAssert.IsSubsetOf(new[] { "-p:NuGetAudit=false", "-p:Configuration=Release" }, restore.Arguments.ToArray());
+        Assert.AreEqual(engines.Root, restore.Directory);
+        // An ordinary incremental build, with nothing that the repository's own `dotnet build` would not pass.
+        var inPlace = engines.Requests.Single(Engines.IsBuildInPlace);
+        CollectionAssert.AreEqual(new[] { "build", target, "--no-restore" }, inPlace.Arguments.Take(3).ToArray());
+        CollectionAssert.IsSubsetOf(new[] { "-c", "Release" }, inPlace.Arguments.ToArray());
+        Assert.IsFalse(inPlace.Arguments.Any(argument => argument.StartsWith("-p:", StringComparison.Ordinal)));
+        var order = engines.Requests.ToList();
+        Assert.IsLessThan(order.IndexOf(inPlace), order.IndexOf(restore));
+        Assert.IsLessThan(order.IndexOf(engines.Build), order.IndexOf(inPlace));
+        Assert.IsLessThan(order.IndexOf(engines.Inspect), order.IndexOf(inPlace));
+
+        // With --files the whole solution is restored, because Rider loads all of it, and only the projects of the
+        // named files are built: a project that another agent is editing elsewhere does not stand in the way.
+        var scoped = new Engines(context);
+        await RunAsync(scoped, "--files", "src/App/A.cs");
+        Assert.AreEqual(target.Replace(engines.Root, scoped.Root), scoped.Restore.Arguments[1]);
+        Assert.AreEqual(Path.Combine(scoped.Root, "src", "App", "App.csproj"), scoped.Requests.Single(Engines.IsBuildInPlace).Arguments[1]);
+    }
+
+    [TestMethod]
+    public async Task ARestoreOrABuildInPlaceThatFails_IsNoResultUnlessTheRebuildSaysWhy()
+    {
+        // A restore that fails leaves both engines without their inputs: no result, and neither starts.
+        var offline = new Engines(context) { RestoreExit = 1, RestoreOutput = "error NU1301: Unable to load the service index for source https://api.nuget.org/v3/index.json." };
+        var failed = await RunAsync(offline);
+        Assert.AreEqual(2, failed.Exit);
+        Assert.AreEqual("", failed.Output);
+        Assert.Contains("error [restore-failed]", failed.Error);
+        Assert.Contains("NU1301", failed.Error);
+        Assert.IsFalse(offline.Requests.Any(request => request.Arguments[0] == "build" || Engines.IsInspection(request)));
+
+        // The build in place fails although the command's own rebuild compiles everything: Rider's inputs can be missing.
+        var broken = new Engines(context) { BuildInPlaceExit = 1 };
+        var inconsistent = await RunAsync(broken);
+        Assert.AreEqual(2, inconsistent.Exit);
+        Assert.AreEqual("", inconsistent.Output);
+        Assert.Contains("error [build-failed]", inconsistent.Error);
+        Assert.Contains("the build in place broke", inconsistent.Error);
+
+        // Code that does not compile fails both builds: the rebuild's errors are the answer. What Rider cannot
+        // resolve beyond them is named with its likely cause.
+        var uncompiled = new Engines(context)
+        {
+            BuildExit = 1, BuildInPlaceExit = 1,
+            Sarif = WarningsParityTests.Sarif((".CSharpErrors", "error", "src/App/A.cs", 4, "Cannot resolve symbol 'Generated'"))
+        };
+        uncompiled.BuildOutput = _ => Located(uncompiled, "src/Lib/C.cs", 3, "error IDE0051: Private member 'C.M' is unused", "src/Lib/Lib.csproj");
+        var listed = await RunAsync(uncompiled);
+        Assert.AreEqual(1, listed.Exit);
+        Assert.Contains("error    IDE0051 (1)", listed.Output);
+        Assert.Contains("Rider can't resolve 1 name where the build reports no error. The build failed", listed.Output);
+
+        // With current outputs, a name only Rider cannot resolve is Rider's own finding.
+        var differs = new Engines(context) { Sarif = uncompiled.Sarif };
+        var kept = await RunAsync(differs);
+        Assert.AreEqual(1, kept.Exit);
+        Assert.Contains("Rider can't resolve 1 name the build compiles. This command ran `dotnet build` on the solution in place before it inspected", kept.Output);
+        Assert.Contains("src/App/A.cs:4  Rider only", kept.Output);
+        Assert.AreEqual(1, differs.Requests.Count(Engines.IsInspection));
+    }
+
+    [TestMethod]
+    public async Task ARuleChangedBetweenTwoRuns_IsFollowedByTheSecondRun()
+    {
+        // jb 2026.3.1 keeps the results of Roslyn analyzers in its cache and reports them again after the rule
+        // changed (measured on 2026-12-10: CA1822 set to none was still reported until the cache was empty).
+        var engines = new Engines(context);
+        engines.Write("App.slnx", """<Solution><Project Path="src/App/App.csproj" /></Solution>""");
+        var rules = engines.Write(".editorconfig", "[*.cs]\ndotnet_diagnostic.CA1822.severity = warning\n");
+        var fromPackage = engines.Write(".cache/packages/rules/1.0.0/Rules.editorconfig", "is_global = true\n");
+        engines.RuleFilesOfPackages.Add(fromPackage);
+        var analyses = 0;
+        engines.InspectFromCache = cache =>
+        {
+            var kept = Path.Combine(cache, "analyzer-results");
+            if (!File.Exists(kept))
+            {
+                analyses++;
+                File.WriteAllText(kept, File.ReadAllText(rules).Contains("CA1822.severity = warning", StringComparison.Ordinal) ? "warning" : "");
+            }
+            return File.ReadAllText(kept).Length == 0 ? WarningsParityTests.Sarif()
+                : WarningsParityTests.Sarif(("CA1822", "warning", "src/App/A.cs", 3, "Member 'M' does not access instance data and can be marked as static"));
+        };
+
+        var first = await RunAsync(engines, "--gate");
+        Assert.AreEqual(1, first.Exit);
+        Assert.Contains("src/App/A.cs:3: warning CA1822", first.Output);
+        // The same rules: the cache is used again.
+        Assert.AreEqual(first.Output, (await RunAsync(engines, "--gate")).Output);
+        Assert.AreEqual(1, analyses);
+
+        engines.Write(".editorconfig", "[*.cs]\ndotnet_diagnostic.CA1822.severity = none\n");
+        var second = await RunAsync(engines, "--gate");
+        Assert.AreEqual(0, second.Exit);
+        Assert.DoesNotContain("CA1822", second.Output);
+        Assert.AreEqual(2, analyses);
+
+        // Each of these decides what an engine reports as well: a rule file that a package brings in from its own
+        // folder, a project file (NoWarn, an analyzer package's version), and Rider's team-shared settings.
+        engines.Write(".cache/packages/rules/1.0.0/Rules.editorconfig", "is_global = true\ndotnet_diagnostic.CA1822.severity = none\n");
+        await RunAsync(engines, "--gate");
+        Assert.AreEqual(3, analyses);
+        engines.Write("src/App/App.csproj", "<Project><PropertyGroup><NoWarn>CA1822</NoWarn></PropertyGroup></Project>");
+        await RunAsync(engines, "--gate");
+        Assert.AreEqual(4, analyses);
+        engines.Write("App.sln.DotSettings", "<wpf:ResourceDictionary />");
+        await RunAsync(engines, "--gate", "--files", "src/App/A.cs");
+        Assert.AreEqual(5, analyses);
+        // A source file is no rule: the cache stays.
+        engines.Write("src/App/A.cs", "// edited");
+        await RunAsync(engines, "--gate");
+        Assert.AreEqual(5, analyses);
+        Assert.HasCount(1, engines.Requests.Where(Engines.IsInspection).Select(Engines.CacheHome).Distinct());
     }
 
     [TestMethod]
@@ -235,7 +390,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("--include=src/App/Sub/B.cs;src/Lib/C.cs", engines.Inspect.Arguments.ToArray());
         // The build compiles the project above each file instead of the solution.
         CollectionAssert.AreEquivalent(new[] { Path.Combine(engines.Root, "src", "App", "App.csproj"), Path.Combine(engines.Root, "src", "Lib", "Lib.csproj") },
-            engines.Requests.Where(request => request.Arguments[0] == "build").Select(request => request.Arguments[1]).ToArray());
+            engines.Requests.Where(Engines.IsRebuild).Select(request => request.Arguments[1]).ToArray());
         Assert.Contains("files              src/App/Sub/B.cs, src/Lib/C.cs  ·  built: src/App/App.csproj, src/Lib/Lib.csproj", result.Output);
         Assert.Contains("src/App/Sub/B.cs:6", result.Output);
         Assert.Contains("src/App/Sub/B.cs:1", result.Output);
@@ -325,14 +480,14 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual("", gate.Output);
         Assert.Contains("error [tool-not-pinned]", gate.Error);
         Assert.Contains("dotnet tool install JetBrains.ReSharper.GlobalTools", gate.Error);
-        Assert.IsFalse(engines.Requests.Any(request => request.Arguments[0] == "build" || request.Arguments.Contains("inspectcode")));
+        Assert.IsFalse(engines.Requests.Any(request => request.Arguments[0] is "build" or "restore" || request.Arguments.Contains("inspectcode")));
 
         // Without --gate the global jb runs, and the report says so.
         var global = await RunAsync(engines);
         Assert.AreEqual(0, global.Exit);
         Assert.AreEqual("jb", engines.Inspect.Executable);
         Assert.AreEqual("inspectcode", engines.Inspect.Arguments[0]);
-        Assert.Contains("--caches-home=" + Path.Combine(engines.Cache, "inspectcode", "global"), engines.Inspect.Arguments.ToArray());
+        Assert.StartsWith(Path.Combine(engines.Cache, "inspectcode", "global", "App-"), Engines.CacheHome(engines.Inspect));
         Assert.Contains("(JetBrains Inspect Code 2026.3.1, global jb)", global.Output);
         Assert.Contains("No tool manifest pins JetBrains.ReSharper.GlobalTools, so this run used the global jb", global.Output);
 

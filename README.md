@@ -4,7 +4,8 @@
 DLL, what a running process loaded, and whether a real Native AOT publish succeeds. It reads existing artifacts and
 runs nothing from the code it inspects. When the evidence does not support a conclusion, it says so.
 `ref warnings` runs the two engines that judge a solution, the build and Rider's inspections, and lists every
-warning and error with the engine that reports it.
+warning and error with the engine that reports it. `ref outdated` lists newer versions of everything a
+repository pins, and `ref cleanup` runs Rider's cleanup on the files you name and no others.
 
 It is made for coding agents and scripts first: every command has `--json` output with a versioned schema, typed
 error codes and a meaningful exit code. In a terminal, people get tables and trees.
@@ -38,8 +39,8 @@ dotnet tool install RefTrace
 | Why is this package in the graph? | `ref why <dependency> [input]` | one shortest path from the root project |
 | What does the whole graph look like, project references included? | `ref assets [input]` | the same assets file |
 | Does the graph contain something it must not contain? | `ref check [input] --forbid-package 'glob' --forbid-project 'glob'` | the graph; exit 1 when a forbidden dependency is found |
-| Are newer package versions listed, and what changes with them? | `ref review [input] [--catalog-only] [--refresh] [--offline] [--package 'glob']` | NuGet release metadata, package bytes, declared API signatures |
-| Which of a package's versions is the newest stable one, the newest prerelease, and the one to move to? | `ref versions <index.json> --current <version>` | a saved NuGet flat-container index, in NuGet's version order |
+| Are newer package versions listed, and what changes with them? | `ref review [input] [--catalog-only] [--refresh] [--offline] [--package 'glob'] [--prerelease]` | NuGet release metadata, package bytes, declared API signatures |
+| Which of a package's versions is the newest stable one, the newest prerelease, and the one to move to? | `ref versions <index.json> --current <version> [--prerelease]` | a saved NuGet flat-container index, in NuGet's version order |
 | What is a package version's public API, and what changed in it since an older version? | `ref api <package> [version] [--since <older>]` | the package from nuget.org or a `.nupkg` file; the DLLs' metadata, not loaded |
 | What does this DLL contain, and what is the exact signature of this type? | `ref assembly <file> [--type 'Namespace.Type']` | metadata; the DLL is not loaded |
 | Does this DLL call reflection or dynamic code? | `ref reflection <file> [--fail-on-findings]` | method references in IL |
@@ -47,6 +48,8 @@ dotnet tool install RefTrace
 | Which assemblies did this process load? | `ref processes`, then `ref runtime --pid <pid> [--seconds <n>] [--modules]` | the process's diagnostics endpoint, for that time window |
 | Which SDK and compiler does this project select? | `ref sdk [input]` | the `global.json` context of the input directory |
 | Which warnings and errors do the build and Rider report, and which engine reports each? | `ref warnings [solution] [--files <file>...] [--gate] [--all] [-c <configuration>]` | a rebuild into a folder of its own, and `jb inspectcode`, Rider's inspections without Rider |
+| Which packages, local tools, MSBuild SDKs and .NET SDK have a newer version, and is jb at Rider's version? | `ref outdated [solution] [--prerelease]` | `dotnet list package --outdated`, the package sources, Microsoft's .NET release index, the installed Rider |
+| How do I apply Rider's code style to the files I changed, and only to them? | `ref cleanup <file>... [--solution <solution>] [--profile <name>] [-c <configuration>]` | `jb cleanupcode` on the named files; Git says whether another file changed meanwhile |
 
 `[input]` is a project, a `.slnx` solution with one .NET project, a directory with one project, or a restored assets
 file; leave it out for the current directory. RefTrace asks MSBuild where the project keeps its assets. It does not
@@ -70,8 +73,8 @@ apply the failing `input` and the valid `candidates` to choose from. The
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The inspection completed, the dependency path exists, or the policy passed |
-| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, a publish failed, a package review has incomplete evidence, or `warnings` lists a warning or an error |
-| `2` | RefTrace could not complete the request or reach a reliable conclusion |
+| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, or another file changed while `cleanup` ran |
+| `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, with what the others found in the report |
 
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;
 a partial one is returned with exit code 2.
@@ -87,6 +90,10 @@ What a result establishes:
 - `warnings` reports what both engines say about the files as they are on disk: the build with the SDK that
   `global.json` pins, Rider's inspections with the jb that the repository's tool manifest pins. Exit code 0 means
   neither reported a warning or an error; suggestions never fail.
+- `outdated` reports what the package sources and Microsoft's release index list at that moment, so its answer
+  changes with the day, and it needs the network. Exit code 0 means every check ran and found nothing newer.
+- `cleanup` changes the named files in place. Exit code 0 means jb ran and, inside a Git working tree, no other
+  file changed while it ran; whether the result compiles is for the build to say.
 
 ## Use it from a coding agent
 
@@ -106,6 +113,10 @@ agents that read that file), for example:
 - A DLL that must stay free of reflection: `ref reflection <file> --fail-on-findings --json` exits with 0.
 - Before you push, see what the build and Rider say about the files you changed:
   `ref warnings --files <file> <file>` exits with 0. In a gate: `ref warnings --gate`.
+- Apply the repository's code style to the files you changed, and to no other agent's files:
+  `ref cleanup <file> <file>`, then `git diff` and the tests.
+- Before you raise a version by hand, see everything that is behind: `ref outdated` lists packages, local
+  tools, MSBuild SDKs and the .NET SDK, and exits with 0 when nothing is.
 - Exit code 2 means RefTrace reached no conclusion. Report that and fix the input it names.
 ```
 
@@ -153,8 +164,9 @@ ref review MyApp.csproj --offline --json
 the resolved versions with the listed NuGet releases. Without it, the review also collects package bytes, declared
 API signatures and configured source probes. Every review saves its report in a new folder under
 `artifacts/.package-audit/` next to the input and prints the path. It reports candidates and leaves your version
-pins as they are. Like `versions`, it selects the newest listed release, which may be a prerelease newer than the
-newest stable one (reason `newer-prerelease`). `--offline` uses only what an earlier online review cached in
+pins as they are. Like `versions` and `outdated`, it compares a stable version with stable releases and a
+prerelease with prereleases too (reason `newer-prerelease`), as `dotnet list package --outdated` does; `--prerelease`
+compares every version with prereleases. `--offline` uses only what an earlier online review cached in
 `artifacts/package-audit-cache/` next to the input and fails for anything missing there. `review` needs uv and
 Python 3.14 on the machine, plus
 `ilspycmd` for configured decompilation probes; see
@@ -207,23 +219,74 @@ ref warnings --all --json
 
 `warnings` takes a `.slnx` or `.sln` solution, a project file, or a folder with one. It rebuilds it with
 `dotnet build` into a folder of its own, which it deletes afterwards, and runs `jb inspectcode`, the engine
-inside Rider, on the solution as it is. Each finding is marked `build only`, `Rider only` or `build + Rider` (the
+inside Rider, on the solution as it is on disk. Each finding is marked `build only`, `Rider only` or `build + Rider` (the
 same rule at the same file and line) and carries its source: the compiler, an analyzer of the SDK, an analyzer
 package, or a Rider inspection. Exit code 1 means a warning or an error was listed, 2 that an engine could not
 run; a result is never a pass with findings left out.
 
 - `--files` limits both engines and the report to the files you name, relative to the current folder or absolute.
-  On a solution of twelve projects one file took about 20 s; the first run on a solution fills Rider's cache
-  and took almost 5 minutes there (the technical reference has the measurements).
+  On a solution of twelve projects one file took about 20 s (the technical reference has the measurements).
+- Rider's solution-wide analysis is off, so a file gets the same findings alone and with the whole solution.
+  The inspections that need it, the ones whose name ends in `.Global`, are not in the report.
 - `--gate` prints one line per failing finding, sorted by file, line and rule, so two machines print the same
   lines for one commit. It needs jb pinned in the repository: `dotnet new tool-manifest`, then
   `dotnet tool install JetBrains.ReSharper.GlobalTools`. Without `--gate` and without that pin the global `jb`
   runs, and the report says so.
 - `--all` also lists Rider's suggestions. `-c Release` selects the configuration for both engines.
-- Rider reads the solution's own `bin` and `obj`: build the solution once before the first run, and again when
-  the report says that Rider cannot resolve names the build compiles.
+- Rider reads packages, source generators and generated code from the solution's own `bin` and `obj`. So
+  `warnings` first restores the solution and builds it in place, as `dotnet build` does; with `--files` it
+  builds the projects of the named files. A fresh clone's first run gives the result of every later one. A
+  restore that fails is exit code 2, and so is a build in place that fails while the rebuild compiles.
 - Rider's settings come from the repository: `.editorconfig` and the team-shared `.DotSettings` files. Settings
-  saved on one machine are off, and the run asks no network.
+  saved on one machine are off, and the run asks no network once the solution's packages are on the machine.
+- jb keeps a cache per solution below the user's cache folder, or below the folder that `REFTRACE_CACHE` names.
+  jb does not notice a changed rule there, so `warnings` empties the cache when a rule file, a project file or
+  the restore changed; the run after such a change takes as long as the first one.
+
+See what is behind, and what follows Rider:
+
+```sh
+ref outdated
+ref outdated MyApp.slnx --json
+ref outdated --prerelease
+```
+
+`outdated` takes the same input as `warnings`. It lists the packages that `dotnet list package --outdated`
+reports and what that command leaves out: the local tools of the tool manifest, the `msbuild-sdks` and the .NET
+SDK of `global.json`, and a tool manifest with tools that dotnet never reads because the manifest before it
+sets `isRoot`. A version that several projects resolve, or several files pin, is one row. The versions that
+are pinned come first.
+
+- A stable version is compared with stable releases, a prerelease with prereleases too; `--prerelease` compares
+  every version with prereleases.
+- The packages that MSTest.Sdk adds and versions itself (`MSTest.*`, `Microsoft.Testing.*`) are one line that
+  says to raise MSTest.Sdk.
+- On a Mac with Rider installed it names Rider's version next to the jb that the repository pins and the jb
+  installed globally. For a jb that is older than Rider it prints the exact `dotnet tool update`; in JSON the
+  same command is a list of arguments under `rider.jb[].update`, to run in `root`. Without Rider it says so.
+- Exit code 1 means something is listed; 2 that a check could not run, with what the other checks found and a
+  line per check that did not run. Without the network it says that it needs it.
+
+Clean up the files you changed:
+
+```sh
+ref cleanup src/App/Program.cs src/App/Worker.cs
+ref cleanup src/App/Program.cs --profile "Built-in: Full Cleanup"
+ref cleanup src/App/Program.cs --solution MyApp.slnx -c Release
+```
+
+`cleanup` runs `jb cleanupcode` on the files you name. `jb cleanupcode MyApp.slnx` on its own rewrites every
+file of the solution, and with it the half-finished edits of another agent in the same checkout. The solution
+is the `.slnx` or `.sln` in the current folder unless `--solution` names it; a file outside the solution's
+folder is refused.
+
+- The default profile, `Built-in: Reformat & Apply Syntax Style`, formats and applies syntax style, and keeps
+  member order and usings, so the diff stays about your change. `Built-in: Full Cleanup` also removes unused
+  usings, adds `readonly` and reorders members.
+- It runs the jb that the repository's tool manifest pins, with the repository's settings and none of the
+  machine's, as `warnings` does. jb builds the solution first, in the configuration `-c` names.
+- Each named file is reported as `changed` or `unchanged`. Inside a Git working tree, any other file that
+  changed while jb ran is named and the exit code is 1; build output in `bin` and `obj` does not count.
 
 Check Native AOT, and see what an installed SDK contains:
 

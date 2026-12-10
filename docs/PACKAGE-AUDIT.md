@@ -48,7 +48,7 @@ retrieval times are retained so a cache hit is not presented as a new fetch.
 | Each restored assets target | Actual direct/transitive package coordinates, including custom output layouts |
 | The nearest global.json for each project | Explicit MSBuild SDK package pins |
 | NuGet service index, flat container and registration | Available versions, whether a candidate is listed and when it was published |
-| `ref versions` | NuGet's version ordering, including numeric prerelease identifiers |
+| `ref versions` | NuGet's version ordering, including numeric prerelease identifiers, and the rule for what counts as newer |
 | Catalog SHA-512 and downloaded archive | Package bytes match the feed's recorded digest |
 | `ref assembly --type '*'` | Static references and declared public/protected API signatures |
 | Signature diffs | Added/removed types, members and assemblies, including same-name overload changes |
@@ -127,8 +127,10 @@ Mapping, which can remove nuget.org from consideration for a package.
 
 ## Choosing an upgrade
 
-A newer listed prerelease can be selected. An old preview does not replace a newer stable
-version. Transitive candidates are findings; update their owning direct dependency before
+A stable version is compared with stable releases, a prerelease with prereleases too, as
+`dotnet list package --outdated` and `ref outdated` do; `--prerelease` compares every version with
+prereleases, so that a newer listed prerelease can be selected for a stable version. An old
+preview does not replace a newer stable version. Transitive candidates are findings; update their owning direct dependency before
 considering explicit overrides. After changing pins, run the repository's build/tests,
 collect a new review and inspect the packaged application.
 

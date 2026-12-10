@@ -61,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--catalog-only", action="store_true")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--refresh", action="store_true")
+    parser.add_argument("--prerelease", action="store_true")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=2)
     parser.add_argument("--ilspy", default="ilspycmd")
     options = parser.parse_args(argv)
@@ -76,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     if options.package:
         rows = [row for row in rows if fnmatch.fnmatchcase(row["package"].lower(), options.package.lower())]
     feed = service_urls(cache) if rows else {}
+    # `ref versions` holds the rule: a stable version moves to stable releases, a prerelease to any newer one.
+    kinds = ["--prerelease"] if options.prerelease else []
 
     def audit(row: dict) -> dict:
         folder = output / row["package"] / row["current"]
@@ -84,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             url = f'{feed["content"]}{row["package"].lower()}/index.json'
             index = folder / "index.json"
             index.write_bytes(cache.get(url))
-            row["catalog"] = ref_json(ref, ["versions", str(index), "--current", row["current"]])
+            row["catalog"] = ref_json(ref, ["versions", str(index), "--current", row["current"], *kinds])
             filtered = json.loads(index.read_text())
             row["excludedUnlisted"] = []
             while row["catalog"]["selection"] != "current":
@@ -97,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
                 filtered["versions"] = [v for v in filtered["versions"] if v.lower() != selected.lower()]
                 candidate_index = folder / "listed-candidates.json"
                 candidate_index.write_text(json.dumps(filtered))
-                row["catalog"] = ref_json(ref, ["versions", str(candidate_index), "--current", row["current"]])
+                row["catalog"] = ref_json(ref, ["versions", str(candidate_index), "--current", row["current"], *kinds])
             row["indexUrl"] = url
             selected = row["catalog"]["selected"]
             coordinate = row["catalog"]["current"]

@@ -43,6 +43,8 @@ ref aot publish path/to/App.csproj --rid osx-arm64 --framework net10.0 --output 
 ref warnings path/to/App.slnx
 ref warnings --files src/App/Program.cs --json
 ref warnings --gate -c Release
+ref outdated path/to/App.slnx --json
+ref cleanup src/App/Program.cs --solution path/to/App.slnx
 ```
 
 The default terminal view uses Spectre.Console tables, trees and status panels. ANSI is
@@ -55,7 +57,8 @@ match case-sensitively and use metadata names, including `+` for nesting and a b
 followed by the generic parameter count.
 
 `ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
-The document is written with line feeds on every platform. `ref warnings` prints its text report the same way.
+The document is written with line feeds on every platform. `ref warnings`, `ref outdated` and `ref cleanup` print
+their text reports the same way.
 
 `--seconds` and `--timeout` accept a decimal point in every locale, as well as the local
 decimal separator. For example, under `de_AT`, `0.25` and `0,25` both mean a quarter
@@ -143,12 +146,12 @@ its folder can ignore `.editorconfig` sections.
   full rebuild, because an incremental build that compiles nothing prints no warnings. Its output goes to a
   folder of its own below the user's cache folder (`~/Library/Caches/RefTrace` on macOS, `$XDG_CACHE_HOME` or
   `~/.cache/RefTrace` on Linux, `%LOCALAPPDATA%\RefTrace\Cache` on Windows), which the run deletes when it
-  ends, so the solution's own `bin` and `obj` stay as they are. A repository that sets its output folders
+  ends, so a full rebuild does not touch the solution's own `bin` and `obj`. A repository that sets its output folders
   without `ArtifactsPath` receives the build there. `EnforceCodeStyleInBuild` runs the SDK's code-style
   analyzers (IDE rules) in the build. `NuGetAudit` is off: it asks the package source for known
   vulnerabilities, and its answer changes with the day and the network. The restore inside the build reads
   the packages already on the machine and reaches a package source only for one that is missing.
-* **Rider's inspections.** `jb inspectcode --no-build --no-updates --swea` with the SDK version the build
+* **Rider's inspections.** `jb inspectcode --no-build --no-updates --no-swea` with the SDK version the build
   selected (`--dotnetcoresdk`) and `--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal`.
   `.editorconfig` and the team-shared `.DotSettings` layers of the solution and its projects count; settings
   saved on one machine do not. For `App.slnx`, jb 2026.3.1 reads the solution's layer from `App.sln.DotSettings`
@@ -156,9 +159,34 @@ its folder can ignore `.editorconfig` sections.
   folder (package `JetBrains.ReSharper.GlobalTools`), started with `dotnet tool run jb`; without such a pin
   the `jb` on `PATH` runs and a note says so, and `--gate` exits 2 instead. With `--no-build` jb reads source
   generators and references from the solution's own `bin` and `obj` of the selected configuration and leaves
-  its design-time files in `obj`, as Rider does when it opens the solution. When those outputs are missing or
-  stale, Rider reports names it cannot resolve; a note then says to build the solution and run again. jb
-  keeps its caches below the cache folder, per jb version, which makes later runs faster.
+  its design-time files in `obj`, as Rider does when it opens the solution.
+* **The solution's own outputs.** Before either engine starts, `warnings` runs `dotnet restore
+  -p:NuGetAudit=false` on the solution and then `dotnet build --no-restore` in place, in the selected
+  configuration and with no other property, so the outputs are the ones the repository's own build leaves.
+  Rider reads each project's packages from the restore in the project's own `obj` folder, a source generator
+  that is a project of the solution from that project's output, and generated code from `obj`; a build can read
+  the solution's outputs too. Measured on 2026-12-10: on a fresh clone without a restore, jb 2026.3.1 reported
+  `Cannot resolve symbol` for a name from a package, on every run; with a restore alone it still could not
+  resolve what an in-solution source generator adds; and nami's rebuild failed with CS0006 for four reference
+  assemblies, because its test fixtures are built against the solution's own outputs. With the build in place,
+  a fresh clone's first run prints what every later run prints. With `--files` the build in place compiles
+  what the rebuild compiles, the projects of the named files, so a project that another agent is editing does
+  not stand in the way; the restore covers the whole solution. A restore that fails is `restore-failed`,
+  exit 2. A build in place that fails while the rebuild succeeds is `build-failed`, exit 2; when both fail,
+  the rebuild's errors are the report. Names that Rider cannot resolve where the build reports no error stay
+  in the report as findings, with a note.
+* **jb's cache.** jb keeps its caches in a folder per jb version and solution below the cache folder, which
+  makes later runs faster. jb 2026.3.1 also answers from that cache after a rule changed: a CA rule set to
+  `none` in `.editorconfig`, or named in a project's `NoWarn`, was still reported, and an empty cache reported
+  nothing (measured on 2026-12-10; a ReSharper inspection and a compiler warning followed the change). So
+  the cache belongs to one state of the rule inputs, and `warnings` empties it when they change. The rule
+  inputs are: every `.editorconfig`, `.globalconfig`, `*.DotSettings`, `global.json`, `*.props`, `*.targets`
+  and project file in the solution's folder (`bin`, `obj`, `artifacts`, `node_modules` and dot-folders such
+  as `.git` left out); `.editorconfig`, `.globalconfig`, `global.json` and the `Directory.*` files of the
+  folders above it; and, read from an MSBuild evaluation of every project, the files its `EditorConfigFiles`
+  and `GlobalAnalyzerConfigFiles` items name, which is where a package or an SDK brings rule files in from
+  its own folder, and its `project.assets.json`, which names every analyzer package's resolved version. The
+  cache folder is the user's cache folder unless the environment variable `REFTRACE_CACHE` names another.
 * **The join.** A build diagnostic and a Rider finding are one row when they have the same ID at the same
   file and line: Rider repeats compiler diagnostics in its own implementation (`CSharpWarnings::CS8600`, or
   an inspection whose documentation is the compiler's page, such as `UnusedVariable.Compiler` for CS0168) and
@@ -170,21 +198,30 @@ its folder can ignore `.editorconfig` sections.
 * **Notes.** Known false findings of the jb version in use, with their YouTrack IDs (below 2026.3.0.1:
   RSRP-505432; below 2026.3.1: RSRP-505479 and RSRP-505485); a jb version that differs from the Rider
   installed on a Mac; Rider's built-in naming rules seen in its findings; a `global.json` pin that differs
-  from the SDK dotnet selected; a failed build, whose findings can be incomplete.
+  from the SDK dotnet selected; a failed build, whose findings can be incomplete; names only Rider cannot
+  resolve.
 * **`--files`.** Named files are given relative to the current folder or absolute and must lie in the
   solution's folder. jb gets them as `--include`; the build compiles the nearest project above each file,
   with the projects it references, instead of the whole solution, and falls back to the solution when a file
   has no single project above it. The report keeps findings in the named files, and build errors elsewhere
-  when the build failed, because they stop the build before it reaches the named files. jb still runs its
-  solution-wide analysis, so a file gets the same findings alone and in a run on the whole solution; the
-  price is the first run on a solution, which fills jb's cache for all of it.
-* **Timings**, measured on 2026-12-09 on a MacBook Air with SDK 11.0.101 and jb 2026.3.1. nami, a solution of
-  twelve projects: one file with `--files` took 17 s and 21 s with jb's cache filled, and 286 s on the first
-  run with an empty cache; the whole solution then took 32 s. jb alone needed 217 s of that first run, and
-  22 s with solution-wide analysis off (`--no-swea`), which `warnings` does not use. ancplua-fprog, two
-  projects: one file 8 s, on the first run 44 s; the whole solution 15 s. A machine that starts without the
-  cache folder, such as a CI runner or a cloud session, pays the first run every time unless it keeps
-  that folder.
+  when the build failed, because they stop the build before it reaches the named files.
+* **Solution-wide analysis is off** (`--no-swea`) since 0.17.0, so a file gets the same findings alone and in
+  a run on the whole solution, and the inspections that need the whole solution are not in the report: the
+  ones whose name ends in `.Global`, such as `UnusedMember.Global` and `NotAccessedPositionalProperty.Global`.
+  Measured on 2026-12-10 with jb 2026.3.1 on nami, a solution of twelve projects, with a rule set that leaves
+  the `.Global` inspections off (ANcpLua.NET.Sdk 5.0.0), each run with an empty cache: the whole solution gave
+  the same 20 warnings with and without solution-wide analysis, in 248 s and 62 s; one file gave none either
+  way, in 288 s and 21 s. On the solution's own rules, the day before, solution-wide analysis had found 6 of
+  156 warnings, all `NotAccessedPositionalProperty.Global`. 0.16.0 ran with solution-wide analysis on. The
+  price is paid with a filled cache: jb then took 62 s again for the whole solution without solution-wide
+  analysis and 20 s with it, because its cache holds the solution-wide results. An empty cache is the common
+  case where it matters most: on a CI runner or in a cloud session, and after every change to a rule or a
+  project file, which empties the cache.
+* **Timings**, measured on 2026-12-10 on a MacBook Air with SDK 11.0.101 and jb 2026.3.1 on nami, with
+  everything restored and built: one file with `--files` took 26 s and 27 s (the restore 0.3 s, the build in
+  place 0.4 s, the rebuild of the file's project 3 s, jb 19.5 s); the whole solution took 63 s (the rebuild
+  6 s, jb 62 s). On a fresh worktree, never restored or built and with an empty cache, the whole solution
+  took 65 s.
 * **`--gate`.** Prints the header and one line per warning or error,
   `path:line: level ID: message  [where; source]`, sorted by path, line, ID and message, then `PASS` or `FAIL`.
   Notes that depend on the machine, such as the installed Rider, are left out.
@@ -192,18 +229,80 @@ its folder can ignore `.editorconfig` sections.
   **`--configuration`** passes `-c` to the build and `Configuration` to jb.
 
 `warnings` exits 2 when an engine could not run: no SDK for the folder, no jb, a jb that fails or writes no
-readable SARIF report, or a build that fails without a diagnostic. Otherwise it exits 1 when a warning or an
+readable SARIF report, a restore or a build in place that fails, a project MSBuild cannot evaluate, or a
+build that fails without a diagnostic. Otherwise it exits 1 when a warning or an
 error is listed, else 0. Its JSON `data` has `verdict` (`pass` or `fail`), the counts, `build` and `rider`
 (versions, pins, settings), `notes`, and `findings` with `level`, `code`, `path` relative to the solution
 folder, `line`, `message`, `where`, `source` and `count`.
+
+`outdated` is the one version check: it asks for newer versions of everything a repository pins. It takes the
+same input as `warnings` and runs in the solution's folder.
+
+* **Packages.** `dotnet list <solution> package --outdated --format json`, which restores in place. One row
+  per package and version step; the projects that resolve it are its places. Packages the SDK adds itself
+  (`autoReferenced`) are left out. An error-level problem in the answer, such as a restore that failed inside
+  the command, is a check that could not run; the answer still is valid JSON without projects, and would
+  otherwise read as "nothing outdated". `is not a PackageReference project`, which every `.esproj` gets, is
+  no failure.
+* **Pins.** What that command leaves out: the local tools that `dotnet tool list --local` resolves, the
+  `msbuild-sdks` of the `global.json` the SDK uses (the first one up the folders, comments allowed), and the
+  tools of a manifest that dotnet never reads. dotnet looks for `.config/dotnet-tools.json`, then
+  `dotnet-tools.json`, in each folder up to the repository's root and stops at the first one that sets
+  `isRoot`; a manifest with tools after that one is reported as `not read`. Each pin is looked up with
+  `dotnet package search <ID> --exact-match --format json` on the sources NuGet uses in that folder. A pin
+  that no source lists is a check that could not run.
+* **The .NET SDK.** The `sdk.version` of `global.json` against Microsoft's release index
+  (`https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json`), which names the newest
+  SDK of every channel: one row for the newest SDK of the pin's own channel, such as 11.0, and one for the
+  newest SDK of a later channel. The step is `major`, `minor`, `feature band` (11.0.1xx to 11.0.2xx) or `patch`.
+* **The one rule.** Versions order by NuGet's rules. A stable version is compared with stable releases and a
+  prerelease with prereleases too, which is what `dotnet list package --outdated` does; `--prerelease` compares
+  every version with prereleases. `ref versions` and, through it, `ref review` apply the same rule from the
+  same code (`ReleaseCatalog`), so the three commands agree on what "newer" means. Until 0.16.0, `versions`
+  and `review` selected a newer prerelease for a stable version as well; `--prerelease` gives that back.
+* **MSTest.Sdk.** When `global.json` pins MSTest.Sdk, the outdated `MSTest.*` and `Microsoft.Testing.*` packages
+  are left out of the rows and named in one line, because MSTest.Sdk sets their versions. The line says to
+  raise MSTest.Sdk when it has a newer version, and that there is nothing to raise when it has none.
+* **jb and Rider.** On macOS, Rider's version comes from `Rider.app` in `/Applications` or `~/Applications`.
+  It is compared with the jb the repository pins and the jb installed globally (`dotnet tool list --global`).
+  For a jb that is older, the report prints `dotnet tool update JetBrains.ReSharper.GlobalTools --version
+  <Rider's version>`, with `--tool-manifest <manifest>` or `--global`, when a package source lists that version.
+  A jb that is newer than Rider is named with the advice to update Rider in JetBrains Toolbox; that does not
+  fail. Without Rider the report says so and compares nothing.
+* **Without the network.** NuGet keeps answers of a package source for 30 minutes, so a run shortly after
+  another one can still succeed. Otherwise every lookup fails, each check that could not run is named, and the
+  report says that `outdated` needs the network (measured on 2026-12-10 with the network off for the process:
+  `dotnet list package` exits 1 and prints `error: Unable to load the service index for source ...` in place of
+  JSON; `dotnet package search` exits 0 and reports the same sentence as a problem of the source).
+
+`outdated` exits 2 with an `error` when it cannot start: no SDK for the folder, or no solution. When one of its
+checks could not run, it still prints the report with what the others found, with `verdict` `incomplete`, one
+`not checked:` line per check and exit 2. Otherwise it exits 1 when something is listed (an outdated
+version, a manifest dotnet never reads, a jb older than Rider), else 0. Its JSON `data` has `verdict` (`pass`,
+`fail` or `incomplete`), `outdated` with `kind` (`package`, `tool`, `msbuild-sdk` or `sdk`), `id`, `current`,
+`latest`, `step` and `places`, `unreadManifests`, `rider` (`version`, `app`, and `jb` with `scope`, `version`,
+`manifest`, `relation` and the `update` arguments), `notes` and `problems`.
+
+`cleanup` runs `jb cleanupcode <solution> --profile=<profile> --include=<files>` with the jb that the tool
+manifest pins (`dotnet tool run jb`; without a pin the `jb` on `PATH`, with a note), `--no-updates`, the SDK
+version dotnet selected and the settings layers of `warnings`. `--include` takes the named files relative to
+the solution's folder; jb builds the solution before it cleans up, which is its default and lets it resolve
+the names its style rules depend on. The files are given relative to the current folder or absolute; a file
+outside the solution's folder, a solution among the files, or a project in place of the solution is refused.
+Before and after jb runs, `git status --porcelain` lists the changed and new files below the solution's
+folder, and each is hashed: a file that is not among the named ones and whose content differs afterwards is
+reported under `otherChanges`, and the exit code is 1. Folders named `bin` and `obj` do not count. Outside a
+Git working tree the report says that other files were not watched. `cleanup` exits 2 when jb could not run
+(`cleanup-failed`, `tool-unavailable`). Its JSON `data` has `verdict`, `tool`, `origin`, `manifest`,
+`pinnedVersion`, `profile`, `files` with `path` and `changed`, `watchedOtherFiles`, `otherChanges` and `notes`.
 
 Exit codes:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Successful inspection, dependency path found, policy passed, or no warning or error from `warnings` |
-| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, or a warning or an error from `warnings` |
-| 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, or an engine of `warnings` that could not run |
+| 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, or a `cleanup` during which no other file changed |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, a warning or an error from `warnings`, something listed by `outdated`, or another file changed while `cleanup` ran |
+| 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, an engine of `warnings` or `cleanup` that could not run, or a check of `outdated` that could not run |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
 events and at least one assembly identity. Partial observations are returned with exit 2.
@@ -354,7 +453,7 @@ Every structured report has an envelope:
 ```
 
 Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
-`versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, `warnings`, and `error`. Consumers should check
+`versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
 a stable machine-readable identifier. Optional `input` identifies the input that failed;
@@ -363,7 +462,7 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `project-not-found`, `invalid-solution`, `ambiguous-project`, `ambiguous-target`, `target-not-found`,
 `restore-required`, `mismatched-assets`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
-`package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `tool-not-pinned`,
+`package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`,
 `invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
 `access-denied`, `io-error`, `timeout` and `cancelled`. Absolute paths are machine-specific.
 
@@ -398,7 +497,7 @@ Layout:
 * `RefTrace.Assets`: NuGet restore-file adapter, and the package source and `.nupkg` reader of `ref api`.
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.
 * `RefTrace.Build`: project/SDK selection, bounded process capture, publish execution and compiler evidence,
-  and the two engines of `warnings` with the parsers of their output.
+  the two engines of `warnings` with the parsers of their output, and the checks of `outdated` and `cleanup`.
 * `RefTrace.Cli`: command parsing, Spectre.Console presentation and exit-code mapping.
 * `RefTrace.Tests`: reader, graph, policy, metadata and CLI tests using MSTest with native MTP.
 * `RefTrace.RuntimeFixture`: a controlled child process for live-observation integration tests.

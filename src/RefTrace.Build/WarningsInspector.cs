@@ -1,33 +1,9 @@
-using System.Text.Json;
 using RefTrace.Core;
 
 namespace RefTrace.Build;
 
 public sealed record WarningsOptions(string Target, IReadOnlyList<string> Files, bool Gate = false,
     bool Suggestions = false, string? Configuration = null);
-
-public sealed record ProcessRequest(string Executable, IReadOnlyList<string> Arguments, string Directory,
-    TimeSpan Timeout, IReadOnlyDictionary<string, string?> Environment);
-
-// What the command takes from the machine. Tests replace the processes, the cache and the Rider installation.
-public sealed record WarningsHost
-{
-    public Func<ProcessRequest, CancellationToken, Task<ProcessResult>> Run { get; init; } = (request, token) =>
-        ProcessCapture.RunAsync(request.Executable, request.Arguments, request.Directory, request.Timeout, token, request.Environment);
-    // Rider's caches stay here between runs; each run's build goes to a folder below it that the run deletes.
-    public string CacheDirectory { get; init; } = DefaultCacheDirectory();
-    public IReadOnlyList<string> RiderApps { get; init; } = InspectCodeNotes.DefaultRiderApps();
-    public string CurrentDirectory { get; init; } = Directory.GetCurrentDirectory();
-
-    private static string DefaultCacheDirectory()
-    {
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (OperatingSystem.IsMacOS()) return Path.Combine(home, "Library", "Caches", "RefTrace");
-        if (OperatingSystem.IsWindows())
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RefTrace", "Cache");
-        return Path.Combine(Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: not 0 } cache ? cache : Path.Combine(home, ".cache"), "RefTrace");
-    }
-}
 
 public sealed record WarningFinding(string Level, string Code, string Path, int Line, string Message,
     string Where, string Source, int Count)
@@ -57,17 +33,11 @@ public sealed record WarningsReport(string Solution, string Root, string Verdict
 // analyzers the build loads) and jb inspectcode (ReSharper's inspections, the engine inside Rider).
 public static class WarningsInspector
 {
-    // The team-shared layers (solution and project .DotSettings) count; what one machine saved does not.
-    private static readonly IReadOnlyList<string> DisabledSettingsLayers =
-        ["GlobalAll", "GlobalPerProduct", "SolutionPersonal", "ProjectPersonal"];
-
     private static readonly string[] TargetPatterns = ["*.slnx", "*.sln", "*.csproj", "*.fsproj", "*.vbproj"];
-    private static readonly StringComparison PathComparison =
-        OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-    private static readonly StringComparer PathComparer =
-        OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+    private static readonly IReadOnlyList<string> DisabledSettingsLayers = SolutionFolder.DisabledSettingsLayers;
+    private static readonly StringComparer PathComparer = SolutionFolder.PathComparer;
 
-    public static async Task<WarningsReport> RunAsync(WarningsOptions options, WarningsHost host,
+    public static async Task<WarningsReport> RunAsync(WarningsOptions options, MachineHost host,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -75,13 +45,9 @@ public static class WarningsInspector
             throw new InspectionException("invalid-argument", "--gate reports only what fails it, so --all does not apply.");
         var target = ResolveTarget(options.Target, host.CurrentDirectory);
         var root = Path.GetDirectoryName(target)!;
-        var files = options.Files.Select(file => NamedFile(file, host.CurrentDirectory, root))
+        var files = options.Files.Select(file => SolutionFolder.NamedFile(file, host.CurrentDirectory, root, "--files"))
             .Distinct(PathComparer).Order(StringComparer.Ordinal).ToArray();
-        // English messages, so every machine reports the same text for one commit. MSBuild reads PWD.
-        Dictionary<string, string?> environment = new(StringComparer.Ordinal)
-        {
-            ["DOTNET_CLI_UI_LANGUAGE"] = "en", ["DOTNET_NOLOGO"] = "1", ["PWD"] = root
-        };
+        var environment = SolutionFolder.Environment(root);
         // When one engine cannot run, the other stops: its result would not be reported.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var stopped = stop.Token;
@@ -89,16 +55,39 @@ public static class WarningsInspector
             => host.Run(new(executable, arguments, root, timeout, environment), stopped);
 
         var preflight = await Task.WhenAll(Start("dotnet", ["--version"], TimeSpan.FromMinutes(1)),
-            Start("dotnet", ["tool", "list", "--local", "--format", "json"], TimeSpan.FromMinutes(1))).ConfigureAwait(false);
+            Start("dotnet", SolutionFolder.LocalToolsCommand, TimeSpan.FromMinutes(1))).ConfigureAwait(false);
         if (preflight[0].ExitCode != 0 || string.IsNullOrWhiteSpace(preflight[0].Output))
-            throw new InspectionException("sdk-unavailable", "dotnet could not select an SDK for this folder: " + FirstLines(preflight[0]), root);
+            throw new InspectionException("sdk-unavailable", "dotnet could not select an SDK for this folder: " + SolutionFolder.FirstLines(preflight[0]), root);
         var sdkVersion = preflight[0].Output.Trim();
-        var pin = PinnedJb(preflight[1], root);
+        var pin = SolutionFolder.PinnedJb(preflight[1], root);
         if (pin is null && options.Gate)
             throw new InspectionException("tool-not-pinned",
                 $"--gate needs the jb version in the repository: no tool manifest dotnet reads for this folder pins {InspectCodeNotes.ToolPackage}. "
                 + $"Add it with `dotnet new tool-manifest` and `dotnet tool install {InspectCodeNotes.ToolPackage}`.", root);
-        var (globalJson, pinnedSdk) = GlobalJson(root);
+        var (globalJson, pinnedSdk) = SolutionFolder.GlobalJson(root);
+
+        // Rider reads packages, source generators and generated code from the solution's own bin and obj, and a
+        // build can read them too (a fixture project that references the solution's outputs, for one). A fresh
+        // clone has none, and after an edit they are stale. So the solution is restored and built in place first,
+        // as `dotnet build` does it: then a fresh clone's first run gives the result of every later one. The
+        // restore reads the packages already on the machine and asks a package source only for one that is missing.
+        List<string> configured = options.Configuration is null ? [] : ["-p:Configuration=" + options.Configuration];
+        var restored = await Start("dotnet", ["restore", target, "-nologo", "-v:q", "-p:NuGetAudit=false", .. configured],
+            TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+        if (restored.ExitCode != 0)
+            throw new InspectionException("restore-failed",
+                $"dotnet restore failed (exit {restored.ExitCode}), so neither engine could read the solution's packages:\n{SolutionFolder.LastLines(restored.Output + "\n" + restored.Error, 15)}", target);
+        // No property that would leave the outputs in another state than the repository's own build does. When the
+        // code does not compile, this build fails and the rebuild below reports why. With --files it builds what the
+        // rebuild compiles, so a project that another agent is editing elsewhere in the solution does not stand in the way.
+        var buildTargets = BuildTargets(target, root, files);
+        ProcessResult? inPlaceFailure = null;
+        foreach (var project in buildTargets)
+        {
+            var inPlace = await Start("dotnet", ["build", project, "--no-restore", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off",
+                .. options.Configuration is null ? (string[])[] : ["-c", options.Configuration]], TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+            if (inPlace.ExitCode != 0) inPlaceFailure ??= inPlace;
+        }
 
         var run = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(host.CacheDirectory, "runs",
             $"{Path.GetFileNameWithoutExtension(target)}-{Guid.NewGuid():N}")).FullName);
@@ -107,46 +96,60 @@ public static class WarningsInspector
             // The trailing separator matters: repositories build paths such as $(ArtifactsPath)bin/ on it.
             var artifacts = Directory.CreateDirectory(Path.Combine(run, "build")).FullName + Path.DirectorySeparatorChar;
             var sarif = Path.Combine(run, "inspectcode.sarif");
-            var buildTargets = BuildTargets(target, root, files);
             var building = OrStop(BuildAsync(buildTargets, artifacts, options.Configuration, Start), stop);
 
-            List<string> inspect = ["inspectcode", target, "--no-build", "--no-updates", "--swea",
-                $"--severity={(options.Suggestions ? "SUGGESTION" : "WARNING")}", "--format=Sarif", $"--output={sarif}",
-                $"--caches-home={Path.Combine(host.CacheDirectory, "inspectcode", pin?.Version ?? "global")}",
-                $"--dotnetcoresdk={sdkVersion}", $"--disable-settings-layers={string.Join(';', DisabledSettingsLayers)}"];
-            if (options.Configuration is not null) inspect.Add($"--properties=Configuration={options.Configuration}");
-            // --include takes paths relative to the solution folder, separated by ';' (measured with jb 2026.3.1).
-            if (files.Length != 0) inspect.Add("--include=" + string.Join(';', files));
-            var inspecting = OrStop(InspectAsync(inspect), stop);
+            var inspecting = OrStop(InspectedAsync(), stop);
             // Waits for both, so no process outlives the run folder; the first failure in this order is thrown.
             await Task.WhenAll(inspecting, building).ConfigureAwait(false);
-            var inspected = await inspecting.ConfigureAwait(false);
+            var report = await inspecting.ConfigureAwait(false);
             var (buildSucceeded, buildText) = await building.ConfigureAwait(false);
-
-            if (inspected.ExitCode != 0 || !File.Exists(sarif))
-            {
-                var text = inspected.Output + "\n" + inspected.Error;
-                throw new InspectionException("inspection-failed",
-                    $"jb inspectcode failed (exit {inspected.ExitCode}):\n{LastLines(text, 15)}"
-                    + (text.Contains("dotnet tool restore", StringComparison.Ordinal) ? "\nRun `dotnet tool restore` in the repository, then this command again." : ""),
-                    target);
-            }
-            var report = InspectCodeSarif.Parse(await File.ReadAllTextAsync(sarif, cancellationToken).ConfigureAwait(false), root);
             var build = BuildOutput.Parse(buildText, root);
             if (!buildSucceeded && build.All(finding => finding.Level != "error"))
                 throw new InspectionException("build-failed",
-                    $"dotnet build failed without a diagnostic:\n{LastLines(buildText, 15)}", target);
-
-            IReadOnlyList<EngineFinding> rider = report.Findings;
+                    $"dotnet build failed without a diagnostic:\n{SolutionFolder.LastLines(buildText, 15)}", target);
+            var named = files.ToHashSet(PathComparer);
+            // An error elsewhere stops the build before it reaches the named files, so it stays in the report.
             if (files.Length != 0)
-            {
-                var named = files.ToHashSet(PathComparer);
-                rider = rider.Where(finding => named.Contains(finding.Path)).ToArray();
-                // An error elsewhere stops the build before it reaches the named files, so it stays in the report.
                 build = build.Where(finding => named.Contains(finding.Path) || (!buildSucceeded && finding.Level == "error")).ToArray();
-            }
+
+            if (inPlaceFailure is not null && buildSucceeded)
+                throw new InspectionException("build-failed",
+                    $"`dotnet build` in place failed (exit {inPlaceFailure.ExitCode}) although this command's own rebuild succeeded, so the outputs Rider reads can be missing:\n{SolutionFolder.LastLines(inPlaceFailure.Output + "\n" + inPlaceFailure.Error, 15)}", target);
+            IReadOnlyList<EngineFinding> rider = files.Length == 0 ? report.Findings
+                : report.Findings.Where(finding => named.Contains(finding.Path)).ToArray();
             var rows = DiagnosticRows.Join(build, rider);
             if (options.Gate) rows = rows.Where(row => row.Level is "error" or "warning").ToArray();
+
+            async Task<List<string>> InspectArgumentsAsync()
+            {
+                // jb's cache keeps analyzer results across a rule change, so it belongs to one state of the rule files.
+                var rules = await RuleInputs.KeyAsync(target, root, options.Configuration, Start).ConfigureAwait(false);
+                // Solution-wide analysis is off: it took a first run on a solution of twelve projects from one minute
+                // to four, and with a rule set that leaves Rider's .Global inspections off it found nothing more
+                // (measured on 2026-12-10). Those inspections are the ones that need it.
+                List<string> arguments = ["inspectcode", target, "--no-build", "--no-updates", "--no-swea",
+                    $"--severity={(options.Suggestions ? "SUGGESTION" : "WARNING")}", "--format=Sarif", $"--output={sarif}",
+                    $"--caches-home={RuleInputs.CacheFolder(host.CacheDirectory, pin?.Version ?? "global", target, rules)}",
+                    $"--dotnetcoresdk={sdkVersion}", $"--disable-settings-layers={string.Join(';', DisabledSettingsLayers)}"];
+                if (options.Configuration is not null) arguments.Add($"--properties=Configuration={options.Configuration}");
+                // --include takes paths relative to the solution folder, separated by ';' (measured with jb 2026.3.1).
+                if (files.Length != 0) arguments.Add("--include=" + string.Join(';', files));
+                return arguments;
+            }
+
+            async Task<InspectCodeReport> InspectedAsync()
+            {
+                var inspected = await InspectAsync(await InspectArgumentsAsync().ConfigureAwait(false)).ConfigureAwait(false);
+                if (inspected.ExitCode != 0 || !File.Exists(sarif))
+                {
+                    var text = inspected.Output + "\n" + inspected.Error;
+                    throw new InspectionException("inspection-failed",
+                        $"jb inspectcode failed (exit {inspected.ExitCode}):\n{SolutionFolder.LastLines(text, 15)}"
+                        + (text.Contains("dotnet tool restore", StringComparison.Ordinal) ? "\nRun `dotnet tool restore` in the repository, then this command again." : ""),
+                        target);
+                }
+                return InspectCodeSarif.Parse(await File.ReadAllTextAsync(sarif, cancellationToken).ConfigureAwait(false), root);
+            }
 
             var pinned = pin is not null;
             var riderVersion = InspectCodeNotes.RiderVersion(host.RiderApps);
@@ -155,7 +158,7 @@ public static class WarningsInspector
             List<string> notes =
             [
                 InspectCodeNotes.KnownFalseFindings(report.ToolName, pinned, updateHint: gap.Length == 0), gap,
-                InspectCodeNotes.StaleOutputs(rows, buildSucceeded), InspectCodeNotes.NamingDefaults(rider),
+                InspectCodeNotes.Unresolved(rows, buildSucceeded), InspectCodeNotes.NamingDefaults(rider),
                 pinned ? "" : $"No tool manifest pins {InspectCodeNotes.ToolPackage}, so this run used the global jb, and another machine can report other findings. "
                     + $"Pin it with `dotnet new tool-manifest` and `dotnet tool install {InspectCodeNotes.ToolPackage}`.",
                 buildSucceeded ? "" : "The build failed. A failed build may stop before every analyzer ran, so the build column can be incomplete."
@@ -168,12 +171,12 @@ public static class WarningsInspector
                 Total("error"), Total("warning"), Total("note"), options.Gate, files.Length == 0 ? null : files,
                 new(sdkVersion, globalJson, pinnedSdk, options.Configuration, buildSucceeded,
                     build.Count(finding => finding.Level == "error"), build.Count(finding => finding.Level == "warning"),
-                    buildTargets.Select(project => Shown(project, root)).ToArray()),
+                    buildTargets.Select(project => SolutionFolder.Shown(project, root)).ToArray()),
                 new(report.ToolName, InspectCodeNotes.ToolVersion(report.ToolName), pinned ? "tool-manifest" : "global",
-                    pin is null ? null : Shown(pin.Value.Manifest, root), pin?.Version,
+                    pin is null ? null : SolutionFolder.Shown(pin.Manifest, root), pin?.Version,
                     riderVersion.Length == 0 || options.Gate ? null : riderVersion,
                     rider.Count(finding => finding.Level == "error"), rider.Count(finding => finding.Level == "warning"),
-                    rider.Count(finding => finding.Level == "note"), true, DisabledSettingsLayers),
+                    rider.Count(finding => finding.Level == "note"), false, DisabledSettingsLayers),
                 notes.Where(note => note.Length != 0).ToArray(),
                 rows.Select(row => new WarningFinding(row.Level, row.Code, row.Path, row.Line, row.Message, row.Where, row.Origin, row.Count)
                 {
@@ -232,30 +235,19 @@ public static class WarningsInspector
         throw new InspectionException("project-not-found", "No .slnx, .sln or project file in this folder.", path);
     }
 
-    // The name of a file given with --files, relative to the solution folder.
-    private static string NamedFile(string file, string currentDirectory, string root)
-    {
-        var path = PathSpelling.RealPath(Path.GetFullPath(file, currentDirectory));
-        if (!File.Exists(path)) throw new InspectionException("file-not-found", "A file named with --files does not exist.", path);
-        var relative = Path.GetRelativePath(root, path);
-        if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative))
-            throw new InspectionException("invalid-argument", $"A file named with --files lies outside {root}, the solution's folder.", path);
-        return relative.Replace('\\', '/');
-    }
-
     // With --files the build compiles the nearest project above each file, with what that project references.
     // A file with no single project above it sends the build back to the whole target.
     private static IReadOnlyList<string> BuildTargets(string target, string root, IReadOnlyList<string> files)
     {
-        if (files.Count == 0 || !IsSolution(target)) return [target];
+        if (files.Count == 0 || !SolutionFolder.IsSolution(target)) return [target];
         SortedSet<string> projects = new(StringComparer.Ordinal);
         foreach (var file in files)
         {
             var path = Path.GetFullPath(file, root);
-            string? project = IsProject(path) ? path : null;
-            for (var folder = Path.GetDirectoryName(path); project is null && folder is not null && IsWithin(folder, root); folder = Path.GetDirectoryName(folder))
+            string? project = SolutionFolder.IsProject(path) ? path : null;
+            for (var folder = Path.GetDirectoryName(path); project is null && folder is not null && SolutionFolder.IsWithin(folder, root); folder = Path.GetDirectoryName(folder))
             {
-                var found = Directory.EnumerateFiles(folder).Where(IsProject).ToArray();
+                var found = Directory.EnumerateFiles(folder).Where(SolutionFolder.IsProject).ToArray();
                 if (found.Length > 1) return [target];
                 if (found.Length == 1) project = found[0];
             }
@@ -285,63 +277,4 @@ public static class WarningsInspector
         }
         return (succeeded, output.ToString());
     }
-
-    // The jb that dotnet resolves for this folder, as `dotnet tool list --local` reports it.
-    private static (string Version, string Manifest)? PinnedJb(ProcessResult listing, string root)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(listing.Output);
-            if (listing.ExitCode == 0 && document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("data", out var tools) && tools.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var tool in tools.EnumerateArray())
-                    if (string.Equals(Text(tool, "packageId"), InspectCodeNotes.ToolPackage, StringComparison.OrdinalIgnoreCase)
-                        && Text(tool, "version") is { } pinned && Text(tool, "manifest") is { } path)
-                        return (pinned, path);
-                return null;
-            }
-        }
-        catch (JsonException) { }
-        throw new InspectionException("sdk-unavailable", "dotnet could not list the local tools of this folder: " + FirstLines(listing), root);
-    }
-
-    private static string? Text(JsonElement element, string name)
-        => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString() : null;
-
-    // The global.json the SDK uses for root, the first one up the folders, and the SDK version it pins.
-    private static (string? Path, string? Version) GlobalJson(string root)
-    {
-        for (var folder = root; folder is not null; folder = Path.GetDirectoryName(folder))
-        {
-            var path = Path.Combine(folder, "global.json");
-            if (!File.Exists(path)) continue;
-            try
-            {
-                using var document = JsonDocument.Parse(File.ReadAllText(path),
-                    new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-                return (Shown(path, root), document.RootElement.ValueKind == JsonValueKind.Object
-                    && document.RootElement.TryGetProperty("sdk", out var sdk) ? Text(sdk, "version") : null);
-            }
-            catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { return (Shown(path, root), null); }
-        }
-        return (null, null);
-    }
-
-    // A path as the report names it: relative to the solution folder, with .. for a parent folder.
-    private static string Shown(string path, string root) => Path.GetRelativePath(root, path).Replace('\\', '/');
-
-    private static bool IsWithin(string folder, string root)
-        => folder.Length >= root.Length && folder.StartsWith(root, PathComparison)
-            && (folder.Length == root.Length || folder[root.Length] == Path.DirectorySeparatorChar);
-
-    private static bool IsSolution(string path) => Path.GetExtension(path).ToLowerInvariant() is ".slnx" or ".sln";
-    private static bool IsProject(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
-
-    private static string FirstLines(ProcessResult result)
-        => string.Join(" / ", (result.Output + "\n" + result.Error).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(5));
-
-    private static string LastLines(string text, int count)
-        => string.Join('\n', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd()).TakeLast(count));
 }

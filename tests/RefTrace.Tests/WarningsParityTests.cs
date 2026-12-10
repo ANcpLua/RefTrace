@@ -148,16 +148,19 @@ public sealed class WarningsParityTests(TestContext context)
     }
 
     [TestMethod]
-    public void StaleOutputs_RiderOnlyUnresolvedNamesAfterAGoodBuildPointToTheSolutionsOwnOutputs()
+    public void UnresolvedNames_ThatOnlyRiderReportsAreNamedWithWhatWasDoneAboutThem()
     {
+        // `ref warnings` builds the solution in place before Rider reads it; the note is for what stays unresolved.
         var error = new DiagnosticRow("error", "compiler error", "A.cs", 3, "Cannot resolve symbol 'Stage'", false, true, "compiler-error", "", "");
         var both = new DiagnosticRow("error", "CS0103", "B.cs", 4, "The name 'x' does not exist", true, true, "compiler-error", "", "");
         var lag = new DiagnosticRow("error", "compiler error", "C.cs", 5, "There is no target type for the collection expression", false, true, "compiler-error", "", "");
-        Assert.Contains("Rider can't resolve 1 name the build compiles", InspectCodeNotes.StaleOutputs([error, both], true));
-        Assert.Contains("`dotnet build`", InspectCodeNotes.StaleOutputs([error, error], true));
-        Assert.AreEqual("", InspectCodeNotes.StaleOutputs([lag], true));
-        Assert.AreEqual("", InspectCodeNotes.StaleOutputs([error], false));
-        Assert.AreEqual("", InspectCodeNotes.StaleOutputs([both], true));
+        Assert.AreEqual(1, InspectCodeNotes.UnresolvedNames([error, both]));
+        Assert.Contains("Rider can't resolve 1 name the build compiles", InspectCodeNotes.Unresolved([error, both], true));
+        Assert.Contains("`dotnet build`", InspectCodeNotes.Unresolved([error, error], true));
+        Assert.AreEqual((0, ""), (InspectCodeNotes.UnresolvedNames([lag]), InspectCodeNotes.Unresolved([lag], true)));
+        Assert.AreEqual((0, ""), (InspectCodeNotes.UnresolvedNames([both]), InspectCodeNotes.Unresolved([both], true)));
+        // After a failed build the outputs Rider reads can be missing, and the note says so.
+        Assert.Contains("Rider can't resolve 2 names where the build reports no error. The build failed", InspectCodeNotes.Unresolved([error, error], false));
     }
 
     [TestMethod]
@@ -354,8 +357,9 @@ public sealed class WarningsParityTests(TestContext context)
         Assert.AreEqual("Rider's own copy of compiler diagnostic CS0168", DiagnosticRows.Join([], rider)[0].Origin);
     }
 
-    // Recorded on 2026-12-09 with SDK 11.0.101 and jb 2026.3.1 from the solution that Recorded/warnings/README.md
-    // describes; only the folder of the solution was renamed to /repo.
+    // Recorded with SDK 11.0.101 and jb 2026.3.1 from the solution that Recorded/warnings/README.md describes, the
+    // build on 2026-12-09 and Rider's report, without solution-wide analysis, on 2026-12-10; only the folder of
+    // the solution was renamed to /repo.
     [TestMethod]
     public void Recorded_OutputOfTheRealEnginesJoinsAsTheSolutionWasWritten()
     {
@@ -387,10 +391,10 @@ public sealed class WarningsParityTests(TestContext context)
         Assert.AreEqual("CodeRedundancy", rows.Single(row => row.Code == "RedundantUsingDirective").Category);
         Assert.AreEqual("App/Worker.cs:14 warning Rider only", Seen("InconsistentNaming"));
         Assert.Contains("(Local constants)", InspectCodeNotes.NamingDefaults(report.Findings));
-        // Suggestions of the solution-wide analysis.
-        Assert.AreEqual("App/Worker.cs:10 note Rider only | App/Worker.cs:18 note Rider only", Seen("UnusedMember.Global"));
-        Assert.AreEqual("App/Worker.cs:6 note Rider only", Seen("UnusedType.Global"));
-        Assert.HasCount(10, rows);
-        Assert.AreEqual("", InspectCodeNotes.StaleOutputs(rows, buildSucceeded: true));
+        // Without solution-wide analysis the .Global inspections, here three suggestions that nothing uses the
+        // class and its methods, are not in the report.
+        Assert.IsFalse(rows.Any(row => row.Code.EndsWith(".Global", StringComparison.Ordinal)));
+        Assert.HasCount(7, rows);
+        Assert.AreEqual(0, InspectCodeNotes.UnresolvedNames(rows));
     }
 }

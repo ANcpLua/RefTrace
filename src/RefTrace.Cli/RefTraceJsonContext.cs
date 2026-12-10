@@ -26,5 +26,7 @@ namespace RefTrace.Cli;
 [JsonSerializable(typeof(ReportEnvelope<PackageApiChangeReport>))]
 [JsonSerializable(typeof(ReportEnvelope<ToolUpdateReport>))]
 [JsonSerializable(typeof(ReportEnvelope<WarningsReport>))]
+[JsonSerializable(typeof(ReportEnvelope<OutdatedReport>))]
+[JsonSerializable(typeof(ReportEnvelope<CleanupReport>))]
 [JsonSerializable(typeof(ReviewInputs))]
 internal partial class RefTraceJsonContext : JsonSerializerContext;
