@@ -141,12 +141,18 @@ public sealed class WarningsParityTests(TestContext context)
         Assert.AreEqual(("Lib/Lib.csproj", 0, "Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121"), (finding.Path, finding.Line, finding.RaisedIn));
         var row = DiagnosticRows.Join([finding], []).Single();
         Assert.AreEqual((".NET SDK", "build only"), (row.Origin, row.Where));
-        Assert.AreEqual("MSBuild raised it in Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121, a file of an SDK or a package, for the project it is listed at", row.Note);
+        Assert.AreEqual("MSBuild raised it in Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121, a file outside the solution's folder such as an SDK's or a package's, for the project it is listed at", row.Note);
 
-        // A .targets file of the solution raises its finding where it can be fixed, and so does a source file
-        // outside the solution's folder.
+        // A .targets file of the solution raises its finding where it can be fixed. So does one in a folder above
+        // the solution's, which MSBuild finds by its name and which belongs to the repository: it is named from
+        // the solution's folder, the same on every machine. And so does a source file outside that folder.
         var own = Build(Raised("warning", "MSB4011", "/repo/Directory.Build.targets", 7, "imported twice", "/repo/Lib/Lib.csproj")).Single();
         Assert.AreEqual(("Directory.Build.targets", 7, ""), (own.Path, own.Line, own.RaisedIn));
+        var above = Build(Raised("warning", "MSB4011", "/repo/../Directory.Build.targets", 3, "imported twice", "/repo/Lib/Lib.csproj")).Single();
+        Assert.AreEqual(("../Directory.Build.targets", 3, ""), (above.Path, above.Line, above.RaisedIn));
+        // A file beside the solution's folder is at a place of its own on every machine, like an SDK's.
+        var beside = Build(Raised("warning", "MSB4011", "/repo/../build/Common.targets", 3, "imported twice", "/repo/Lib/Lib.csproj")).Single();
+        Assert.AreEqual(("Lib/Lib.csproj", 0, "Common.targets:3"), (beside.Path, beside.Line, beside.RaisedIn));
         var linked = Build(Raised("warning", "CS0168", "/repo/../shared/Linked.cs", 4, "unused", "/repo/Lib/Lib.csproj")).Single();
         Assert.AreEqual((4, ""), (linked.Line, linked.RaisedIn));
         Assert.EndsWith("Linked.cs", linked.Path);
@@ -159,6 +165,13 @@ public sealed class WarningsParityTests(TestContext context)
         var row = DiagnosticRows.Join(Build(Raised("warning", "", "EXEC", 0, "the generator skipped 2 files")), []).Single();
         Assert.AreEqual(("warning", "", "", "build only"), (row.Level, row.Code, row.Path, row.Where));
         Assert.AreEqual("a task or a tool of the build, which gives this message no ID", row.Origin);
+
+        // MSBuild takes the name before the first colon of such a line for the file. A name without a folder, an
+        // extension and a line is the tool's; it stays in the message and is no path below the project.
+        var linker = Build(Raised("warning", "", "ld", 0, "ignoring duplicate libraries: '-lc++'")).Single();
+        Assert.AreEqual(("", "ld: ignoring duplicate libraries: '-lc++'"), (linker.Path, linker.Message));
+        // With a line it is a file, also without an extension.
+        Assert.AreEqual(("App/Dockerfile", 12), Build(Raised("warning", "DL3008", "Dockerfile", 12, "Pin versions")).Select(finding => (finding.Path, finding.Line)).Single());
     }
 
     [TestMethod]

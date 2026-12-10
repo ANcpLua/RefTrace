@@ -85,17 +85,25 @@ internal static class WarningsText
     private static IEnumerable<string> NoWarn(WarningsReport report)
     {
         if (report.NoWarn.Count == 0) yield break;
-        yield return "  NoWarn             hides these IDs from the build and from Rider, so this report cannot list them:";
-        // IDs that the same projects hide and the same files name share a line.
-        foreach (var group in report.NoWarn.GroupBy(id => (Projects: string.Join(", ", id.Projects), NamedIn: string.Join(", ", id.NamedIn))))
+        yield return "  NoWarn             hides findings with these IDs from the build and from Rider, so this report cannot list them:";
+        // IDs that the same projects hide and the same files name share a line. A project that hides an ID only
+        // for some of its target frameworks says for which: its findings for the others are listed.
+        foreach (var group in report.NoWarn.GroupBy(id => (Projects: string.Join(", ", id.Projects.Select(Shown)), NamedIn: string.Join(", ", id.NamedIn))))
         {
             var ids = group.Select(id => id.Id).ToArray();
-            var projects = report.Projects > 1 && group.First().Projects.Count == report.Projects ? "every project" : group.Key.Projects;
+            var hiding = group.First().Projects;
+            var projects = report.Projects > 1 && hiding.Count == report.Projects && hiding.All(project => project.Frameworks is null)
+                ? "every project" : group.Key.Projects;
+            // An ID that no file here names reaches NoWarn from outside the solution's folder, or through a
+            // property of another name.
             var named = group.Key.NamedIn.Length != 0 ? "named in " + group.Key.NamedIn
-                : $"named in no project, .props or .targets file here, so an SDK or a package sets {(ids.Length == 1 ? "it" : "them")}";
+                : $"no NoWarn in a project, .props or .targets file here names {(ids.Length == 1 ? "it" : "them")}: an SDK, a package or another property does";
             yield return $"                     {string.Join(", ", ids)} in {projects}; {named}";
         }
     }
+
+    private static string Shown(NoWarnProject project)
+        => project.Frameworks is null ? project.Path : $"{project.Path} ({string.Join(", ", project.Frameworks)} only)";
 
     private static string Time(double seconds) => seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s";
 

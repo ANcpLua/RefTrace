@@ -143,7 +143,7 @@ public sealed class RuleInputsTests(TestContext context)
     public async Task NoWarn_NamesWhatEachProjectHidesBeyondTheSdksOwnEntries()
     {
         static string[] Shown(RuleInputState state)
-            => [.. state.NoWarn.Select(id => $"{id.Id} | {string.Join(", ", id.Projects)} | {string.Join(", ", id.NamedIn)}")];
+            => [.. state.NoWarn.Select(id => $"{id.Id} | {string.Join(", ", id.Projects.Select(project => project.Frameworks is null ? project.Path : $"{project.Path} for {string.Join("+", project.Frameworks)}"))} | {string.Join(", ", id.NamedIn)}")];
 
         // What the SDK sets when a project sets nothing (Microsoft.NET.Sdk.CSharp.props of SDK 11.0.101) hides nothing worth a word.
         var solution = new Solution(context);
@@ -151,8 +151,9 @@ public sealed class RuleInputsTests(TestContext context)
         Assert.IsEmpty(state.NoWarn);
         CollectionAssert.AreEqual(new[] { Path.Combine(solution.Root, "src", "App", "App.csproj") }, state.Projects.ToArray());
 
-        // A project that hides an ID for one of its target frameworks hides it. IDs are read in any case, between
-        // semicolons, commas and spaces, and a bare number is a warning of the project's compiler.
+        // A project that hides an ID for one of its target frameworks says for which one: its findings for the
+        // other are still listed. IDs are read in any case, between semicolons, commas and spaces, and a bare
+        // number is a warning of the project's compiler.
         (solution.TargetFramework, solution.TargetFrameworks) = ("", "net10.0;net11.0");
         solution.NoWarn[""] = "1701;1702;cs1591";
         solution.NoWarn["net11.0"] = "1701;1702;cs1591, cs618 ;;NU1701;IL2121";
@@ -162,6 +163,9 @@ public sealed class RuleInputsTests(TestContext context)
                 <NoWarn>$(NoWarn);CS1591</NoWarn>
                 <NoWarn Condition="'$(TargetFramework)' == 'net11.0'">$(NoWarn), 0618 ;;$(Hidden)</NoWarn>
               </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Old.Package"><NoWarn>NU1701</NoWarn></PackageReference>
+              </ItemGroup>
             </Project>
             """);
         // A file above the solution's folder that MSBuild finds by its name counts; a source file never does.
@@ -171,10 +175,11 @@ public sealed class RuleInputsTests(TestContext context)
         solution.Write("src/App/Broken.targets", "<Project><NoWarn>NU1701</NoWarn>");
         CollectionAssert.AreEqual(new[]
         {
-            "CS0618 | src/App/App.csproj | src/App/App.csproj",
+            "CS0618 | src/App/App.csproj for net11.0 | src/App/App.csproj",
             "CS1591 | src/App/App.csproj | ../Directory.Build.props, src/App/App.csproj",
-            // Set through another property: no NoWarn names it, and the report says only that.
-            "NU1701 | src/App/App.csproj | "
+            // Set through another property: no NoWarn property names it, and the report says only that. The
+            // NoWarn of one PackageReference is no such property.
+            "NU1701 | src/App/App.csproj for net11.0 | "
         }, Shown(await solution.ReadAsync()));
 
         // Visual Basic and F# number their own warnings.

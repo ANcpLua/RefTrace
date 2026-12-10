@@ -91,8 +91,9 @@ public static partial class BuildEvents
     private static readonly HashSet<string> Tools = [with(StringComparer.OrdinalIgnoreCase), "CSC", "MSBUILD", "EXEC"];
 
     // The warnings and errors of a build as RefTrace's logger wrote them, one JSON object per line. A project
-    // built for several target frameworks raises each diagnostic once per framework, and a restore warning comes
-    // again from the build; one copy is kept.
+    // built for several target frameworks raises each diagnostic once per framework, and a target that runs in
+    // the restore and in the build raises its warning in both, as NETSDK1212 was (SDK 11.0.101, 2026-12-10);
+    // one copy is kept.
     public static IReadOnlyList<EngineFinding> Parse(string lines, string root)
     {
         List<EngineFinding> findings = [];
@@ -120,18 +121,31 @@ public static partial class BuildEvents
                 var line = raised.TryGetProperty("line", out var number) && number.TryGetInt32(out var value) ? value : 0;
                 // MSBuild names a relative path as the project's task saw it, from the project's folder.
                 var projectDirectory = project.Length != 0 && Path.IsPathRooted(project) ? Path.GetDirectoryName(project) : null;
-                var located = file.Length != 0 && !Tools.Contains(file);
+                // MSBuild takes the origin of a tool's line as the file: `ld : warning : text` comes with the file
+                // `ld`. A name without a folder, an extension and a line is such a tool's and no file of the
+                // solution. It stays in the message, unless it is CSC, MSBUILD or EXEC, which name the compiler,
+                // the engine and the task that ran a tool.
+                var tool = file.Length != 0 && (Tools.Contains(file) || (line == 0 && Path.GetFileName(file) == file && !Path.HasExtension(file)));
+                if (tool && !Tools.Contains(file)) message = $"{file}: {message}";
+                var located = file.Length != 0 && !tool;
                 var inside = located ? DiagnosticSources.Within(file, root, projectDirectory) : null;
                 var path = located ? inside ?? file : "";
                 var ownProject = project.Length == 0 ? null : DiagnosticSources.Within(project, root);
                 var raisedIn = "";
-                // A .targets or .props file of an SDK or a package lies outside the solution's folder, at a path
-                // that each machine spells its own way, and nothing can be fixed there. What it raises for a
-                // project of the solution is listed at that project, where the property that causes it is set.
-                if (located && inside is null && ownProject is not null && Path.GetExtension(file).ToLowerInvariant() is ".targets" or ".props")
+                if (located && inside is null && Path.GetExtension(file).ToLowerInvariant() is ".targets" or ".props")
                 {
-                    raisedIn = line == 0 ? Path.GetFileName(file) : $"{Path.GetFileName(file)}:{line}";
-                    (path, line) = (ownProject, 0);
+                    var full = Path.GetFullPath(file, projectDirectory ?? root);
+                    // A Directory.Build.targets in a folder above the solution's is found by its name from every
+                    // project below it and belongs to the repository: it is named from the solution's folder.
+                    if (SolutionFolder.IsWithin(root, Path.GetDirectoryName(full)!)) path = SolutionFolder.Shown(full, root);
+                    // Any other .targets or .props file out there is an SDK's or a package's, or shared with
+                    // another solution, at a path that each machine spells its own way. What it raises for a
+                    // project of the solution is listed at that project, where the property that causes it is set.
+                    else if (ownProject is not null)
+                    {
+                        raisedIn = line == 0 ? Path.GetFileName(file) : $"{Path.GetFileName(file)}:{line}";
+                        (path, line) = (ownProject, 0);
+                    }
                 }
                 var finding = new EngineFinding(SolutionFolder.Text(raised, "level") == "error" ? "error" : "warning",
                     (SolutionFolder.Text(raised, "code") ?? "").ToUpperInvariant(), path, line, message)

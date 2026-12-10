@@ -4,7 +4,7 @@ namespace RefTrace.Build;
 public sealed record DiagnosticRow(string Level, string Code, string Path, int Line, string Message,
     bool InBuild, bool InRider, string RiderKind, string Help, string Category, int Count = 1)
 {
-    // The file of an SDK or a package in which MSBuild raised a finding that is listed at its project.
+    // The file outside the solution's folder in which MSBuild raised a finding that is listed at its project.
     public string RaisedIn { get; init; } = "";
 
     public string Where => InBuild && InRider ? "build + Rider" : InBuild ? "build only" : "Rider only";
@@ -27,7 +27,7 @@ public sealed record DiagnosticRow(string Level, string Code, string Path, int L
     {
         (false, "compiler" or "compiler-error") => "the compiler does not report this here: Rider's analysis differs from the compiler's",
         (false, "roslyn") => "the build does not show it: its severity is below warning, or the build does not load it",
-        _ when RaisedIn.Length != 0 => $"MSBuild raised it in {RaisedIn}, a file of an SDK or a package, for the project it is listed at",
+        _ when RaisedIn.Length != 0 => $"MSBuild raised it in {RaisedIn}, a file outside the solution's folder such as an SDK's or a package's, for the project it is listed at",
         _ => ""
     };
 }

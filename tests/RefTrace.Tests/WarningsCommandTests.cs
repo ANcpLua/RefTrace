@@ -56,8 +56,10 @@ public sealed class WarningsCommandTests(TestContext context)
         public Func<string, string>? InspectFromCache { get; set; }
         // Rule files that MSBuild names for each project beyond the ones in the solution's folder.
         public List<string> RuleFilesOfPackages { get; } = [];
-        // The NoWarn that MSBuild evaluates for a project file, by its name; the SDK's own for the others.
+        // The NoWarn that MSBuild evaluates for a project file, by its name, or by `name|framework` for one of
+        // the target frameworks that TargetFrameworks gives it; the SDK's own for the others.
         public Dictionary<string, string> NoWarn { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> TargetFrameworks { get; } = new(StringComparer.Ordinal);
         // MSBuild's whole answer for a project file, by its name, in place of the one made up here.
         public Dictionary<string, string> Evaluations { get; } = new(StringComparer.Ordinal);
         // The clock stands still unless an engine takes its seconds, so every run prints the same times.
@@ -132,9 +134,15 @@ public sealed class WarningsCommandTests(TestContext context)
             {
                 CollectionAssert.IsSubsetOf(new[] { "-getProperty:NoWarn", "-getItem:EditorConfigFiles" }, arguments.ToArray());
                 var project = Path.GetFileName(arguments[1]);
+                var framework = arguments.SingleOrDefault(argument => argument.StartsWith("-p:TargetFramework=", StringComparison.Ordinal))?["-p:TargetFramework=".Length..];
+                var several = TargetFrameworks.GetValueOrDefault(project, "");
                 return new(0, Evaluations.TryGetValue(project, out var recorded) ? recorded : JsonSerializer.Serialize(new
                 {
-                    Properties = new { ProjectAssetsFile = "", TargetFramework = "net11.0", TargetFrameworks = "", NoWarn = NoWarn.GetValueOrDefault(project, "1701;1702") },
+                    Properties = new
+                    {
+                        ProjectAssetsFile = "", TargetFramework = framework ?? (several.Length == 0 ? "net11.0" : ""), TargetFrameworks = several,
+                        NoWarn = NoWarn.GetValueOrDefault($"{project}|{framework}", NoWarn.GetValueOrDefault(project, "1701;1702"))
+                    },
                     Items = new { EditorConfigFiles = RuleFilesOfPackages.Select(path => new { Identity = path, FullPath = path }), GlobalAnalyzerConfigFiles = Array.Empty<string>() }
                 }), "");
             }
@@ -153,14 +161,16 @@ public sealed class WarningsCommandTests(TestContext context)
                 var artifacts = arguments.Single(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal))["-p:ArtifactsPath=".Length..];
                 ArtifactFolders.Enqueue(artifacts);
                 Assert.IsTrue(Directory.Exists(artifacts), "the build's own folder exists while it runs");
-                // -logger:<class>,<assembly>;<file>: MSBuild loads the class from the assembly and hands it the file.
-                var logger = arguments.Single(argument => argument.StartsWith("-logger:", StringComparison.Ordinal))["-logger:".Length..].Split(';');
+                // -logger:<class>,"<assembly>";"<file>": MSBuild loads the class from the assembly and hands it the
+                // file. Both paths are quoted, since MSBuild splits the switch at commas and semicolons.
+                var logger = arguments.Single(argument => argument.StartsWith("-logger:", StringComparison.Ordinal))["-logger:".Length..].Split("\";\"");
                 Assert.HasCount(2, logger);
-                Assert.StartsWith("RefTrace.BuildLogger.DiagnosticLogger,", logger[0]);
-                Assert.IsTrue(File.Exists(logger[0][(logger[0].IndexOf(',') + 1)..]), "the logger's assembly lies beside the tool's");
+                Assert.StartsWith("RefTrace.BuildLogger.DiagnosticLogger,\"", logger[0]);
+                Assert.EndsWith("\"", logger[1]);
+                Assert.IsTrue(File.Exists(logger[0][(logger[0].IndexOf('"') + 1)..]), "the logger's assembly lies beside the tool's");
                 // Written before this call returns, as every answer of the build and the restore is: then the clock
                 // moves for the engine that is asked and for no other.
-                if (!LoggerMissing) WriteLog(logger[1], BuildOutput(arguments[1]));
+                if (!LoggerMissing) WriteLog(logger[1][..^1], BuildOutput(arguments[1]));
                 Clock.Advance(BuildSeconds);
                 return new(BuildExit, BuildConsole, "");
             }
@@ -792,9 +802,10 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual(("InconsistentNaming", "Rider only", 2, "ConstraintViolation"),
             (findings[1].GetProperty("code").GetString(), findings[1].GetProperty("where").GetString(), findings[1].GetProperty("count").GetInt32(), findings[1].GetProperty("riderCategory").GetString()));
         Assert.EndsWith("/InconsistentNaming.html", findings[1].GetProperty("help").GetString()!);
-        // What NoWarn hides, and the times: nothing is hidden here, and the test's clock stands still.
+        // What NoWarn hides, and the times: nothing is hidden here, and the test's clock stands still. The
+        // project of the named file was built, but this solution does not list it, so its NoWarn was not read.
         Assert.AreEqual(0, data.GetProperty("noWarn").GetArrayLength());
-        Assert.AreEqual(1, data.GetProperty("projects").GetInt32());
+        Assert.AreEqual(0, data.GetProperty("projects").GetInt32());
         Assert.AreEqual(0.0, data.GetProperty("seconds").GetProperty("total").GetDouble());
     }
 
@@ -820,8 +831,8 @@ public sealed class WarningsCommandTests(TestContext context)
         // What is hidden is no finding: nothing is counted, and the run passes.
         Assert.AreEqual(0, result.Exit);
         Assert.Contains(string.Join('\n',
-            "  NoWarn             hides these IDs from the build and from Rider, so this report cannot list them:",
-            "                     CA1014, CS1591 in src/App/App.csproj, tests/Tests/Tests.csproj; named in no project, .props or .targets file here, so an SDK or a package sets them",
+            "  NoWarn             hides findings with these IDs from the build and from Rider, so this report cannot list them:",
+            "                     CA1014, CS1591 in src/App/App.csproj, tests/Tests/Tests.csproj; no NoWarn in a project, .props or .targets file here names them: an SDK, a package or another property does",
             "                     CA1707 in tests/Tests/Tests.csproj; named in tests/Directory.Build.props",
             "                     CS0618 in src/App/App.csproj; named in src/Directory.Build.props",
             "                     CS1574, NETSDK1212 in Lib/Lib.csproj; named in Lib/Lib.csproj",
@@ -851,7 +862,7 @@ public sealed class WarningsCommandTests(TestContext context)
             "CS1591 | src/App/App.csproj, tests/Tests/Tests.csproj | ",
             "NETSDK1212 | Lib/Lib.csproj | Lib/Lib.csproj"
         }, data.GetProperty("noWarn").EnumerateArray().Select(id => string.Join(" | ", id.GetProperty("id").GetString(),
-            string.Join(", ", id.GetProperty("projects").EnumerateArray().Select(project => project.GetString())),
+            string.Join(", ", id.GetProperty("projects").EnumerateArray().Select(project => project.GetProperty("path").GetString())),
             string.Join(", ", id.GetProperty("namedIn").EnumerateArray().Select(file => file.GetString())))).ToArray());
 
         // With --files it covers the projects that are built for them.
@@ -859,12 +870,22 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("CS1574, NETSDK1212 in Lib/Lib.csproj; named in Lib/Lib.csproj", named.Output);
         Assert.DoesNotContain("CA1707", named.Output);
 
-        // An ID that every project hides takes one short line.
+        // An ID that every project hides takes one short line. A project that hides one for a single target
+        // framework says so: its findings for the other framework are in the report.
         var all = new Engines(context);
         all.Write("App.slnx", """<Solution><Project Path="src/App/App.csproj" /><Project Path="src/Lib/Lib.csproj" /></Solution>""");
         all.NoWarn["App.csproj"] = "1701;1702;CS1591";
+        all.TargetFrameworks["Lib.csproj"] = "netstandard2.0;net11.0";
         all.NoWarn["Lib.csproj"] = "1701;1702;CS1591";
-        Assert.Contains("                     CS1591 in every project; named in no project, .props or .targets file here, so an SDK or a package sets it\n", (await RunAsync(all)).Output);
+        all.NoWarn["Lib.csproj|net11.0"] = "1701;1702;CS1591;CS1574";
+        var partly = await RunAsync(all);
+        Assert.Contains(string.Join('\n',
+            "                     CS1574 in src/Lib/Lib.csproj (net11.0 only); no NoWarn in a project, .props or .targets file here names it: an SDK, a package or another property does",
+            "                     CS1591 in every project; no NoWarn in a project, .props or .targets file here names it: an SDK, a package or another property does",
+            ""), partly.Output);
+        using var partlyJson = JsonDocument.Parse((await RunAsync(all, "--json")).Output);
+        Assert.AreEqual("""[{"path":"src/Lib/Lib.csproj","frameworks":["net11.0"]}]""",
+            partlyJson.RootElement.GetProperty("data").GetProperty("noWarn")[0].GetProperty("projects").GetRawText());
     }
 
     [TestMethod]

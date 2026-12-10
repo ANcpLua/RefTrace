@@ -138,9 +138,10 @@ internal static class SolutionFolder
         return relative.Replace('\\', '/');
     }
 
+    // A root that ends with a separator is that of a drive or of the file system.
     internal static bool IsWithin(string folder, string root)
         => folder.Length >= root.Length && folder.StartsWith(root, PathComparison)
-            && (folder.Length == root.Length || folder[root.Length] == Path.DirectorySeparatorChar);
+            && (folder.Length == root.Length || root.EndsWith(Path.DirectorySeparatorChar) || folder[root.Length] == Path.DirectorySeparatorChar);
 
     internal static bool IsSolution(string path) => Path.GetExtension(path).ToLowerInvariant() is ".slnx" or ".sln";
     internal static bool IsProject(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";

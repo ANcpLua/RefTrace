@@ -244,7 +244,7 @@ warning  CS1574 (2)  ·  C# compiler
 
 warning  NETSDK1212 (1)  ·  .NET SDK
   Lib/Lib.csproj  build only     IsTrimmable and EnableTrimAnalyzer are not supported for the target framework. Consider multi-targeting to a supported framework to enable trimming, and set IsTrimmable only for the supported frameworks. For example: …
-  MSBuild raised it in Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121, a file of an SDK or a package, for the project it is listed at
+  MSBuild raised it in Microsoft.NET.Sdk.FrameworkReferenceResolution.targets:121, a file outside the solution's folder such as an SDK's or a package's, for the project it is listed at
 
 FAIL  0 errors, 3 warnings
 ```
@@ -264,19 +264,21 @@ FAIL  0 errors, 3 warnings
   gets each message in one piece, where the console text prints every line as a diagnostic of its own. A
   Rider finding whose ID lists several compiler codes, such as `CS1574,CS1584,CS1581,CS1580`, shares its row
   with the build's finding of one of them at that place. What MSBuild raises for a project from a `.targets`
-  or `.props` file of an SDK or a package is listed at the project, and a note names that file.
+  or `.props` file of an SDK or a package is listed at the project, and a note names that file; a
+  `Directory.Build.targets` above the solution's folder is named from that folder, as `../Directory.Build.targets`.
 - `NoWarn` hides a finding from the build and from Rider alike, so no run can list it. The header therefore
-  names the IDs that each project's `NoWarn` holds beyond the .NET SDK's own (CS1701, CS1702, and IL2121 where
-  trim analysis is on), with the projects and the files of the solution's folder that name them:
+  names the IDs that each project's `NoWarn` holds beyond the .NET SDK's own (CS1701, CS1702, and IL2121 in a
+  project that is published trimmed), with the projects and the files of the solution's folder that name them:
 
   ```text
-    NoWarn             hides these IDs from the build and from Rider, so this report cannot list them:
+    NoWarn             hides findings with these IDs from the build and from Rider, so this report cannot list them:
                        CS1574, NETSDK1212 in Lib/Lib.csproj; named in Lib/Lib.csproj
-                       CA1014, CS1591 in every project; named in no project, .props or .targets file here, so an SDK or a package sets them
+                       CA1014, CS1591 in every project; no NoWarn in a project, .props or .targets file here names them: an SDK, a package or another property does
   ```
 
   These lines are no findings: nothing is counted, and the exit code stays 0 when nothing else is listed.
-  Remove an entry and run again to see what it hides. In JSON they are `noWarn`.
+  Remove an entry and run again to see what it hides. A project that hides an ID only for some of its target
+  frameworks is named with them, as in `Lib/Lib.csproj (net11.0 only)`. In JSON the lines are `noWarn`.
 - A warning stays a warning where the solution treats warnings as errors. Such a build stops at the first
   project with a warning and never compiles the projects that reference it, so their findings would be
   missing. Both engines run with `TreatWarningsAsErrors=false`, `CodeAnalysisTreatWarningsAsErrors=false`,

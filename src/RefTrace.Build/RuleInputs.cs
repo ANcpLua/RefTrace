@@ -46,7 +46,7 @@ public static partial class RuleInputs
         var projects = Projects(target);
         // The MSBuild files of the solution's folder and the Directory.* files above it, before a package's are added.
         var ownFiles = files.ToArray();
-        List<Task<(IReadOnlyList<string> Files, IReadOnlyList<string> NoWarn)>> evaluating = [];
+        List<Task<(IReadOnlyList<string> Files, IReadOnlyList<(string Framework, string NoWarn)> NoWarn)>> evaluating = [];
         foreach (var project in projects) evaluating.Add(EvaluateAsync(project, configuration, start, slots));
         var evaluations = await Task.WhenAll(evaluating).ConfigureAwait(false);
         SortedSet<string> restored = new(StringComparer.Ordinal);
@@ -121,15 +121,17 @@ public static partial class RuleInputs
             || Path.GetExtension(name).ToLowerInvariant() is ".dotsettings" or ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj";
     }
 
-    // The rule files and the NoWarn values of a project, of each of its target frameworks when it has several.
-    private static async Task<(IReadOnlyList<string> Files, IReadOnlyList<string> NoWarn)> EvaluateAsync(string project, string? configuration,
-        Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots)
+    // The rule files of a project, and its NoWarn for each target framework it is built for; the framework is ""
+    // for a project that names one.
+    private static async Task<(IReadOnlyList<string> Files, IReadOnlyList<(string Framework, string NoWarn)> NoWarn)> EvaluateAsync(string project,
+        string? configuration, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots)
     {
         var outer = await EvaluateAsync(project, configuration, null, start, slots).ConfigureAwait(false);
-        // A project built for several target frameworks reads its rule files in the build of each one.
-        if (outer.Frameworks.Count == 0) return (outer.Files, [outer.NoWarn]);
+        // A project built for several target frameworks reads its rule files, and its NoWarn, in the build of each one.
+        if (outer.Frameworks.Count == 0) return (outer.Files, [("", outer.NoWarn)]);
         var inner = await Task.WhenAll(outer.Frameworks.Select(framework => EvaluateAsync(project, configuration, framework, start, slots))).ConfigureAwait(false);
-        return ([.. outer.Files, .. inner.SelectMany(evaluated => evaluated.Files)], [outer.NoWarn, .. inner.Select(evaluated => evaluated.NoWarn)]);
+        return ([.. outer.Files, .. inner.SelectMany(evaluated => evaluated.Files)],
+            [.. outer.Frameworks.Zip(inner, (framework, evaluated) => (framework, evaluated.NoWarn))]);
     }
 
     private static async Task<(IReadOnlyList<string> Frameworks, IReadOnlyList<string> Files, string NoWarn)> EvaluateAsync(string project, string? configuration,

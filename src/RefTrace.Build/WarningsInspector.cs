@@ -27,7 +27,7 @@ public sealed record RiderCheck(string Tool, string Version, string Origin, stri
 
 // Wall time in seconds, to a tenth. Restore and BuildInPlace come first; then Build, the rebuild that the
 // findings come from, and Rider, the reading of the rule inputs and jb, run side by side. Total is the whole
-// command, so it is less than the sum of the four.
+// command, from its start to the report, so it is not the sum of the four.
 public sealed record WarningsSeconds(double Total, double Restore, double BuildInPlace, double Build, double Rider);
 
 // Verdict is fail when a finding is a warning or an error, else pass. Paths in Findings and Files are relative
@@ -36,7 +36,8 @@ public sealed record WarningsReport(string Solution, string Root, string Verdict
     int Suggestions, bool Gate, IReadOnlyList<string>? Files, BuildCheck Build, RiderCheck Rider,
     IReadOnlyList<string> Notes, IReadOnlyList<WarningFinding> Findings)
 {
-    // The number of projects whose NoWarn was read: the solution's, or with --files the ones built for them.
+    // The number of projects whose NoWarn was read: the solution's, or with --files the ones of them that were
+    // built for the named files.
     public required int Projects { get; init; }
     // What NoWarn keeps out of both engines. These are no findings and do not change the verdict.
     public required IReadOnlyList<NoWarnId> NoWarn { get; init; }
@@ -179,10 +180,13 @@ public static partial class WarningsInspector
             var rows = DiagnosticRows.Join(build, rider);
             if (options.Gate) rows = rows.Where(row => row.Level is "error" or "warning").ToArray();
 
-            // With --files the note on NoWarn covers the projects that were built for them.
+            // With --files the note on NoWarn covers the projects that were built for them. A project that the
+            // solution does not list was not evaluated, and is not counted as read.
             var builtProjects = buildTargets.Where(SolutionFolder.IsProject).Select(project => SolutionFolder.Shown(project, root)).ToHashSet(PathComparer);
+            var readProjects = rules.Projects.Select(project => SolutionFolder.Shown(project, root)).Where(builtProjects.Contains).Count();
             var noWarn = builtProjects.Count == 0 ? rules.NoWarn
-                : rules.NoWarn.Select(id => id with { Projects = [.. id.Projects.Where(builtProjects.Contains)] }).Where(id => id.Projects.Count != 0).ToArray();
+                : rules.NoWarn.Select(id => id with { Projects = [.. id.Projects.Where(project => builtProjects.Contains(project.Path))] })
+                    .Where(id => id.Projects.Count != 0).ToArray();
 
             List<string> InspectArguments(string rulesKey)
             {
@@ -259,7 +263,7 @@ public static partial class WarningsInspector
                     RiderCategory = row.Category.Length == 0 ? null : row.Category
                 }).ToArray())
             {
-                Projects = builtProjects.Count == 0 ? rules.Projects.Count : builtProjects.Count,
+                Projects = builtProjects.Count == 0 ? rules.Projects.Count : readProjects,
                 NoWarn = noWarn,
                 Seconds = new(Seconds(clock.GetElapsedTime(started)), Seconds(restoreTime), Seconds(inPlaceTime), Seconds(buildTime), Seconds(riderTime))
             };
@@ -386,8 +390,11 @@ public static partial class WarningsInspector
         {
             var raised = Path.Combine(run, $"build-{index}.jsonl");
             List<string> arguments = ["build", target, "--no-incremental", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off",
-                "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:ArtifactsPath={artifacts}", .. BuildWithWarnings,
-                $"-logger:{DiagnosticLog.LoggerType},{logger};{raised}"];
+                // MSBuild splits both switches at commas and semicolons, which a folder's name can have. Measured
+                // with SDK 11.0.101 on 2026-12-10: MSB1006 for such a property value and MSB1021 for such a logger
+                // path; the property takes them as %2C and %3B, the logger switch in quotes.
+                "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:ArtifactsPath={PropertyValue(artifacts)}", .. BuildWithWarnings,
+                $"-logger:{DiagnosticLog.LoggerType},\"{logger}\";\"{raised}\""];
             if (configuration is not null) arguments.AddRange(["-c", configuration]);
             var from = clock.GetTimestamp();
             var result = await start("dotnet", arguments, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
@@ -405,5 +412,7 @@ public static partial class WarningsInspector
                 throw new InspectionException("build-failed", $"dotnet build succeeded without loading RefTrace's logger ({logger}), so its warnings are not known.", log.Target);
         }
         return (succeeded, console.ToString(), events.ToString(), elapsed);
+
+        static string PropertyValue(string text) => text.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C");
     }
 }

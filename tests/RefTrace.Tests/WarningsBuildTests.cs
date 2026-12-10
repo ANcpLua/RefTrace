@@ -29,6 +29,8 @@ public sealed class WarningsBuildTests(TestContext context)
         }
 
         public string Root { get; }
+        // A comma and a semicolon, which MSBuild takes for separators in the switches that name this folder.
+        private string Cache => Path.Combine(Root, ".cache, of;tests");
 
         private void Write(string name, string text)
         {
@@ -52,7 +54,7 @@ public sealed class WarningsBuildTests(TestContext context)
 
             """;
 
-        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Path.Combine(Root, ".cache"), RiderApps = [], CurrentDirectory = Root };
+        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root };
 
         public static async Task<ProcessResult> DotnetAsync(ProcessRequest request, CancellationToken token)
         {
@@ -78,7 +80,7 @@ public sealed class WarningsBuildTests(TestContext context)
 
         // The compiled assemblies in the solution's own bin and obj.
         public string[] Outputs() => Directory.EnumerateFiles(Root, "*.dll", SearchOption.AllDirectories)
-            .Where(path => !path.StartsWith(Path.Combine(Root, ".cache"), StringComparison.Ordinal)).ToArray();
+            .Where(path => !path.StartsWith(Cache, StringComparison.Ordinal)).ToArray();
     }
 
     private async Task<(int Exit, JsonElement Data)> RunAsync(Solution solution)
@@ -153,7 +155,8 @@ public sealed class WarningsBuildTests(TestContext context)
         CollectionAssert.AreEqual(new[] { "CA2200", "CS0168" }, hidden.Select(id => id.GetProperty("id").GetString()).ToArray());
         foreach (var id in hidden)
         {
-            CollectionAssert.AreEqual(new[] { "App/App.csproj", "Lib/Lib.csproj" }, id.GetProperty("projects").EnumerateArray().Select(project => project.GetString()).ToArray());
+            // Each project is built for one target framework, so there is none to name.
+            Assert.AreEqual("""[{"path":"App/App.csproj"},{"path":"Lib/Lib.csproj"}]""", id.GetProperty("projects").GetRawText());
             CollectionAssert.AreEqual(new[] { "Directory.Build.props" }, id.GetProperty("namedIn").EnumerateArray().Select(file => file.GetString()).ToArray());
         }
         Assert.AreEqual(2, data.GetProperty("projects").GetInt32());
