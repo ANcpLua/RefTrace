@@ -25,13 +25,16 @@ jobs:
           version: "0.13.5"
       - name: Test package-audit tooling
         run: uv run --frozen python -m unittest discover -s tooling/tests -v
-      - name: Build and inspect
+      - name: Build and judge warnings
         if: runner.os == 'Linux'
-        run: make inspect
+        run: make warnings
       - name: Build
         if: runner.os != 'Linux'
         run: dotnet build RefTrace.slnx --configuration Release "-bl:artifacts/build-{}.binlog"
       - name: Test
+        # A hang ends after five minutes without progress and names the tests still running
+        # (tests/RefTrace.Tests/testconfig.json); this bounds the step if even that does not happen.
+        timeout-minutes: 15
         run: dotnet test --solution RefTrace.slnx --configuration Release --no-build --report-trx --coverage --coverage-output-format cobertura --results-directory artifacts/test-results "-bl:artifacts/test-{}.binlog"
       - name: Pack
         run: dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj --configuration Release --no-build --no-restore --output artifacts/packages "-bl:artifacts/pack-{}.binlog"

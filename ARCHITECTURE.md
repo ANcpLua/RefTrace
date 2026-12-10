@@ -67,10 +67,9 @@ do not read every property. The generated serializers are their production consu
 
 `RefTrace.sln.DotSettings` includes source-generated files in JetBrains solution-wide
 analysis so those reads participate in unused-member checks. Rider uses this shared
-solution setting. `make inspect` restores and builds the Release solution before running
-the pinned InspectCode tool with the same configuration, solution-wide analysis, and
-shared settings. The gate reads the resulting SARIF and fails on warnings or errors.
-The full report includes suggestions for review.
+solution setting. The gate, `make warnings`, runs `ref warnings --gate -c Release` of the
+working tree, which reads the same shared settings without solution-wide analysis and
+fails on any warning or error of the build or of Rider.
 
 ## Different questions require different evidence
 

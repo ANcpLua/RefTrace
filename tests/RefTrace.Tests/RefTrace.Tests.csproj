@@ -1,6 +1,9 @@
 <Project Sdk="MSTest.Sdk">
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
+    <!-- testconfig.json turns it on: a test run that stops making progress for five minutes names the tests
+         still running and ends, instead of hanging until CI cancels it without a word. -->
+    <EnableMicrosoftTestingExtensionsHangDump>true</EnableMicrosoftTestingExtensionsHangDump>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/RefTrace.Cli/RefTrace.Cli.csproj" />

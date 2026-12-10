@@ -12,7 +12,9 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
   not your changes, so the debug-trace skill's advice to use the installed or pinned `ref` doesn't apply here.
 - `dotnet-tools.json` pins only InspectCode (`jb`). Don't add RefTrace to it: every release would need a
   manual commit to raise the pin, and `dotnet tool run ref` would start that release instead of your changes.
-- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and InspectCode.
+- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and `make warnings`: `ref warnings
+  --gate -c Release` of the working tree on this solution, run from a copy in `artifacts/warnings-tool`. A test run
+  that makes no progress for five minutes names the tests still running and ends (`tests/RefTrace.Tests/testconfig.json`).
 - `main` takes changes only through a pull request; a GitHub ruleset refuses a direct push. This
   repository is the claude.ai marketplace of the debug-trace plugin, and claude.ai syncs it when a pull
   request merges (3 s on 2026-12-01), not on a push (`e212ccf` was not synced 15 minutes later).

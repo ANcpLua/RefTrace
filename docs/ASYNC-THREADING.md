@@ -121,8 +121,8 @@ Observed on 2026-11-23 on macOS ARM64 unless a row names another date.
 | Previous baseline, RC3 (2026-10-29 to 2026-11-10) | SDK `11.0.100-rc.3.26522.148`, Roslyn `5.12.0-1.26522.148`, `.version` `5254d8bcf59917edc1e1abc33bdf2442b77b1c70`, runtime `474ed963699fc29809015392738a15231aaae2de` | Source the rows were checked against before this recheck |
 | Runtime `release/11.0` snapshot, recorded 2026-11-02 | `5a720bffcf31577eff28c81adb6f7b7788172ece` | Every path compared below has the same blob ID at `v11.0.0` |
 | Runtime `main` snapshot, recorded 2026-11-02 | `76198de2dac7d89c9ab50d929674b4be6bfa5a6d` | Freshness comparison, not release evidence; not rechecked on 2026-11-23 |
-| Repository MSTest SDK | `4.5.2` | Current `global.json` declaration. The 2026-10-29 self-review found it newest listed and verified its NuGet package bytes and source revision; the initial validation recorded below used `4.5.1`. NuGet has listed `4.5.3` since 2026-11-11; not adopted |
-| Meziantou.Analyzer declared by RefTrace | `3.0.317`; source `0d0970fc06d68bc46210667b0eb0ee23c441e762` | `GlobalPackageReference` in `Directory.Packages.props`; latest listed when selected on 2026-10-29 and verified through NuGet registration/catalog. On 2026-11-23 NuGet lists up to `3.0.342` (published 2026-11-22); not adopted |
+| Repository MSTest SDK | `4.5.3` | Current `global.json` declaration since 2026-12-11, the newest listed then (published 2026-11-11; MTP 2.5.3). The 2026-10-29 self-review verified the package bytes and source revision of `4.5.2`; the initial validation recorded below used `4.5.1` |
+| Meziantou.Analyzer declared by RefTrace | `3.0.350`; source `3b33533aff36e617b6a664824108c105f630476f` | `GlobalPackageReference` in `Directory.Packages.props` since 2026-12-11, the newest listed then (published 2026-12-10). `3.0.317` (source `0d0970fc06d68bc46210667b0eb0ee23c441e762`) was selected on 2026-10-29 and verified through NuGet registration/catalog |
 | Newer Meziantou.Analyzer named by the 2026-11-02 reference | `3.0.320`; source `2a42a781bc8fb3c507f63c4bcfbf9719619337b2` | Published 2026-11-01; not adopted by RefTrace. No review covers the later versions |
 | Meziantou.Analyzer.Annotations | `1.8.0` | Separate optional package, still the newest listed on 2026-11-23; not required below |
 
@@ -298,7 +298,7 @@ included where stated. Custom sample names are not framework APIs.
 | A43 | `Process.RunAndCaptureTextAsync`, `ProcessTextOutput`, `ProcessExitStatus` | Candidate replacement for handwritten start/read/wait helpers. The ProcessStartInfo overload needs both redirects. A pre-canceled token still starts the process before cancellation is observed, and capture cancellation can throw instead of returning `Canceled`. Root Kill does not prove tree termination. Capture buffers whole output; define memory limits for unbounded output. [Exact implementation][process-scenarios] |
 | A44 | `Process.ReadAllTextAsync`, `WaitForExitAsync`, `Kill(entireProcessTree: true)` | Define ownership and encoding explicitly. Wait cancellation does not kill a process. Tree Kill plus a root wait does not prove descendant quiescence. In RC3, tree Kill signals the root before its descendants on every Unix target, and on macOS it can hang the application. `v11.0.0` kills descendants first and falls back to scanning all children when one cannot be reaped, in source and in the installed osx-arm64 binary (see the version baseline). ReadAllTextAsync buffers full output and can retain BOM characters; define ownership if one pipe fails while the other remains open. [Capture implementation][process-capture], [tree kill][process-unix-ga] |
 
-## Analyzer policy: verified against Meziantou.Analyzer 3.0.317
+## Analyzer policy: verified against Meziantou.Analyzer 3.0.350
 
 RefTrace references the analyzer once through `GlobalPackageReference` in
 `Directory.Packages.props`. NuGet applies it to every project in `RefTrace.slnx`
@@ -317,6 +317,17 @@ that remain. On 2026-11-23, with Roslyn 5.12.0 from SDK 11.0.100, `ResolveLockFi
 still resolves the `roslyn5.9` assemblies of 3.0.317 in RefTrace.Model, RefTrace.Cli and
 RefTrace.Tests. The `EditorConfigFiles` items and the compile-only negative samples were
 not rechecked on that SDK.
+
+On 2026-12-11 RefTrace moved to **3.0.350** with SDK 11.0.101 (Roslyn 5.12). Checked
+that day: `ResolveLockFileAnalyzers` resolves its `roslyn5.9` assemblies, and
+`EditorConfigFiles` holds the repository's `.editorconfig` and the package's
+`none.editorconfig`; the package's `default.editorconfig` keeps the defaults of the 19
+rules below and adds only MA0244 and MA0245, which `none.editorconfig` turns off; the
+props file is unchanged; the package no longer ships the `roslyn4.8` and `roslyn4.14`
+builds. A compile-only negative sample under `src/` produced each of the 14 enforced
+rules at the severity of the policy (MA0022, MA0033, MA0042, MA0064, MA0100, MA0129,
+MA0147 and MA0155 as errors; MA0004, MA0040, MA0079, MA0134, MA0158 and MA0166 as
+warnings), and the repository built with no new diagnostic.
 
 The 2026-11-02 reference selects **3.0.320** for its reusable configuration. Its
 published package names source `2a42a781bc8fb3c507f63c4bcfbf9719619337b2` and contains
@@ -390,7 +401,7 @@ to that repository; do not assume every `src` directory contains libraries.
 
 ```xml
 <!-- Directory.Packages.props: inside an ItemGroup -->
-<GlobalPackageReference Include="Meziantou.Analyzer" Version="3.0.317" />
+<GlobalPackageReference Include="Meziantou.Analyzer" Version="3.0.350" />
 
 <!-- Directory.Build.props: inside a PropertyGroup -->
 <MeziantouAnalysisMode>None</MeziantouAnalysisMode>
@@ -402,7 +413,7 @@ The following block is the checked-in `.editorconfig` policy:
 ```ini
 root = true
 
-# Meziantou.Analyzer 3.0.317: selected async/threading rules.
+# Meziantou.Analyzer 3.0.350: selected async/threading rules.
 # Other analyzers keep their existing defaults. See docs/ASYNC-THREADING.md.
 [*.cs]
 dotnet_diagnostic.MA0004.severity = warning
@@ -732,7 +743,7 @@ in an async method, `ref reflection` now reports the method itself as `caller`; 
 state-machine build reports the generated `MoveNext` there and the method as
 `declaredMethod` (see the [reference](REFERENCE.md)).
 
-[analyzer-package]: https://www.nuget.org/packages/Meziantou.Analyzer/3.0.317
+[analyzer-package]: https://www.nuget.org/packages/Meziantou.Analyzer/3.0.350
 [analyzer-props]: https://github.com/meziantou/Meziantou.Analyzer/blob/0d0970fc06d68bc46210667b0eb0ee23c441e762/src/Meziantou.Analyzer.Pack/build/Meziantou.Analyzer.props
 [analyzer-defaults]: https://github.com/meziantou/Meziantou.Analyzer/blob/0d0970fc06d68bc46210667b0eb0ee23c441e762/src/Meziantou.Analyzer.Pack/configuration/default.editorconfig
 [analyzer-rules]: https://github.com/meziantou/Meziantou.Analyzer/tree/0d0970fc06d68bc46210667b0eb0ee23c441e762/docs/Rules

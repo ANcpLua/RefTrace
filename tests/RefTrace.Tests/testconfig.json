@@ -1,0 +1,7 @@
+{
+  "commandLineOptions": {
+    "hangdump": true,
+    "hangdump-timeout": "5m",
+    "hangdump-type": "None"
+  }
+}

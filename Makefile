@@ -1,7 +1,7 @@
 DOTNET ?= dotnet
 UV ?= uv
 
-.PHONY: check restore build test audit audit-catalog audit-test tools inspect pack
+.PHONY: check restore build test audit audit-catalog audit-test tools warnings pack
 build: restore
 	$(DOTNET) build RefTrace.slnx -c Release --no-restore "-bl:artifacts/build-{}.binlog"
 restore:
@@ -17,15 +17,11 @@ audit-test:
 	$(UV) run --frozen python -m unittest discover -s tooling/tests -v
 tools:
 	$(DOTNET) tool restore
-inspect: build tools
-	@set -eu; rm -f artifacts/inspectcode.sarif; report=$$(mktemp artifacts/inspectcode.XXXXXX); trap 'rm -f "$$report"' EXIT; \
-	status=0; \
-	$(DOTNET) tool run jb -- inspectcode RefTrace.slnx --no-build --properties:Configuration=Release \
-	  --caches-home=artifacts/inspectcode-cache --LogFolder=artifacts/inspectcode-logs \
-	  --swea --settings=RefTrace.sln.DotSettings --severity=SUGGESTION --format=Sarif --output="$$report" || status=$$?; \
-	if [ ! -s "$$report" ]; then echo "InspectCode produced no SARIF report." >&2; exit 1; fi; \
-	$(UV) run --frozen python tooling/check_inspectcode.py "$$report" || status=$$?; \
-	mv "$$report" artifacts/inspectcode.sarif; exit $$status
-check: test audit-test inspect
+# The build's and Rider's warnings and errors, judged by `ref warnings --gate` of the working tree in the configuration
+# that `build` compiles. It runs from a copy, because its build in place writes to the folder the tool is built in.
+warnings: build tools
+	@set -eu; rm -rf artifacts/warnings-tool; cp -R artifacts/bin/RefTrace.Cli/release artifacts/warnings-tool; \
+	$(DOTNET) artifacts/warnings-tool/RefTrace.Cli.dll warnings RefTrace.slnx --gate -c Release
+check: test audit-test warnings
 pack:
 	$(DOTNET) pack src/RefTrace.Cli -c Release -o artifacts/packages "-bl:artifacts/pack-{}.binlog"

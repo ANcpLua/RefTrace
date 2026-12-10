@@ -237,6 +237,12 @@ What has shipped, with the release that carries it and the date. `status` above 
   whole solution: jb took 62 s without solution-wide analysis and 20 s with it (2026-12-10), since the cache
   holds the solution-wide results. One file with `--files` and a filled cache took 26 s and 27 s on nami
   with 0.17.0, inside G1's 30 s; 0.16.0 took 17 s and 21 s.
+- **R11 in RefTrace** (2026-12-11): `make check` runs `ref warnings --gate -c Release` of the working tree
+  (`make warnings`, from a copy of the tool) in place of its InspectCode step, on CI on Linux as before. Both
+  reported no warning or error, InspectCode at `4cb88c1` and `ref warnings` on the change that switched; the
+  gate took 3 min 55 s with InspectCode and 61 s with `ref warnings` on a MacBook Air, jb's cache empty each
+  time. InspectCode ran with solution-wide analysis; the `.Global` inspections leave this gate as they left
+  `ref warnings` everywhere.
 - **R12** (2026-12-10): agents find the three commands through this repository's plugin. The routing that
   the `why` skill gave is a section of the `debug-trace` skill, "Warnings, code style and versions of a .NET
   solution", and its description carries the words that ask for it (pull request 25). It is a section and no
