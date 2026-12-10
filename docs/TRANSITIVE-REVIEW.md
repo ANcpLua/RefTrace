@@ -18,7 +18,10 @@ build props register its own generated startup hook. `Directory.Packages.props` 
 uses `PrunePackageReference` to remove the optional extension through version 2.5.2
 at restore time. Its Application Insights dependency and generated startup hook
 then disappear. The bound is deliberate: review a later adapter dependency before
-extending it. This uses NuGet's
+extending it. (2026-12-11: `MSTest.TestAdapter` 4.5.3, from MSTest.Sdk 4.5.3, brings in
+`Microsoft.Testing.Extensions.Telemetry` 2.5.3, whose dependencies are those of 2.5.2 with
+the platform raised: Application Insights 2.23.0 and System.Diagnostics.DiagnosticSource
+6.0.0. The bound is 2.5.3 since then.) This uses NuGet's
 [restore-time pruning](https://learn.microsoft.com/nuget/consume-packages/package-references-in-project-files#prunepackagereference).
 
 The packaged `ref check` command now rejects either telemetry package in the test

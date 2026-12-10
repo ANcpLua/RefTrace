@@ -1,6 +1,6 @@
 root = true
 
-# Meziantou.Analyzer 3.0.317: selected async/threading rules.
+# Meziantou.Analyzer 3.0.350: selected async/threading rules.
 # Other analyzers keep their existing defaults. See docs/ASYNC-THREADING.md.
 [*.cs]
 dotnet_diagnostic.MA0004.severity = warning

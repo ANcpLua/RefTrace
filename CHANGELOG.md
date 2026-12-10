@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* The package ships System.CommandLine 3.0.1, NuGet 8.0.1 (NuGet.ProjectModel and the NuGet packages it brings)
+  and TraceEvent 4.0.2, the newest stable releases on 2026-12-11; their license texts are unchanged.
+* The repository's gate runs `ref warnings --gate -c Release` of the working tree in place of its own InspectCode
+  step, and a test run that hangs names the tests still running after five minutes and ends. MSTest.Sdk 4.5.3 and
+  Meziantou.Analyzer 3.0.350 build and test it.
+
 ## 0.18.0
 
 * `ref warnings` lists a message of several lines as one finding. MSBuild's console text prints every line
