@@ -197,6 +197,19 @@ What has shipped, with the release that carries it and the date. `status` above 
   starts, so a fresh clone's first run gives the result of every later one. jb's cache belongs to one state
   of the rule files: jb 2026.3.1 kept reporting a CA rule from its cache after the rule was set to `none`
   (measured 2026-12-10), so the cache is emptied when a rule file, a project file or the restore changes.
+- **G2 on a solution that treats warnings as errors**, since 0.17.1 (2026-12-10): such a build stops at the
+  first project with a warning and never compiles the projects that reference it, so a run, a fix of
+  everything it reported and a second run reported new findings. On nami's Release configuration with the
+  shared rule set taken in, 0.17.0 listed 24 of 32 findings; the build stopped at the first failing projects,
+  and jb does not report IDE0060, IDE0062 and IDE0066. `ref warnings` now runs both engines with warnings left
+  as warnings (`TreatWarningsAsErrors=false`, `CodeAnalysisTreatWarningsAsErrors=false`,
+  `MSBuildTreatWarningsAsErrors=false`, and an empty `WarningsAsErrors` and `MSBuildWarningsAsErrors`), so the
+  first run lists each finding, by its code and as a warning, and it fails the gate as before (R3, R13). A rule
+  that a rule file sets to `error` stays an error, and the projects behind it are listed after it is fixed.
+  The restore and the build in place run first as the repository runs them and a second time, with these
+  properties, only when they fail; what compiles only in that second build is removed with `dotnet clean`,
+  because the repository's next build would find it up to date and pass. `WarningsBuildTests` runs the real
+  build on a solution that asks for errors in all five ways; `docs/REFERENCE.md` has the measurements.
 - **Solution-wide analysis**, since 0.17.0: `ref warnings` runs jb with `--no-swea`. Measured on 2026-12-10 on
   nami at `8f3e442` with the shared rule set of R8 taken in (ANcpLua.NET.Sdk 5.0.0), jb 2026.3.1, Debug, each
   run with an empty jb cache: the whole solution gave the same 20 warnings with `--swea` and with `--no-swea`

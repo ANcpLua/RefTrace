@@ -136,7 +136,11 @@ public sealed class RuleInputsTests(TestContext context)
         var cache = Path.Combine(context.TestTempDirectory!, "cache-" + Guid.NewGuid().ToString("N"));
         var target = Path.Combine(cache, "repo", "App.slnx");
         var folder = RuleInputs.CacheFolder(cache, "2026.3.1", target, "first");
-        Assert.StartsWith(Path.Combine(cache, "inspectcode", "2026.3.1", "App-"), folder);
+        // The name that `ref help warnings` and the README give, so that the folder of one checkout can be told from
+        // another's: the solution's name and the first 16 hex digits of the SHA-256 of its full path.
+        Assert.AreEqual(Path.Combine(cache, "inspectcode", "2026.3.1",
+            "App-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(target)))[..16]), folder);
+        Assert.IsTrue(File.Exists(folder + ".rules"));
         File.WriteAllText(Path.Combine(folder, "kept"), "");
 
         Assert.AreEqual(folder, RuleInputs.CacheFolder(cache, "2026.3.1", target, "first"));

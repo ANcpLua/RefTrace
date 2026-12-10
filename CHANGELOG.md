@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.17.1
+
+* `ref warnings` lists every finding of a solution that treats warnings as errors, on the first run. Such a
+  build stops at the first project with a warning and never compiles the projects that reference it: on a
+  solution of twelve projects 0.17.0 listed 24 of 32 findings (2026-12-10). The rebuild and jb now run with
+  `TreatWarningsAsErrors=false`, `CodeAnalysisTreatWarningsAsErrors=false`, `MSBuildTreatWarningsAsErrors=false`
+  and an empty `WarningsAsErrors` and `MSBuildWarningsAsErrors`. SDK 11.0.101 needs each of the five for one
+  way of asking for errors (the technical reference has the measurements). A finding is listed by its code
+  and as a warning, by the build and by Rider alike, and a warning fails the run as before. 0.17.0 listed
+  such a finding as an error.
+* A rule that `.editorconfig` or another rule file sets to `error` stays an error. The projects that
+  reference the failing project are not compiled then, and the note on a failed build says so.
+* The restore and the build in place run first as the repository runs them, and once more with warnings left
+  as warnings when they fail. 0.17.0 exited 2 (`restore-failed`) on a restore warning that the solution
+  treats as an error; it is now a listed warning. A project that compiles only in such a second build in
+  place would be up to date for the repository's next build, which would skip it and pass where it has to
+  fail. So `ref warnings` then removes those outputs with `dotnet clean` when it ends, also after an engine
+  failed, and a note says so; a clean that fails is exit 2 (`build-failed`). A solution whose own build
+  succeeds keeps its outputs, and so does one that only fails to compile.
+* `ref help warnings`, the README and the technical reference name jb's cache folder for a solution:
+  `<cache>/inspectcode/<jb version>/<solution name>-<hash>`, where `<cache>` is the folder that
+  `REFTRACE_CACHE` names or the user's cache folder, and `<hash>` the first 16 hex digits of the SHA-256 of
+  the solution file's full path. `ref help` keeps one line per command.
+
 ## 0.17.0
 
 * Add `ref outdated [solution]`. It lists newer versions of everything a repository pins: the packages that

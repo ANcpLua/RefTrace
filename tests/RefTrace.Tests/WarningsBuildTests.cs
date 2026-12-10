@@ -1,0 +1,147 @@
+using System.Text.Json;
+using RefTrace.Build;
+using RefTrace.Cli;
+
+namespace RefTrace.Tests;
+
+// `ref warnings` with the real dotnet and only jb replaced: what the SDK that builds this repository does with
+// the properties the command passes. WarningsCommandTests replaces both engines.
+[TestClass]
+public sealed class WarningsBuildTests(TestContext context)
+{
+    // App references Lib, and each has a compiler warning (CS0168) and an analyzer warning that is on by
+    // default (CA2200).
+    private sealed class Solution
+    {
+        public Solution(TestContext context, string properties, string rules = "")
+        {
+            Root = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "build-" + Guid.NewGuid().ToString("N"))).FullName);
+            // Its own files, so that nothing of the repository these tests run in reaches the build.
+            Write("Directory.Build.props", $"<Project><PropertyGroup><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>{properties}</PropertyGroup></Project>");
+            Write("Directory.Build.targets", "<Project />");
+            Write("Directory.Packages.props", "<Project />");
+            Write(".editorconfig", "root = true\n" + rules);
+            Write("App.slnx", """<Solution><Project Path="Lib/Lib.csproj" /><Project Path="App/App.csproj" /></Solution>""");
+            Write("Lib/Lib.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""");
+            Write("Lib/Lib.cs", Source("Lib", "1"));
+            Write("App/App.csproj", """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="../Lib/Lib.csproj" /></ItemGroup></Project>""");
+            Write("App/App.cs", Source("App", "new Lib.Worker().Run()"));
+        }
+
+        public string Root { get; }
+
+        private void Write(string name, string text)
+        {
+            var path = Path.Combine(Root, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+        }
+
+        private static string Source(string name, string value) => $$"""
+            namespace {{name}};
+
+            public class Worker
+            {
+                public int Run()
+                {
+                    int unused;
+                    try { return {{value}}; }
+                    catch (Exception error) { throw error; }
+                }
+            }
+
+            """;
+
+        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Path.Combine(Root, ".cache"), RiderApps = [], CurrentDirectory = Root };
+
+        public static async Task<ProcessResult> DotnetAsync(ProcessRequest request, CancellationToken token)
+        {
+            // Without worker processes that stay behind and keep a folder of the test open.
+            Dictionary<string, string?> environment = new(request.Environment, StringComparer.Ordinal) { ["MSBUILDDISABLENODEREUSE"] = "1" };
+            return await ProcessCapture.RunAsync(request.Executable, request.Arguments, request.Directory, request.Timeout, token, environment);
+        }
+
+        private async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken token)
+        {
+            var arguments = request.Arguments;
+            if (arguments is ["tool", "list", ..])
+                return new(0, JsonSerializer.Serialize(new
+                {
+                    version = 1,
+                    data = new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.1", commands = new[] { "jb" }, manifest = Path.Combine(Root, "dotnet-tools.json") } }
+                }), "");
+            if (!arguments.Contains("inspectcode")) return await DotnetAsync(request, token);
+            var output = arguments.Single(argument => argument.StartsWith("--output=", StringComparison.Ordinal))["--output=".Length..];
+            await File.WriteAllTextAsync(output, WarningsParityTests.Sarif(), token);
+            return new(0, "", "");
+        }
+
+        // The compiled assemblies in the solution's own bin and obj.
+        public string[] Outputs() => Directory.EnumerateFiles(Root, "*.dll", SearchOption.AllDirectories)
+            .Where(path => !path.StartsWith(Path.Combine(Root, ".cache"), StringComparison.Ordinal)).ToArray();
+    }
+
+    private async Task<(int Exit, JsonElement Data)> RunAsync(Solution solution)
+    {
+        await using var output = new StringWriter();
+        await using var error = new StringWriter();
+        var exit = await CliApplication.RunAsync(["warnings", "--json"], output, error, packageSource: null, context.CancellationToken, solution.Host);
+        Assert.AreEqual("", error.ToString());
+        using var json = JsonDocument.Parse(output.ToString());
+        Assert.AreEqual("warnings", json.RootElement.GetProperty("kind").GetString(), output.ToString());
+        return (exit, json.RootElement.GetProperty("data").Clone());
+    }
+
+    private static (string? Level, string? Code, string? Path)[] Findings(JsonElement data)
+        => [.. data.GetProperty("findings").EnumerateArray().Select(finding =>
+            (finding.GetProperty("level").GetString(), finding.GetProperty("code").GetString(), finding.GetProperty("path").GetString()))];
+
+    [TestMethod]
+    public async Task EveryWayOfTreatingWarningsAsErrors_StillListsEachWarningOfBothProjects()
+    {
+        // Each of the five properties asks for errors in its own way, and each is undone by one that the command
+        // passes: without any one of them a finding below is an error, or App is never compiled.
+        var solution = new Solution(context, """
+            <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+            <WarningsAsErrors>$(WarningsAsErrors);CS0168</WarningsAsErrors>
+            <CodeAnalysisTreatWarningsAsErrors>true</CodeAnalysisTreatWarningsAsErrors>
+            <MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>
+            <MSBuildWarningsAsErrors>CS0168</MSBuildWarningsAsErrors>
+            """);
+        var (exit, data) = await RunAsync(solution);
+
+        Assert.AreEqual(1, exit);
+        Assert.IsTrue(data.GetProperty("build").GetProperty("succeeded").GetBoolean());
+        (string?, string?, string?)[] listed =
+        [
+            ("warning", "CS0168", "Lib/Lib.cs"), ("warning", "CA2200", "Lib/Lib.cs"),
+            ("warning", "CS0168", "App/App.cs"), ("warning", "CA2200", "App/App.cs")
+        ];
+        CollectionAssert.AreEquivalent(listed, Findings(data));
+        Assert.AreEqual((0, 4), (data.GetProperty("errors").GetInt32(), data.GetProperty("warnings").GetInt32()));
+        Assert.Contains("The solution's own `dotnet build` failed", string.Join('\n', data.GetProperty("notes").EnumerateArray().Select(note => note.GetString())));
+
+        // Nothing stays in place that the repository's next build would find up to date: it still fails.
+        Assert.IsEmpty(solution.Outputs());
+        var next = await Solution.DotnetAsync(new("dotnet", ["build", Path.Combine(solution.Root, "App.slnx"), "--no-restore", "-nologo", "-v:q", "-tl:off"],
+            solution.Root, TimeSpan.FromMinutes(10), new Dictionary<string, string?> { ["DOTNET_CLI_UI_LANGUAGE"] = "en" }), context.CancellationToken);
+        Assert.AreNotEqual(0, next.ExitCode);
+        Assert.Contains("error CS0168", next.Output);
+    }
+
+    [TestMethod]
+    public async Task ARuleSetToErrorInARuleFile_StaysAnErrorAndHidesTheProjectsBehindIt()
+    {
+        var solution = new Solution(context, "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>",
+            "[*.cs]\ndotnet_diagnostic.CA2200.severity = error\n");
+        var (exit, data) = await RunAsync(solution);
+
+        Assert.AreEqual(1, exit);
+        Assert.IsFalse(data.GetProperty("build").GetProperty("succeeded").GetBoolean());
+        // Lib keeps its warning as a warning next to the error. App references Lib and is not compiled.
+        (string?, string?, string?)[] listed = [("error", "CA2200", "Lib/Lib.cs"), ("warning", "CS0168", "Lib/Lib.cs")];
+        CollectionAssert.AreEquivalent(listed, Findings(data));
+        Assert.Contains("the projects that reference it are not compiled", string.Join('\n', data.GetProperty("notes").EnumerateArray().Select(note => note.GetString())));
+        Assert.IsEmpty(solution.Outputs());
+    }
+}

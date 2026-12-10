@@ -234,15 +234,31 @@ run; a result is never a pass with findings left out.
   `dotnet tool install JetBrains.ReSharper.GlobalTools`. Without `--gate` and without that pin the global `jb`
   runs, and the report says so.
 - `--all` also lists Rider's suggestions. `-c Release` selects the configuration for both engines.
+- A warning stays a warning where the solution treats warnings as errors. Such a build stops at the first
+  project with a warning and never compiles the projects that reference it, so their findings would be
+  missing. Both engines run with `TreatWarningsAsErrors=false`, `CodeAnalysisTreatWarningsAsErrors=false`,
+  `MSBuildTreatWarningsAsErrors=false` and an empty `WarningsAsErrors` and `MSBuildWarningsAsErrors`, so the
+  first run lists every finding, by its code and as a warning, and a warning fails the run. A rule that
+  `.editorconfig` or another rule file sets to `error` stays an error: the projects that reference the
+  failing project are not compiled then, a note says so, and the list is complete after the fix.
 - Rider reads packages, source generators and generated code from the solution's own `bin` and `obj`. So
   `warnings` first restores the solution and builds it in place, as `dotnet build` does; with `--files` it
-  builds the projects of the named files. A fresh clone's first run gives the result of every later one. A
-  restore that fails is exit code 2, and so is a build in place that fails while the rebuild compiles.
+  builds the projects of the named files. A fresh clone's first run gives the result of every later one.
+  When that restore or build fails, it runs once more with warnings left as warnings. A project that
+  compiles only that way would be up to date for the repository's next build, which would skip it and pass.
+  So `warnings` then removes those outputs with `dotnet clean` when it ends and says so. A restore that
+  fails both times is exit code 2, and so is a build in place that fails both times while the rebuild
+  compiles.
 - Rider's settings come from the repository: `.editorconfig` and the team-shared `.DotSettings` files. Settings
   saved on one machine are off, and the run asks no network once the solution's packages are on the machine.
-- jb keeps a cache per solution below the user's cache folder, or below the folder that `REFTRACE_CACHE` names.
-  jb does not notice a changed rule there, so `warnings` empties the cache when a rule file, a project file or
-  the restore changed; the run after such a change takes as long as the first one.
+- jb's cache for a solution is the folder `<cache>/inspectcode/<jb version>/<solution name>-<hash>`, with
+  a file of that name ending in `.rules` beside it. `<cache>` is the folder that the environment variable
+  `REFTRACE_CACHE` names, else `~/Library/Caches/RefTrace` on macOS, `$XDG_CACHE_HOME/RefTrace` or
+  `~/.cache/RefTrace` on Linux and `%LOCALAPPDATA%\RefTrace\Cache` on Windows. `<hash>` is the first 16 hex
+  digits of the SHA-256 of the solution file's full path, so each checkout has its own folder:
+  `printf %s "$(pwd -P)/MyApp.slnx" | shasum -a 256 | cut -c1-16` prints it. Deleting the folder costs one slower
+  run. jb does not notice a changed rule there, so `warnings` empties the cache when a rule file, a project
+  file or the restore changed; the run after such a change takes as long as the first one.
 
 See what is behind, and what follows Rider:
 

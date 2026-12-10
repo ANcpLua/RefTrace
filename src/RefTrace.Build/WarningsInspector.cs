@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using RefTrace.Core;
 
 namespace RefTrace.Build;
@@ -31,11 +32,23 @@ public sealed record WarningsReport(string Solution, string Root, string Verdict
 
 // Runs both engines that judge a .NET solution and joins what they report: dotnet build (the compiler and the
 // analyzers the build loads) and jb inspectcode (ReSharper's inspections, the engine inside Rider).
-public static class WarningsInspector
+public static partial class WarningsInspector
 {
     private static readonly string[] TargetPatterns = ["*.slnx", "*.sln", "*.csproj", "*.fsproj", "*.vbproj"];
     private static readonly IReadOnlyList<string> DisabledSettingsLayers = SolutionFolder.DisabledSettingsLayers;
     private static readonly StringComparer PathComparer = SolutionFolder.PathComparer;
+
+    // A project that treats warnings as errors stops its build at the first project with a warning, and the
+    // projects that reference it are never compiled: their findings would be missing. Given as global
+    // properties, these leave every warning a warning. Each one answers another way of asking for errors, and
+    // SDK 11.0.101 needs all five (measured on 2026-12-10, docs/REFERENCE.md): the first three reach the compiler
+    // and jb, the last two MSBuild's own log. A rule that a rule file sets to `error` is no warning and stays an error.
+    private static readonly string[] WarningsStayWarnings =
+    [
+        "TreatWarningsAsErrors=false", "WarningsAsErrors=", "CodeAnalysisTreatWarningsAsErrors=false",
+        "MSBuildTreatWarningsAsErrors=false", "MSBuildWarningsAsErrors="
+    ];
+    private static readonly string[] BuildWithWarnings = [.. WarningsStayWarnings.Select(property => "-p:" + property)];
 
     public static async Task<WarningsReport> RunAsync(WarningsOptions options, MachineHost host,
         CancellationToken cancellationToken = default)
@@ -71,28 +84,48 @@ public static class WarningsInspector
         // clone has none, and after an edit they are stale. So the solution is restored and built in place first,
         // as `dotnet build` does it: then a fresh clone's first run gives the result of every later one. The
         // restore reads the packages already on the machine and asks a package source only for one that is missing.
-        List<string> configured = options.Configuration is null ? [] : ["-p:Configuration=" + options.Configuration];
-        var restored = await Start("dotnet", ["restore", target, "-nologo", "-v:q", "-p:NuGetAudit=false", .. configured],
-            TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+        string[] configuration = options.Configuration is null ? [] : ["-c", options.Configuration];
+        string[] restore = ["restore", target, "-nologo", "-v:q", "-p:NuGetAudit=false",
+            .. options.Configuration is null ? (string[])[] : ["-p:Configuration=" + options.Configuration]];
+        var restored = await Start("dotnet", restore, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+        // A restore warning that the solution treats as an error fails the restore. Without that it is a warning,
+        // which the rebuild lists with all the others; the repository's next restore decides for itself again.
+        if (restored.ExitCode != 0)
+            restored = await Start("dotnet", [.. restore, .. BuildWithWarnings], TimeSpan.FromMinutes(30)).ConfigureAwait(false);
         if (restored.ExitCode != 0)
             throw new InspectionException("restore-failed",
                 $"dotnet restore failed (exit {restored.ExitCode}), so neither engine could read the solution's packages:\n{SolutionFolder.LastLines(restored.Output + "\n" + restored.Error, 15)}", target);
-        // No property that would leave the outputs in another state than the repository's own build does. When the
-        // code does not compile, this build fails and the rebuild below reports why. With --files it builds what the
-        // rebuild compiles, so a project that another agent is editing elsewhere in the solution does not stand in the way.
+        // With --files the builds compile the projects of the named files, so a project that another agent is
+        // editing elsewhere in the solution does not stand in the way.
         var buildTargets = BuildTargets(target, root, files);
         ProcessResult? inPlaceFailure = null;
-        foreach (var project in buildTargets)
-        {
-            var inPlace = await Start("dotnet", ["build", project, "--no-restore", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off",
-                .. options.Configuration is null ? (string[])[] : ["-c", options.Configuration]], TimeSpan.FromMinutes(30)).ConfigureAwait(false);
-            if (inPlace.ExitCode != 0) inPlaceFailure ??= inPlace;
-        }
-
-        var run = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(host.CacheDirectory, "runs",
-            $"{Path.GetFileNameWithoutExtension(target)}-{Guid.NewGuid():N}")).FullName);
+        // The build targets whose folders can hold outputs that the repository's own build does not leave.
+        List<string> builtWithWarnings = [];
+        var cleaned = false;
+        string? run = null;
         try
         {
+            // First as the repository builds: no property that would leave the outputs in another state. When the
+            // code does not compile, this build fails and the rebuild below reports why.
+            foreach (var project in buildTargets)
+            {
+                string[] arguments = ["build", project, "--no-restore", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off", .. configuration];
+                var inPlace = await Start("dotnet", arguments, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+                if (inPlace.ExitCode == 0) continue;
+                // A warning that the solution treats as an error fails it too, and then Rider and the rebuild lack
+                // the outputs of that project and of every project that references it. So once more with warnings
+                // left as warnings. What this build compiles is removed when the run ends, unless each warning it
+                // prints was a warning for the solution's own build already: then it compiled nothing that build
+                // refuses, as when the code does not compile.
+                var own = Lines(inPlace).ToHashSet(StringComparer.Ordinal);
+                builtWithWarnings.Add(project);
+                inPlace = await Start("dotnet", [.. arguments, .. BuildWithWarnings], TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+                if (inPlace.ExitCode != 0) inPlaceFailure ??= inPlace;
+                if (Lines(inPlace).All(line => own.Contains(line) || !WarningLine().IsMatch(line))) builtWithWarnings.Remove(project);
+            }
+
+            run = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(host.CacheDirectory, "runs",
+                $"{Path.GetFileNameWithoutExtension(target)}-{Guid.NewGuid():N}")).FullName);
             // The trailing separator matters: repositories build paths such as $(ArtifactsPath)bin/ on it.
             var artifacts = Directory.CreateDirectory(Path.Combine(run, "build")).FullName + Path.DirectorySeparatorChar;
             var sarif = Path.Combine(run, "inspectcode.sarif");
@@ -103,6 +136,12 @@ public static class WarningsInspector
             await Task.WhenAll(inspecting, building).ConfigureAwait(false);
             var report = await inspecting.ConfigureAwait(false);
             var (buildSucceeded, buildText) = await building.ConfigureAwait(false);
+            // Both engines have read the solution's outputs.
+            if (await CleanInPlaceAsync().ConfigureAwait(false) is { } unclean)
+                throw new InspectionException("build-failed",
+                    $"`dotnet clean` failed (exit {unclean.ExitCode}) after this command built the solution in place with warnings left as warnings. "
+                    + "Those outputs are still there, so the repository's next build can find them up to date and pass where it has to fail: "
+                    + $"run `dotnet clean`, then this command again.\n{SolutionFolder.LastLines(unclean.Output + "\n" + unclean.Error, 15)}", target);
             var build = BuildOutput.Parse(buildText, root);
             if (!buildSucceeded && build.All(finding => finding.Level != "error"))
                 throw new InspectionException("build-failed",
@@ -114,7 +153,7 @@ public static class WarningsInspector
 
             if (inPlaceFailure is not null && buildSucceeded)
                 throw new InspectionException("build-failed",
-                    $"`dotnet build` in place failed (exit {inPlaceFailure.ExitCode}) although this command's own rebuild succeeded, so the outputs Rider reads can be missing:\n{SolutionFolder.LastLines(inPlaceFailure.Output + "\n" + inPlaceFailure.Error, 15)}", target);
+                    $"`dotnet build` in place failed (exit {inPlaceFailure.ExitCode}), also with warnings left as warnings, although this command's own rebuild succeeded, so the outputs Rider reads can be missing:\n{SolutionFolder.LastLines(inPlaceFailure.Output + "\n" + inPlaceFailure.Error, 15)}", target);
             IReadOnlyList<EngineFinding> rider = files.Length == 0 ? report.Findings
                 : report.Findings.Where(finding => named.Contains(finding.Path)).ToArray();
             var rows = DiagnosticRows.Join(build, rider);
@@ -131,7 +170,10 @@ public static class WarningsInspector
                     $"--severity={(options.Suggestions ? "SUGGESTION" : "WARNING")}", "--format=Sarif", $"--output={sarif}",
                     $"--caches-home={RuleInputs.CacheFolder(host.CacheDirectory, pin?.Version ?? "global", target, rules)}",
                     $"--dotnetcoresdk={sdkVersion}", $"--disable-settings-layers={string.Join(';', DisabledSettingsLayers)}"];
-                if (options.Configuration is not null) arguments.Add($"--properties=Configuration={options.Configuration}");
+                // The same properties as the build's: jb 2026.3.1 reports a compiler or analyzer warning as an error
+                // in a project that treats warnings as errors, and as a warning with them (measured on 2026-12-10).
+                arguments.Add("--properties=" + string.Join(';',
+                    [.. options.Configuration is null ? (string[])[] : ["Configuration=" + options.Configuration], .. WarningsStayWarnings]));
                 // --include takes paths relative to the solution folder, separated by ';' (measured with jb 2026.3.1).
                 if (files.Length != 0) arguments.Add("--include=" + string.Join(';', files));
                 return arguments;
@@ -161,7 +203,11 @@ public static class WarningsInspector
                 InspectCodeNotes.Unresolved(rows, buildSucceeded), InspectCodeNotes.NamingDefaults(rider),
                 pinned ? "" : $"No tool manifest pins {InspectCodeNotes.ToolPackage}, so this run used the global jb, and another machine can report other findings. "
                     + $"Pin it with `dotnet new tool-manifest` and `dotnet tool install {InspectCodeNotes.ToolPackage}`.",
-                buildSucceeded ? "" : "The build failed. A failed build may stop before every analyzer ran, so the build column can be incomplete."
+                builtWithWarnings.Count == 0 ? "" : "The solution's own `dotnet build` failed, so this command built it in place once more with warnings left "
+                    + $"as warnings, for Rider and the rebuild to read. It removed those outputs afterwards with `{string.Join(' ', ["dotnet", "clean", .. configuration])}`: "
+                    + "the repository's next build compiles again instead of finding them up to date.",
+                buildSucceeded ? "" : "The build failed. A project with an error may stop before every analyzer ran, and the projects that "
+                    + "reference it are not compiled, so the build column can be incomplete: fix the errors and run again."
                     + (files.Length == 0 ? "" : " Its errors outside the named files are listed, because they stop the build."),
                 pinnedSdk is not null && pinnedSdk != sdkVersion ? $"{globalJson} pins SDK {pinnedSdk}; dotnet selected {sdkVersion}." : ""
             ];
@@ -187,10 +233,35 @@ public static class WarningsInspector
         }
         finally
         {
-            // The build went to a folder of its own so that it writes nothing into the solution; it holds no result.
-            try { Directory.Delete(run, recursive: true); }
+            // Also after an engine failed or the run was cancelled. What went wrong before stays the error.
+            try { await CleanInPlaceAsync().ConfigureAwait(false); }
+            catch (Exception error) when (error is InspectionException or System.ComponentModel.Win32Exception or IOException) { }
+            // The rebuild went to a folder of its own so that it writes nothing into the solution; it holds no result.
+            try { if (run is not null) Directory.Delete(run, recursive: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
+
+        // Outputs compiled with warnings left as warnings are up to date for the repository's next build: it
+        // skips those projects and passes where it has to fail (measured with SDK 11.0.101 on 2026-12-10).
+        // `dotnet clean` removes them, with those of the projects they reference, so that build compiles again.
+        // Runs once; returns a clean that failed.
+        async Task<ProcessResult?> CleanInPlaceAsync()
+        {
+            if (cleaned) return null;
+            cleaned = true;
+            ProcessResult? failed = null;
+            foreach (var project in builtWithWarnings)
+            {
+                // Not stopped with the engines, since it has to run after one of them failed, too.
+                var clean = await host.Run(new("dotnet", ["clean", project, "-nologo", "-v:q", "-tl:off", .. configuration], root,
+                    TimeSpan.FromMinutes(10), environment), CancellationToken.None).ConfigureAwait(false);
+                if (clean.ExitCode != 0) failed ??= clean;
+            }
+            return failed;
+        }
+
+        static IEnumerable<string> Lines(ProcessResult result)
+            => (result.Output + "\n" + result.Error).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         async Task<ProcessResult> InspectAsync(IReadOnlyList<string> arguments)
         {
@@ -213,6 +284,10 @@ public static class WarningsInspector
             }
         }
     }
+
+    // A warning as MSBuild prints it, with or without a file, a subcategory or a code: `A.cs(7,13): warning CS0168: …`.
+    [GeneratedRegex(@":\s*(?:\w+\s+)?warning\s", RegexOptions.CultureInvariant)]
+    private static partial Regex WarningLine();
 
     // A .slnx, .sln or project file, or a folder that holds exactly one of the first kind it has.
     public static string ResolveTarget(string argument, string currentDirectory)
@@ -260,7 +335,7 @@ public static class WarningsInspector
     // Every build is a full rebuild: an incremental build that compiles nothing prints no warnings.
     // EnforceCodeStyleInBuild runs the SDK's code-style analyzers (IDE rules) in the build, too. NuGetAudit asks
     // the package source for known vulnerabilities, whose answer changes with the day and the network; it is off,
-    // so one commit gets one answer.
+    // so one commit gets one answer. Warnings stay warnings, so the build reaches every project.
     private static async Task<(bool Succeeded, string Output)> BuildAsync(IReadOnlyList<string> targets, string artifacts,
         string? configuration, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start)
     {
@@ -269,7 +344,7 @@ public static class WarningsInspector
         foreach (var target in targets)
         {
             List<string> arguments = ["build", target, "--no-incremental", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off",
-                "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:ArtifactsPath={artifacts}"];
+                "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:ArtifactsPath={artifacts}", .. BuildWithWarnings];
             if (configuration is not null) arguments.AddRange(["-c", configuration]);
             var result = await start("dotnet", arguments, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
             succeeded &= result.ExitCode == 0;

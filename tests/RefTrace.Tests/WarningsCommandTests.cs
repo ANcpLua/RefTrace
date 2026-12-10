@@ -40,6 +40,12 @@ public sealed class WarningsCommandTests(TestContext context)
         public int RestoreExit { get; set; }
         public string RestoreOutput { get; set; } = "";
         public int BuildInPlaceExit { get; set; }
+        // A solution that treats warnings as errors and has one: its own restore and build in place fail, and
+        // the same commands succeed once they leave warnings as warnings.
+        public bool StopsAtAWarning { get; set; }
+        // The one project file whose build stops that way; null for the restore and every build.
+        public string? StopsOnlyIn { get; set; }
+        public int CleanExit { get; set; }
         public int InspectExit { get; set; }
         // A jb that answers from its cache folder, as the real one does; null for the report in Sarif.
         public Func<string, string>? InspectFromCache { get; set; }
@@ -64,9 +70,18 @@ public sealed class WarningsCommandTests(TestContext context)
         public static bool IsRebuild(ProcessRequest request) => request.Arguments[0] == "build" && request.Arguments.Contains("--no-incremental");
         public static bool IsBuildInPlace(ProcessRequest request) => request.Arguments[0] == "build" && !request.Arguments.Contains("--no-incremental");
         public static bool IsInspection(ProcessRequest request) => request.Arguments.Contains("inspectcode");
+        public static bool IsRestore(ProcessRequest request) => request.Arguments[0] == "restore";
+        public static bool IsClean(ProcessRequest request) => request.Arguments[0] == "clean";
+        // The properties that leave a warning a warning, as dotnet takes them.
+        public static readonly string[] WithWarnings =
+        [
+            "-p:TreatWarningsAsErrors=false", "-p:WarningsAsErrors=", "-p:CodeAnalysisTreatWarningsAsErrors=false",
+            "-p:MSBuildTreatWarningsAsErrors=false", "-p:MSBuildWarningsAsErrors="
+        ];
+        public static bool LeavesWarnings(ProcessRequest request) => WithWarnings.All(request.Arguments.Contains);
         public ProcessRequest Build => Requests.Single(IsRebuild);
         public ProcessRequest Inspect => Requests.Single(IsInspection);
-        public ProcessRequest Restore => Requests.Single(request => request.Arguments[0] == "restore");
+        public ProcessRequest Restore => Requests.Single(IsRestore);
         public static string CacheHome(ProcessRequest inspection)
             => inspection.Arguments.Single(argument => argument.StartsWith("--caches-home=", StringComparison.Ordinal))["--caches-home=".Length..];
 
@@ -83,7 +98,16 @@ public sealed class WarningsCommandTests(TestContext context)
                     version = 1,
                     data = Manifest is null ? [] : new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.1", commands = new[] { "jb" }, manifest = Manifest } }
                 }), "");
-            if (request.Executable == "dotnet" && arguments[0] == "restore") return new(RestoreExit, RestoreOutput, "");
+            // What fails only where a warning counts as an error succeeds with the properties.
+            var stops = StopsAtAWarning && (StopsOnlyIn is null || Path.GetFileName(arguments[1]) == StopsOnlyIn);
+            var stopped = stops && !LeavesWarnings(request) ? 1 : 0;
+            if (request.Executable == "dotnet" && arguments[0] == "restore")
+                return new(RestoreExit != 0 ? RestoreExit : stopped, stopped != 0 ? "error NU1510: PackageReference X will not be pruned." : RestoreOutput, "");
+            if (request.Executable == "dotnet" && arguments[0] == "clean")
+            {
+                Assert.IsFalse(arguments.Any(argument => argument.StartsWith("-p:", StringComparison.Ordinal)), "the clean removes what the repository's own build writes");
+                return new(CleanExit, CleanExit == 0 ? "" : "error MSB3231: Unable to remove directory", "");
+            }
             if (request.Executable == "dotnet" && arguments[0] == "msbuild")
                 return new(0, JsonSerializer.Serialize(new
                 {
@@ -93,7 +117,11 @@ public sealed class WarningsCommandTests(TestContext context)
             if (IsBuildInPlace(request))
             {
                 Assert.IsFalse(arguments.Any(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal)), "a build in place goes to the solution's own folders");
-                return new(BuildInPlaceExit, BuildInPlaceExit == 0 ? "" : "error MSB4018: the build in place broke", "");
+                // A warning that counts as an error is printed either way: as an error by the solution's own build,
+                // else as a warning. A build that breaks prints the same both times, an ordinary warning included.
+                var printed = (BuildInPlaceExit != 0 ? "C.cs(2,9): warning CS0169: The field 'f' is never used\nerror MSB4018: the build in place broke\n" : "")
+                    + (stops ? $"A.cs(5,9): {(stopped != 0 ? "error" : "warning")} CS0168: The variable 'x' is declared but never used\n" : "");
+                return new(BuildInPlaceExit != 0 ? BuildInPlaceExit : stopped, printed, "");
             }
             if (request.Executable == "dotnet" && arguments[0] == "build")
             {
@@ -148,6 +176,8 @@ public sealed class WarningsCommandTests(TestContext context)
         var build = engines.Build;
         CollectionAssert.AreEqual(new[] { "build", target, "--no-incremental" }, build.Arguments.Take(3).ToArray());
         CollectionAssert.IsSubsetOf(new[] { "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", "-tl:off", "-c", "Release" }, build.Arguments.ToArray());
+        // A warning stays a warning, also where the solution asks for an error, so the build reaches every project.
+        CollectionAssert.IsSubsetOf(Engines.WithWarnings, build.Arguments.ToArray());
         Assert.AreEqual(engines.Root, build.Directory);
         Assert.AreEqual("en", build.Environment["DOTNET_CLI_UI_LANGUAGE"]);
 
@@ -158,11 +188,18 @@ public sealed class WarningsCommandTests(TestContext context)
         CollectionAssert.IsSubsetOf(new[]
         {
             "--no-build", "--no-updates", "--no-swea", "--severity=WARNING", "--format=Sarif", "--dotnetcoresdk=11.0.101",
-            "--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal", "--properties=Configuration=Release"
+            "--disable-settings-layers=GlobalAll;GlobalPerProduct;SolutionPersonal;ProjectPersonal",
+            // Rider judges with the same properties as the build.
+            "--properties=Configuration=Release;TreatWarningsAsErrors=false;WarningsAsErrors=;CodeAnalysisTreatWarningsAsErrors=false;MSBuildTreatWarningsAsErrors=false;MSBuildWarningsAsErrors="
         }, inspect.Arguments.ToArray());
         // A cache folder per jb version and solution.
         Assert.StartsWith(Path.Combine(engines.Cache, "inspectcode", "2026.3.1", "App-"), Engines.CacheHome(inspect));
         Assert.IsFalse(inspect.Arguments.Any(argument => argument.StartsWith("--include", StringComparison.Ordinal)));
+
+        var debug = new Engines(context);
+        await RunAsync(debug);
+        Assert.Contains("--properties=TreatWarningsAsErrors=false;WarningsAsErrors=;CodeAnalysisTreatWarningsAsErrors=false;MSBuildTreatWarningsAsErrors=false;MSBuildWarningsAsErrors=",
+            debug.Inspect.Arguments.ToArray());
     }
 
     [TestMethod]
@@ -187,6 +224,8 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.IsLessThan(order.IndexOf(inPlace), order.IndexOf(restore));
         Assert.IsLessThan(order.IndexOf(engines.Build), order.IndexOf(inPlace));
         Assert.IsLessThan(order.IndexOf(engines.Inspect), order.IndexOf(inPlace));
+        // Both succeeded, so nothing ran twice, and the outputs stay: they are the repository's own.
+        Assert.IsFalse(order.Any(Engines.IsClean));
 
         // With --files the whole solution is restored, because Rider loads all of it, and only the projects of the
         // named files are built: a project that another agent is editing elsewhere does not stand in the way.
@@ -207,6 +246,8 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("error [restore-failed]", failed.Error);
         Assert.Contains("NU1301", failed.Error);
         Assert.IsFalse(offline.Requests.Any(request => request.Arguments[0] == "build" || Engines.IsInspection(request)));
+        // It was tried once more with warnings left as warnings, in case one of them was the error.
+        CollectionAssert.AreEqual(new[] { false, true }, offline.Requests.Where(Engines.IsRestore).Select(Engines.LeavesWarnings).ToArray());
 
         // The build in place fails although the command's own rebuild compiles everything: Rider's inputs can be missing.
         var broken = new Engines(context) { BuildInPlaceExit = 1 };
@@ -215,6 +256,11 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual("", inconsistent.Output);
         Assert.Contains("error [build-failed]", inconsistent.Error);
         Assert.Contains("the build in place broke", inconsistent.Error);
+        Assert.Contains("also with warnings left as warnings", inconsistent.Error);
+        // It was tried a second time. That build printed no warning that the solution's own build had not printed
+        // as a warning, so it compiled nothing that build refuses, and its outputs stay.
+        CollectionAssert.AreEqual(new[] { false, true }, broken.Requests.Where(Engines.IsBuildInPlace).Select(Engines.LeavesWarnings).ToArray());
+        Assert.IsFalse(broken.Requests.Any(Engines.IsClean));
 
         // Code that does not compile fails both builds: the rebuild's errors are the answer. What Rider cannot
         // resolve beyond them is named with its likely cause.
@@ -228,6 +274,8 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual(1, listed.Exit);
         Assert.Contains("error    IDE0051 (1)", listed.Output);
         Assert.Contains("Rider can't resolve 1 name where the build reports no error. The build failed", listed.Output);
+        Assert.DoesNotContain("dotnet clean", listed.Output);
+        Assert.IsFalse(uncompiled.Requests.Any(Engines.IsClean));
 
         // With current outputs, a name only Rider cannot resolve is Rider's own finding.
         var differs = new Engines(context) { Sarif = uncompiled.Sarif };
@@ -236,6 +284,83 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("Rider can't resolve 1 name the build compiles. This command ran `dotnet build` on the solution in place before it inspected", kept.Output);
         Assert.Contains("src/App/A.cs:4  Rider only", kept.Output);
         Assert.AreEqual(1, differs.Requests.Count(Engines.IsInspection));
+    }
+
+    [TestMethod]
+    public async Task AWarningTheSolutionTreatsAsAnError_IsListedAsAWarningWithTheOnesBehindIt()
+    {
+        // The solution's own build stops at the first project with a warning that counts as an error, here Lib,
+        // and never compiles App, which references Lib. With warnings left as warnings both report theirs.
+        var engines = new Engines(context) { StopsAtAWarning = true };
+        engines.BuildOutput = _ => Located(engines, "src/Lib/C.cs", 4, Unused, "src/Lib/Lib.csproj") + Located(engines, "src/App/A.cs", 5, Unused);
+        engines.Sarif = WarningsParityTests.Sarif(("CSharpWarnings::CS0168", "warning", "src/App/A.cs", 5, "The variable 'x' is declared but never used"));
+        var result = await RunAsync(engines, "--gate", "-c", "Release");
+
+        // Counted and printed as any warning is, and it fails the gate.
+        Assert.AreEqual(1, result.Exit);
+        Assert.Contains("dotnet build       0 errors, 2 warnings  (SDK 11.0.101, pinned by global.json, Release, build succeeded)", result.Output);
+        Assert.Contains(string.Join('\n',
+            "src/App/A.cs:5: warning CS0168: The variable 'x' is declared but never used  [build + Rider; C# compiler]",
+            "src/Lib/C.cs:4: warning CS0168: The variable 'x' is declared but never used  [build only; C# compiler]",
+            "",
+            "FAIL  0 errors, 2 warnings"), result.Output);
+        Assert.Contains("The solution's own `dotnet build` failed, so this command built it in place once more with warnings left as warnings, "
+            + "for Rider and the rebuild to read. It removed those outputs afterwards with `dotnet clean -c Release`: "
+            + "the repository's next build compiles again instead of finding them up to date.", result.Output);
+
+        // The restore and the build in place run first as the repository runs them, and only after a failure
+        // with warnings left as warnings.
+        var order = engines.Requests.ToList();
+        CollectionAssert.AreEqual(new[] { false, true }, order.Where(Engines.IsRestore).Select(Engines.LeavesWarnings).ToArray());
+        CollectionAssert.AreEqual(new[] { false, true }, order.Where(Engines.IsBuildInPlace).Select(Engines.LeavesWarnings).ToArray());
+        // What the second build left in place is up to date for the repository's next build, which would skip
+        // those projects and pass. The clean comes when both engines have read it, as the repository would run it.
+        var clean = order.Single(Engines.IsClean);
+        CollectionAssert.AreEqual(new[] { "clean", Path.Combine(engines.Root, "App.slnx") }, clean.Arguments.Take(2).ToArray());
+        CollectionAssert.IsSubsetOf(new[] { "-c", "Release" }, clean.Arguments.ToArray());
+        Assert.AreEqual(order.Count - 1, order.IndexOf(clean));
+
+        // With --files it removes what it built that way: the projects of the named files.
+        var scoped = new Engines(context) { StopsAtAWarning = true };
+        var named = await RunAsync(scoped, "--files", "src/App/A.cs", "src/Lib/C.cs");
+        Assert.AreEqual(0, named.Exit);
+        Assert.Contains("It removed those outputs afterwards with `dotnet clean`:", named.Output);
+        CollectionAssert.AreEqual(new[] { Path.Combine(scoped.Root, "src", "App", "App.csproj"), Path.Combine(scoped.Root, "src", "Lib", "Lib.csproj") },
+            scoped.Requests.Where(Engines.IsClean).Select(request => request.Arguments[1]).ToArray());
+        // A named project whose own build succeeds was built once, and its outputs stay.
+        var one = new Engines(context) { StopsAtAWarning = true, StopsOnlyIn = "Lib.csproj" };
+        await RunAsync(one, "--files", "src/App/A.cs", "src/Lib/C.cs");
+        Assert.AreEqual(3, one.Requests.Count(Engines.IsBuildInPlace));
+        CollectionAssert.AreEqual(new[] { Path.Combine(one.Root, "src", "Lib", "Lib.csproj") }, one.Requests.Where(Engines.IsClean).Select(request => request.Arguments[1]).ToArray());
+    }
+
+    [TestMethod]
+    public async Task OutputsBuiltWithWarningsLeftAsWarnings_AreRemovedAlsoWhenTheRunFails()
+    {
+        var failing = new Engines(context) { StopsAtAWarning = true, InspectExit = 3 };
+        var failed = await RunAsync(failing);
+        Assert.AreEqual(2, failed.Exit);
+        Assert.Contains("error [inspection-failed]", failed.Error);
+        Assert.AreEqual(1, failing.Requests.Count(Engines.IsClean));
+
+        // One project does not compile and another has a warning that counts as an error: the second build in
+        // place fails as well, and what it compiled with that warning is removed all the same.
+        var mixed = new Engines(context) { StopsAtAWarning = true, BuildInPlaceExit = 1, BuildExit = 1 };
+        mixed.BuildOutput = _ => Located(mixed, "src/Lib/C.cs", 3, "error CS0103: The name 'y' does not exist in the current context", "src/Lib/Lib.csproj");
+        var listed = await RunAsync(mixed);
+        Assert.AreEqual(1, listed.Exit);
+        Assert.Contains("It removed those outputs afterwards with `dotnet clean`", listed.Output);
+        Assert.AreEqual(1, mixed.Requests.Count(Engines.IsClean));
+
+        // A clean that fails leaves them in place: no result, and the error names the way out.
+        var unclean = new Engines(context) { StopsAtAWarning = true, CleanExit = 1 };
+        var left = await RunAsync(unclean);
+        Assert.AreEqual(2, left.Exit);
+        Assert.AreEqual("", left.Output);
+        Assert.Contains("error [build-failed]", left.Error);
+        Assert.Contains("`dotnet clean` failed (exit 1) after this command built the solution in place with warnings left as warnings.", left.Error);
+        Assert.Contains("run `dotnet clean`, then this command again.", left.Error);
+        Assert.Contains("MSB3231", left.Error);
     }
 
     [TestMethod]
@@ -544,7 +669,9 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("dotnet build       1 error, 0 warnings  (SDK 11.0.101, pinned by global.json, build failed)", result.Output);
         Assert.Contains("error    CS0103 (1)  ·  C# compiler", result.Output);
         Assert.Contains("src/App/A.cs:3  build + Rider  Cannot resolve symbol 'y'", result.Output);
-        Assert.Contains("A failed build may stop before every analyzer ran", result.Output);
+        // The projects behind an error report nothing, so the list is complete only after the error is fixed.
+        Assert.Contains("A project with an error may stop before every analyzer ran, and the projects that reference it are not compiled, "
+            + "so the build column can be incomplete: fix the errors and run again.", result.Output);
         Assert.DoesNotContain("Rider can't resolve", result.Output);
     }
 
@@ -621,6 +748,15 @@ public sealed class WarningsCommandTests(TestContext context)
         var help = await Fixtures.RunCliAsync(context, "warnings", "--help");
         Assert.AreEqual(0, help.Exit);
         foreach (var option in new[] { "--files", "--gate", "--all", "--configuration", "--json" }) Assert.Contains(option, help.Output);
-        Assert.Contains("warnings [<solution>]", (await Fixtures.RunCliAsync(context, "help")).Output);
+        // What a solution that treats warnings as errors gets, and which cache folder belongs to a checkout.
+        var text = string.Join(' ', help.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains("A warning is listed as a warning also where the solution treats warnings as errors", text);
+        Assert.Contains("the folder <cache>/inspectcode/<jb version>/<solution name>-<hash>", text);
+        Assert.Contains("<cache> is the folder that REFTRACE_CACHE names, else ~/Library/Caches/RefTrace (macOS)", text);
+        Assert.Contains("<hash> is the first 16 hex digits of the SHA-256 of the solution file's full path", text);
+        // The overview keeps one line per command.
+        var overview = (await Fixtures.RunCliAsync(context, "help")).Output;
+        Assert.Contains("warnings [<solution>]       List the warnings and errors of the build and of Rider, each with the engine that reports it.\n", overview.ReplaceLineEndings("\n"));
+        Assert.DoesNotContain("REFTRACE_CACHE", overview);
     }
 }
