@@ -59,7 +59,7 @@ internal static class SuppressionsText
     {
         [SuppressionsInspector.Dead] = "hide no warning or error: remove them",
         [SuppressionsInspector.Fixable] = "hide warnings or errors and name no reason to stay: fix what they hide and remove them, or annotate them",
-        [SuppressionsInspector.Unannotated] = "not measured, and name no reason to stay: annotate them, or measure them with --measure",
+        [SuppressionsInspector.Unannotated] = "not measured (a note above says why), and name no reason to stay: annotate them",
         [SuppressionsInspector.Ready] = "unavoidable, and a trigger is met: remove them and run the gate",
         [SuppressionsInspector.Refactor] = "kept until the change they name",
         [SuppressionsInspector.Unavoidable] = "kept until a trigger is met"
