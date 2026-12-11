@@ -384,7 +384,9 @@ public static class SuppressionsInspector
             }
         if (files.Count == 0) files.AddRange(Files(root));
         var common = CommonFolder(root, copyTop);
-        var copyRoot = common is null ? Path.Combine(copyTop, "solution") : Path.Combine(copyTop, Path.GetRelativePath(common, root));
+        // When the run folder lies inside the solution's, the two share the solution's folder, and the copy is the
+        // run's copy folder itself: Windows refused `copy\.` as a process's working folder.
+        var copyRoot = Path.GetFullPath(common is null ? Path.Combine(copyTop, "solution") : Path.Combine(copyTop, Path.GetRelativePath(common, root)));
         foreach (var file in files.Where(file => File.Exists(file) && !SolutionFolder.IsWithin(file, run)))
             CopyFile(file, Path.Combine(copyRoot, Path.GetRelativePath(root, file)));
         if (common is not null)
