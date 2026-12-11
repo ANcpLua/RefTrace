@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+## 0.20.0
+
+* `ref suppressions` lists every suppression of a solution, what it silences by ID and place, and whether it
+  can go: `#pragma warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` (also as assembly
+  attributes), `// ReSharper disable` comments, `NoWarn` entries, keys of the repository's `.editorconfig` and
+  `.globalconfig` that set a rule lower than the shared rule set, and the entries of an `accepted-warnings.json`.
+  Each is `dead` (it silences no warning or error), `fixable` (it silences some and gives no reason to stay),
+  `unannotated` (not measured, no reason), `ready` (annotated, and a trigger is met), `refactor` or
+  `unavoidable`; the first four fail `--gate`. The output explains each class it prints in one line, with what to
+  do next.
+* The gate fails closed. Every suppression counts, in generated code and in files no build compiles too; what a
+  run did not execute (a file, a `Condition`, an analyzer, a later step, an `#if` branch) is "not measured", never
+  "dead", and fails unless annotated; and a warning that the compiler names as suppressed by something RefTrace did
+  not read fails as `unmatched`. Besides the forms above it reads `MSBuildWarningsAsMessages`, an item's `NoWarn`,
+  `using` aliases of the attributes, rule keys the shared rule set does not decide, bulk and code-style severities
+  and `generated_code`.
+* `--measure` changes no other byte of a file in its copy: it comments out the comment the lexer found, and leaves
+  a file whose encoding does not read back exactly as it is, with its suppressions not measured.
+* One build measures the `#pragma`, attribute and `NoWarn` suppressions. With an ErrorLog, the C# compiler of
+  SDK 11.0.101 writes each diagnostic that a `#pragma` or an attribute silences into its SARIF log with a
+  `suppressions` entry, and the same build, with each project's `NoWarn` emptied down to the SDK's own IDs,
+  reports what `NoWarn` silenced. `--measure` also measures ReSharper comments and lowered rule keys, which leave
+  no trace in a build, by commenting them out in a copy of the solution's folder and running the build and
+  `jb inspectcode` there: on dotcov it found that 35 of 36 `// ReSharper disable once` comments silence nothing,
+  as a hand measurement had.
+* An annotation next to a suppression says why it stays and when it can go, in one grammar for comments,
+  `Justification` strings and XML comments: `unavoidable until <trigger> [or <trigger>]: <reason>` or
+  `refactor until <issue or pull request URL>: <change>`. A trigger is a package, local tool or SDK version,
+  checked against what the suppression's own projects restored, the tool manifest and the selected SDK; `no
+  <target framework>`; or a GitHub or YouTrack issue or pull request. A `refactor` without its tracked item is
+  no annotation. `--online` asks about every issue and pull request: a closed one meets its trigger, and one the
+  tracker does not know makes the annotation none.
+* Each kept or fixable suppression that reaches further than what it silences, such as a `NoWarn` for one line
+  of one file, gets a line `narrower:` with the form to write instead: the narrowest of one place (`#pragma` or
+  attribute), one file (an `.editorconfig` section), a project (`NoWarn`, for IDs no line of code carries) and
+  the shared rule set.
+* In a Git repository, the suppressions that the branch adds since its merge base with the default branch, and
+  the ones whose annotation it adds or changes, are marked `new` and listed first, for review.
+
 ## 0.19.0
 
 * `ref warnings` names the projects that only one engine judges, or neither. A project that the solution lists

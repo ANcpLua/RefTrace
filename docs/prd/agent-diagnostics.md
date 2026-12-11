@@ -68,6 +68,12 @@ The owner set these on 2026-12-09.
   outdated pin of the .NET SDK, jb and RefTrace, and the jb update it prints, applied by a scheduled
   job, keeps jb at Rider's version (the job itself lives in the developer machine's setup).
 
+- **G6** A gate's "zero warnings" means zero: every suppression that stays says why, and when it can go
+  (owner, 2026-12-11). Some suppressions are unavoidable while an upstream issue exists, others go with a
+  refactor, and planning predicts when each can go. Reached when `ref suppressions --gate` passes on a
+  repository only when each suppression it measures silences a warning or an error and each one carries an
+  annotation that the tool checked, and fails on one whose trigger is met.
+
 ## Non-goals
 
 - A human interface. The users are coding agents; a human interface comes once agents use it without
@@ -106,6 +112,7 @@ The owner set these on 2026-12-09.
 | R11 | Each repository's gate runs `ref warnings --gate`: in RefTrace and ancplua-fprog in place of their own InspectCode step, in nami, whose gate has none (its lane `./eng/inspect.sh` runs by hand), as a new step. It is switched on in the same change that fixes the repository's last finding, so the gate is never red on `main`, and after the gate time with it has been measured. | G1, G2 | none |
 | R12 | Once R1 to R7 pass the parity lists, the standalone `why` is removed: its install, its agent skill and the links to it. | G4 | none |
 | R13 | Every `ref` command passes or fails with the exit codes of R3, with no pass that carries diagnostics; each finding or stale result it mentions is printed in its own output, a stale result with its age. On 2026-12-09 nami's gate printed `PASS WITH DIAGNOSTICS ... (7 diagnostic lines)`, and the agent reading it reported a pass. The seven lines were the gate's own build output, which it counts in its log: IL2104 and IL3053 for DuckDB.NET.Data, and five lines of Apple's toolchain at the NativeAOT link (found on 2026-12-10; CI on Linux counts 2). They were not the records of its inspection lanes, as this requirement first said. Lines from outside a repository's code count like any other. A toolchain line is fixed at its cause, in the build's configuration. A dependency's line that no change to the repository removes is accepted by assembly and version in one place the gate reads, is printed as accepted, and counts again when the version changes. Every other line fails the gate. | G1, G2 | none |
+| R14 | `ref suppressions [SOLUTION]` lists every suppression of the solution (`#pragma warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` also as assembly attributes, `// ReSharper disable` comments, `NoWarn` entries, keys of the repository's rule files that set a rule lower than the shared rule set, and the entries of an `accepted-warnings.json`) with what each silences, by ID and place: the compiler's suppressed diagnostics and what `NoWarn` silenced in one build, ReSharper comments and lowered keys by removal in a copy with `--measure`. Each is dead, fixable, unannotated, ready, refactor or unavoidable, and the output says in a line what each class means and what to do next; refactor and unavoidable come from an annotation next to it in one grammar for every form. An unavoidable one names triggers checked offline (package, tool and SDK versions against the suppression's own projects, target frameworks) or with `--online` (issues), and a refactor names the issue or pull request that tracks its change. It names the narrowest scope that holds what a suppression silences, and the narrower form when it reaches further, and it lists first what the branch added since the default branch. `--gate` fails on the first four, with the exit codes of R3, and fails closed: no suppression of these forms passes unexamined with exit 0, generated code and files no build compiles included; a warning that the compiler names as suppressed by something it did not read fails; and what the run did not execute (an engine, a step, an `#if` branch) is "not measured", never "dead". `--measure` changes no byte of the copy beyond the suppressions it comments out. | G6 | none: `docs/REFERENCE.md` has the details |
 
 ### Parity
 
@@ -265,6 +272,26 @@ What has shipped, with the release that carries it and the date. `status` above 
   one would need a first upload where no sync exists. After that merge, on the same day, `why`'s install, its
   skill and the links to it were removed from the developer machine's setup, and `ANcpLua/why` was archived;
   its history stays readable there.
+- **R14**, `ref suppressions`: for RefTrace 0.20.0, with G6 and R14 added to this document on 2026-12-11. The
+  owner tries a new command before its pull request is merged, and that merge is the gate: it then reaches the
+  `debug-trace` skill and the developer machine's tools like any other command, with no "experimental" mark,
+  which would steer agents away from improving it (owner, 2026-12-11). Pull request 31 was the first version;
+  the owner's review of it on 2026-12-11 asked for what each suppression silences by ID and place, where each
+  belongs, annotations that the tool checks rather than only finds, the suppressions a branch adds listed first,
+  and one line per class in the output, and its successor carries all of it. The measurement rests on the
+  compiler: with an ErrorLog, SDK 11.0.101 writes each diagnostic that a `#pragma` or an attribute silences into
+  its SARIF log with a `suppressions` entry, so one build measures those and, with each project's `NoWarn`
+  emptied, what `NoWarn` silenced. jb 2026.3.1 reports nothing of what a ReSharper comment silences, so
+  `--measure` removes the comments in a copy. Pull request 31's version measured with `--measure` on 2026-12-11
+  (dead / fixable / unannotated / not judged, a group its successor no longer has): Paperless 3 / 6 / 0 / 4, among them its four CA2000 attributes silencing five
+  findings and two `NoWarn` IDs silencing one each; ANcpLua.Analyzers 7 / 0 / 0 / 2, its `// ReSharper disable
+  All` among the dead (the RS1041 `NoWarn` was gone by then); ANcpLua.NET.Sdk 0 / 2 / 0 / 0;
+  ANcpLua.Roslyn.Utilities 9 / 5 / 4 / 9, the four unannotated ones two IL2057 attributes in a project whose
+  build runs no trim analyzer and two CA1849 pragmas in `#if` regions, the nine not judged in polyfills marked
+  `<auto-generated />`; dotcov 35 / 1 / 0 / 0, as a hand measurement had found. None of these repositories has an
+  annotation yet; bringing them onto `--gate` is the next step, one at a time, as for R11. RefTrace's own gate,
+  CI and the `debug-trace` skill take the command in a pull request of their own after the owner's merge: agents
+  copy what RefTrace's own gate does, and they would copy a command the owner has not tried (owner, 2026-12-11).
 
 ## Risks and open questions
 
@@ -275,5 +302,14 @@ What has shipped, with the release that carries it and the date. `status` above 
 - csharp-ls 0.28.0 showed false CS0122 errors after a project-file change until the session restarted
   (2026-11-10), and the Claude Code plugin stayed off since then; 0.29.0 handled a union and a closed
   class on 2026-11-29 but was never tried on a C# 15 repository. R10 tries it only after R8.
+- `ref suppressions` does not count Rider severities that a team-shared `.DotSettings` file lowers, nor MSBuild
+  properties that switch analysis off or down (`WarningLevel`, `RunAnalyzers`, `AnalysisMode`), which the shared
+  rule set's owner decides; it reads keys for many rules at once, code-style severities and `generated_code`, but
+  does not measure what they silence (2026-12-11). A global rule file of the repository (`is_global = true`) is a
+  rule set of its own, such as the `Default.editorconfig` that ANcpLua.Analyzers generates and ships for its rules:
+  its keys count only where the shared rule set decides them higher and the file wins by `global_level`, so a rule
+  it turns off that the set leaves to its default does not count. ANcpLua.Analyzers' file (level 50) turns off 46 AL
+  rules that the set's (level 13) turns on; a check in its build of the generated file against its source fails
+  the copy of `--measure`, so they are not measured (2026-12-11).
 - **Q1** Does the agy CLI have a language-server client, so that R10 can serve Gemini as well?
   Unverified; the agent doing R10 settles it by trying.

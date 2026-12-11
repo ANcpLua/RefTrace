@@ -246,6 +246,7 @@ public static partial class CliApplication
         AddWarningsCommand(root, json, output, error, machine);
         AddOutdatedCommand(root, json, output, error, machine);
         AddCleanupCommand(root, json, output, error, machine);
+        AddSuppressionsCommand(root, json, output, error, machine);
         AddUpdateCommand(root, json, plain, output, error);
         CliHelp.Configure(root, output, error);
         var parsed = root.Parse(args.Length == 0 ? ["--help"] : args);

@@ -5,7 +5,8 @@ DLL, what a running process loaded, and whether a real Native AOT publish succee
 runs nothing from the code it inspects. When the evidence does not support a conclusion, it says so.
 `ref warnings` runs the two engines that judge a solution, the build and Rider's inspections, and lists every
 warning and error with the engine that reports it. `ref outdated` lists newer versions of everything a
-repository pins, and `ref cleanup` runs Rider's cleanup on the files you name and no others.
+repository pins, and `ref cleanup` runs Rider's cleanup on the files you name and no others. `ref suppressions`
+lists every suppression of a solution with what it silences, and says which can go and where each belongs.
 
 It is made for coding agents and scripts first: every command has `--json` output with a versioned schema, typed
 error codes and a meaningful exit code. In a terminal, people get tables and trees.
@@ -50,6 +51,7 @@ dotnet tool install RefTrace
 | Which warnings and errors do the build and Rider report, and which engine reports each? | `ref warnings [solution] [--files <file>...] [--gate] [--all] [-c <configuration>]` | a rebuild into a folder of its own, and `jb inspectcode`, Rider's inspections without Rider |
 | Which packages, local tools, MSBuild SDKs and .NET SDK have a newer version, and is jb at Rider's version? | `ref outdated [solution] [--prerelease]` | `dotnet list package --outdated`, the package sources, Microsoft's .NET release index, the installed Rider |
 | How do I apply Rider's code style to the files I changed, and only to them? | `ref cleanup <file>... [--solution <solution>] [--profile <name>] [-c <configuration>]` | `jb cleanupcode` on the named files; Git says whether another file changed meanwhile |
+| What does each suppression silence, which can go, and where does each belong? | `ref suppressions [solution] [--gate] [--measure] [--online] [-c <configuration>]` | one build that writes the compiler's SARIF log; with `--measure` the build and `jb inspectcode` in a copy without the ReSharper comments and lowered rule keys |
 
 `[input]` is a project, a `.slnx` solution with one .NET project, a directory with one project, or a restored assets
 file; leave it out for the current directory. RefTrace asks MSBuild where the project keeps its assets. It does not
@@ -73,8 +75,8 @@ apply the failing `input` and the valid `candidates` to choose from. The
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The inspection completed, the dependency path exists, or the policy passed |
-| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, or another file changed while `cleanup` ran |
-| `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, with what the others found in the report |
+| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, another file changed while `cleanup` ran, or `suppressions` lists one that fails |
+| `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, and for `suppressions --online` when an issue could not be checked, with what the others found in the report |
 
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;
 a partial one is returned with exit code 2.
@@ -115,6 +117,8 @@ agents that read that file), for example:
   `ref warnings --files <file> <file>` exits with 0. In a gate: `ref warnings --gate`.
 - Apply the repository's code style to the files you changed, and to no other agent's files:
   `ref cleanup <file> <file>`, then `git diff` and the tests.
+- Keep "no warnings" honest: `ref suppressions --gate` exits with 0 only when every suppression silences
+  something and says why it stays and when it can go.
 - Before you raise a version by hand, see everything that is behind: `ref outdated` lists packages, local
   tools, MSBuild SDKs and the .NET SDK, and exits with 0 when nothing is.
 - Exit code 2 means RefTrace reached no conclusion. Report that and fix the input it names.
@@ -359,6 +363,110 @@ folder is refused.
   machine's, as `warnings` does. jb builds the solution first, in the configuration `-c` names.
 - Each named file is reported as `changed` or `unchanged`. Inside a Git working tree, any other file that
   changed while jb ran is named and the exit code is 1; build output in `bin` and `obj` does not count.
+
+See what each suppression silences, and which can go:
+
+```sh
+ref suppressions
+ref suppressions MyApp.slnx --gate -c Release
+ref suppressions --measure --json
+ref suppressions --online
+```
+
+`suppressions` takes the same input as `warnings` and reads every suppression the repository writes:
+`#pragma warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` (also as assembly attributes,
+as in `GlobalSuppressions.cs`, and under a `using` alias), `// ReSharper disable` comments, IDs in a `NoWarn` or
+`MSBuildWarningsAsMessages` property and in the `NoWarn` of an item such as a `PackageReference`, keys of the
+repository's own rule files that set a rule lower than the shared rule set does (the rule files that reach the
+build from outside the repository, such as ANcpLua.NET.Sdk's) or, where the set does not decide, lower than a
+warning's default level or off, keys for many rules at once (`dotnet_analyzer_diagnostic`), code-style
+severities and `generated_code = true`, and the entries of a file named `accepted-warnings.json`. Text in strings and comments is no suppression. For each one it names what it
+silences, by ID and place, for example `silences 2: CA2000 at tests/SearchTests.cs:35, CA2000 at
+tests/SearchTests.cs:41`, and gives it a class. The output explains each class it prints in one line, with what to
+do next; `ref help suppressions` has the rest.
+
+| Class | Means, and what to do | Fails |
+| --- | --- | --- |
+| `dead` | It silences no warning or error: remove it. | yes |
+| `fixable` | It silences warnings or errors and gives no reason to stay: fix them and remove it, or annotate it where it belongs. | yes |
+| `unannotated` | The run did not measure it, and it gives no reason to stay: annotate it, or remove it and run the gate. | yes |
+| `ready` | A trigger of its annotation is met: remove it and run the gate. | yes |
+| `refactor` | Its annotation names the change that removes it and the issue or pull request that tracks that change. | no |
+| `unavoidable` | Its annotation names what it waits for, and nothing of that has happened. | no |
+
+The gate fails closed: no suppression of these forms passes it unexamined.
+- Every suppression counts, also in generated code (marked, because a regeneration can write it again) and in
+  files that no build of the solution compiles.
+- What the run did not execute is `not measured`, never `dead`, and fails unless annotated: a file no build
+  compiles, a `NoWarn` whose `Condition` does not hold, an analyzer that did not run, a step after the build such
+  as a publish, an `#if` branch.
+- A warning that the compiler names as suppressed by a `#pragma` or an attribute that RefTrace did not read fails
+  as an `unmatched` row at the warning's place.
+- What an analyzer package's `DiagnosticSuppressor` silences no file of the repository writes; a note counts it,
+  and it does not fail.
+
+- **One build measures most of it.** `suppressions` builds the solution in place, as `dotnet build` does, then
+  once more into a folder of its own with each compilation's ErrorLog pointed at a file of its own. In that
+  log the C# compiler names every diagnostic that a `#pragma` or an attribute silenced, with a `suppressions`
+  entry. The same build empties each project's `NoWarn` down to the SDK's own IDs, so what `NoWarn` silenced is
+  reported, too. Only warnings and errors count; a suppression that silences a suggestion silences nothing a
+  gate sees. IL suppressions count only where the build ran the trim, AOT or single-file analyzer.
+- **`--measure`** also measures the ReSharper comments and the lowered rule keys, which leave no trace in a
+  build: it copies the solution's folder, comments each of them out line for line, and runs the build and
+  `jb inspectcode` in the copy. A finding there at a line that a comment covered, or in a file a key applies
+  to, is what it silenced. It takes about as long as `ref warnings` and a second build.
+- **Where it belongs** is the narrowest scope that holds what it silences, so nobody has to remember the rule:
+
+  | What it silences | Where it belongs |
+  | --- | --- |
+  | one line | one place: `#pragma warning disable` and `restore`, or an attribute, with its annotation |
+  | lines of one file | one file: a section `[path/File.cs]` of the `.editorconfig` |
+  | findings no line of code carries (a package's, NuGet's, MSBuild's, the SDK's) | a project: `NoWarn` |
+  | a rule every repository should have lower | the shared rule set |
+
+  A kept or fixable suppression that reaches further than what it silences, such as a `NoWarn` that silences
+  one line of one file, gets a line `narrower:` with the form to write instead. Findings in several files leave
+  the choice between a section for each file and the shared rule set.
+- **The annotation** sits next to the suppression: a trailing comment, the comment lines directly above it,
+  its `Justification`, the XML comment directly above a `NoWarn` element, or the `reason` of an accepted line.
+  It has one grammar for every form, and needs no `--`, which an XML comment cannot hold:
+
+  ```text
+  unavoidable until <trigger> [or <trigger>]...: <reason>
+  refactor until <issue or pull request URL>: <the change that removes it>
+  ```
+
+  A trigger is `<package, local tool or sdk> > <version>` (or `>=`), compared with the versions that the
+  projects compiling the suppression restored, the tool manifest and the selected SDK; `no <target framework>`,
+  met when no build of the file targets it any more; or the URL of a GitHub issue or pull request or of a
+  YouTrack issue. A package that those projects do not resolve meets its trigger, which also catches a misspelt
+  name. A `refactor` names the issue or pull request that tracks its change; without one it is no annotation,
+  and the suppression is `fixable` or `unannotated`. `--online` asks GitHub and YouTrack about every issue and
+  pull request an annotation names: a closed one meets its trigger, and one the tracker does not know makes the
+  annotation none (GitHub tells a missing issue from a private one only with `GITHUB_TOKEN` or `GH_TOKEN`). Without `--online` the gate stays offline and a note counts what it did not ask. An entry of
+  `accepted-warnings.json` with a `package` and a `version` and no annotation of its own waits for that package
+  to change its version.
+
+  ```csharp
+  #pragma warning disable CS0618 // unavoidable until no net10.0: the net10.0 build calls the obsolete overload
+  [SuppressMessage("Reliability", "CA2000", Justification = "refactor until https://github.com/example/lib/issues/31: the builder becomes IAsyncDisposable")]
+  // ReSharper disable once UnusedMethodReturnValue.Local // unavoidable until https://github.com/example/lib/issues/12: P/Invoke result
+  ```
+
+  ```xml
+  <!-- unavoidable until Microsoft.CodeAnalysis.Analyzers > 5.3.0: RS1041 for the second target framework -->
+  <NoWarn>$(NoWarn);RS1041</NoWarn>
+  ```
+
+- **New since the default branch.** In a Git repository, the suppressions that the working tree adds since its
+  merge base with the default branch (the one `origin/HEAD` names, else `origin/main`, `origin/master`, `main` or
+  `master`), and the ones whose annotation it adds or changes, are marked `new` and listed first, so that a
+  reviewer reads them before the rest. A new one fails only by its class. Without a default branch to compare
+  with, as in a shallow clone, the header says so.
+- **`--gate`** prints one line per suppression that fails, `path:line: [new ]class ID: suppression  [why]`,
+  sorted by path, line and ID, then the kept ones, new ones first, as `kept refactor` or `kept unavoidable`, one
+  line for each class it named, and `PASS` or `FAIL`. Exit code 1 means one fails, 2 that the build failed or,
+  with `--online`, an issue could not be checked.
 
 Check Native AOT, and see what an installed SDK contains:
 

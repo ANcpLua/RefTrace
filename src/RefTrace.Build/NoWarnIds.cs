@@ -54,6 +54,10 @@ public static class NoWarnIds
             [.. named.Where(file => file.Tokens.Contains(id.Key) || file.Tokens.Contains(Number(id.Key))).Select(file => file.File)]))];
     }
 
+    // The IDs of a NoWarn value or a `#pragma warning` list as the engines print them; file is the project file, or
+    // the source file, whose language decides what a bare number names.
+    internal static IEnumerable<string> Normalized(string value, string file) => Ids(value, file);
+
     // The IDs of one NoWarn value as the engines print them. The compilers take a bare number for one of their
     // own warnings: 1591 is CS1591 in a C# project.
     private static IEnumerable<string> Ids(string value, string project)

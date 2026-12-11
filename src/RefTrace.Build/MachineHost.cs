@@ -21,6 +21,8 @@ public sealed record MachineHost
     public TimeProvider Time { get; init; } = TimeProvider.System;
     // The JSON document that lists the newest SDK of every .NET release channel.
     public Func<CancellationToken, Task<string>> SdkReleaseIndex { get; init; } = DotNetReleases.DownloadIndexAsync;
+    // The answer of an issue tracker's API, for `suppressions --online`.
+    public Func<Uri, CancellationToken, Task<string>> IssueApi { get; init; } = IssueTrackers.DownloadAsync;
 
     // REFTRACE_CACHE names the folder, for a CI job that keeps it between runs; else the user's cache folder.
     private static string DefaultCacheDirectory()
@@ -35,7 +37,10 @@ public sealed record MachineHost
 }
 
 // A local tool as `dotnet tool list --local` resolves it for a folder.
-public sealed record LocalTool(string PackageId, string Version, string Manifest);
+public sealed record LocalTool(string PackageId, string Version, string Manifest)
+{
+    public IReadOnlyList<string> Commands { get; init; } = [];
+}
 
 // What the three commands read from a solution's folder in the same way.
 internal static class SolutionFolder
@@ -72,7 +77,11 @@ internal static class SolutionFolder
             List<LocalTool> found = [];
             foreach (var tool in tools.EnumerateArray())
                 if (Text(tool, "packageId") is { } id && Text(tool, "version") is { } version && Text(tool, "manifest") is { } manifest)
-                    found.Add(new(id, version, manifest));
+                    found.Add(new(id, version, manifest)
+                    {
+                        Commands = tool.TryGetProperty("commands", out var commands) && commands.ValueKind == JsonValueKind.Array
+                            ? [.. commands.EnumerateArray().Where(command => command.ValueKind == JsonValueKind.String).Select(command => command.GetString()!)] : []
+                    });
             return found;
         }
         catch (JsonException) { return null; }

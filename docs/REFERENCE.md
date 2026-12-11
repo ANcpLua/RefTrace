@@ -45,6 +45,8 @@ ref warnings --files src/App/Program.cs --json
 ref warnings --gate -c Release
 ref outdated path/to/App.slnx --json
 ref cleanup src/App/Program.cs --solution path/to/App.slnx
+ref suppressions path/to/App.slnx --gate -c Release
+ref suppressions --measure --json
 ```
 
 The default terminal view uses Spectre.Console tables, trees and status panels. ANSI is
@@ -57,8 +59,8 @@ match case-sensitively and use metadata names, including `+` for nesting and a b
 followed by the generic parameter count.
 
 `ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
-The document is written with line feeds on every platform. `ref warnings`, `ref outdated` and `ref cleanup` print
-their text reports the same way.
+The document is written with line feeds on every platform. `ref warnings`, `ref outdated`, `ref cleanup` and
+`ref suppressions` print their text reports the same way.
 
 `--seconds` and `--timeout` accept a decimal point in every locale, as well as the local
 decimal separator. For example, under `de_AT`, `0.25` and `0,25` both mean a quarter
@@ -492,13 +494,182 @@ Git working tree the report says that other files were not watched. `cleanup` ex
 (`cleanup-failed`, `tool-unavailable`). Its JSON `data` has `verdict`, `tool`, `origin`, `manifest`,
 `pinnedVersion`, `profile`, `files` with `path` and `changed`, `watchedOtherFiles`, `otherChanges` and `notes`.
 
+`suppressions` lists the suppressions a repository writes and measures what each silences. It takes the same
+input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2026.3.1 on 2026-12-11:
+
+* **Inventory.** The C# files below the solution's folder are read by a lexer that tells comments, directives,
+  strings (regular, verbatim, interpolated with holes, raw) and characters apart from code
+  (`CSharpText`); it parses no C#. `#pragma warning disable` names each ID once, a bare number as the
+  compiler's (`612` is `CS0612`), and lasts until a later `#pragma warning` names the ID or all IDs. Attributes
+  named `SuppressMessage` or `UnconditionalSuppressMessage`, with or without `Attribute` and a namespace, cover
+  their declaration up to its closing brace or `;`; one on a type also covers the type's other `partial` parts,
+  and an assembly or module attribute covers what its `Target` names (members are not told apart within a
+  type). `// ReSharper disable once` covers the next statement or declaration header, up to the first `;`,
+  `{` or `}` outside parentheses; `// ReSharper disable` a region up to a restore of the ID or of `All`. `NoWarn`
+  entries come from the MSBuild files of the solution's folder and the `Directory.*` files above it up to the
+  Git repository's folder, at the line of their element. Rule keys come from the repository's `.editorconfig`
+  and `.globalconfig` files: `dotnet_diagnostic.<ID>.severity` and `resharper_<inspection>_highlighting`, when
+  they set a severity lower than a global rule file (`is_global = true`) that reaches the build from outside the
+  solution's folder does (`none` < `silent`/`hint` < `suggestion` < `warning` < `error`; where two such files set
+  a key, the higher `global_level` wins). An `.editorconfig` above the solution, such as one in the home folder,
+  is the machine's and no part of the set, and a comment after a value (`none # reason`) is no part of the
+  value. Where the set does not decide a key, `dotnet_diagnostic.<ID>.severity` counts when it is lower than the
+  rule's default level in the compiler's log and that default is a warning or an error; a key whose default no log
+  gives counts when it turns its rule off (`none`, `silent`, `do_not_show`, `hint`). The keys for many rules
+  (`dotnet_analyzer_diagnostic.severity`, `.category-<category>.severity`), a code-style option's `:<severity>` and
+  `generated_code = true` count by the same rule and are not measured. A global rule file of the repository
+  (`is_global = true`) is a rule set of its own: its keys count only where the shared set decides them higher and
+  the file's `global_level` is not lower than the set's. The repository's own rule files are its
+  `.editorconfig` and `*.globalconfig` files and the ones in the solution's folder that the build read. `NoWarn`
+  and `MSBuildWarningsAsMessages` properties and an item's `NoWarn` (attribute or element, as on a
+  `PackageReference`) count too; the last two are not measured, because MSBuild and NuGet apply them before any
+  build RefTrace runs reports. An attribute counts under a `using X = ...SuppressMessageAttribute;` alias, also a
+  `global using` in another file. A file named `accepted-warnings.json` holds an object whose `accepted` array has entries
+  with `code` and optionally `package`, `version`, `assembly` and `reason`, nami's format for lines a gate
+  accepts (PRD R13).
+* **The measuring build.** First `dotnet build` in place, as the repository builds, because a build can read the
+  solution's own outputs: dotcov embeds a DLL from another project's `bin/Debug` folder, and a build into another
+  folder failed with CS1566 without them. Its result is no measurement. Then `dotnet build --no-incremental`
+  with `EnforceCodeStyleInBuild`, without `NuGetAudit`, with the five properties of "Warnings stay warnings",
+  RefTrace's logger, `ArtifactsPath` pointed at a folder of its own, and `CustomAfterMicrosoftCSharpTargets`
+  pointed at a file that `Microsoft.CSharp.CurrentVersion.targets` imports after the project's own files. That
+  file gives each compilation an `ErrorLog` of its own (`<guid>.sarif,version=2.1`, the GUID from a property
+  function, so each project and target framework writes its own), keeps the project's `NoWarn` and empties it
+  down to `CS1701;CS1702;IL2121`, and after `CoreCompile` writes the project, the target framework, the kept
+  `NoWarn`, the assets file, the compiled files, the rule files and whether the trim, AOT or single-file
+  analyzer ran. In the SARIF log the compiler (5.12.0-1.26569.104) writes each diagnostic that a `#pragma` or an
+  attribute silences, with `"suppressions": [{"kind": "inSource", "properties": {"suppressionType": "Pragma
+  Directive"}}]` or `"SuppressMessageAttribute"` and the attribute's `justification`;
+  `[UnconditionalSuppressMessage]` appears as `SuppressMessageAttribute`. A diagnostic that `NoWarn` or a rule
+  key set to `none` silences is not in the log at all, which is why the build empties `NoWarn`. With it emptied,
+  the warnings that `NoWarn` silenced are reported as warnings, and the logger has the ones MSBuild and NuGet raise.
+  IDs that MSBuild and the SDK raise before the build can empty `NoWarn` (MSB, NETSDK) are not measured:
+  `Microsoft.Common.CurrentVersion.targets` copies `NoWarn` into `MSBuildWarningsAsMessages` before the file is
+  imported; nor are NuGet's audit IDs NU1900 to NU1904, because the build runs without `NuGetAudit`. A
+  `NoWarn` entry whose ID no project of the build has in its `NoWarn` (a `Condition` that does not hold, a
+  project the solution does not build, a file only a package's consumers import) is not measured: it silences
+  nothing here and can silence something elsewhere. Emptying `NoWarn` fails the build where a rule file
+  sets one of its IDs to `error`, since the compiler applies `NoWarn` first; the build then runs once more with
+  `NoWarn` as it is, and the `NoWarn` entries are not measured. IDE0079 (unnecessary suppression) reported nothing in a command-line build at severity `warning`,
+  so it is no source.
+* **Attribution.** A finding goes to the `NoWarn` entries that name its ID, when its project's kept `NoWarn` has
+  the ID: `NoWarn` keeps the ID from the compiler before a `#pragma` or an attribute is read. Otherwise the
+  compiler's `suppressionType` decides: the last `#pragma` before the line that disables the ID, or the
+  attributes that cover the place, those with the `Justification` the compiler names when any has it. Where
+  several attributes cover it, each is credited, so that no attribute is called dead for a finding it may have
+  silenced. A finding counts once across target frameworks. Only warnings and errors count. A finding that the
+  compiler names as suppressed and that no suppression read here covers is named in a note, and the suppressions
+  of its form and ID (in its file, for a `#pragma`) are then not measured rather than dead. So is a `#pragma`
+  inside an `#if` region that silences nothing, which another configuration or target framework can compile
+  otherwise, an IL suppression where no build of its file ran the analyzer that reports its ID (IL2xxx the trim
+  analyzer, IL3000 to IL3049 the single-file one, other IL3xxx the AOT one), and a
+  `[SuppressMessage("ReSharper", ...)]` or another attribute whose check ID is no diagnostic ID, which no build
+  reports. These rules came from a review of the first version on 2026-12-11, which found inputs that made
+  needed suppressions look dead.
+* **Fail closed** (owner, 2026-12-11). Every suppression counts, also in generated code (marked in the output) and
+  in files that no build of the solution compiles. What the run did not execute is not measured, never dead, and
+  fails unless annotated: a file no build compiles; a `NoWarn` whose ID no project of the build has in `NoWarn`;
+  an ID that no compilation's log lists among the rules of the analyzers that ran (the compiler writes every
+  descriptor of every analyzer it ran into `runs[].tool.driver.rules`, `AddAnalyzerDescriptorsAndExecutionTime` in
+  Roslyn's `SarifV2ErrorLogger`), which covers an analyzer whose rules are all off, one no project references and
+  IDs that only a later step such as a publish raises; and a suppression that silences nothing and reaches `#if`
+  code: its own region or declaration, the other parts of its type, or for `NoWarn`, rule keys and assembly
+  attributes any file its compilations compiled. A warning that the compiler's log names as suppressed (`Pragma
+  Directive`, `SuppressMessageAttribute` or no type) and that no suppression read here covers becomes a row of
+  form `unmatched` at the warning's place, class `fixable`. One that a `DiagnosticSuppressor` silenced (its
+  `suppressionType` starts with `DiagnosticSuppressor`) comes from an analyzer package, not from a file of the
+  repository; a note counts it by suppressor ID, and it does not fail.
+* **`--measure`.** jb 2026.3.1 reported neither the findings a ReSharper comment silences nor
+  `RedundantDisableWarningComment` for a comment that silences nothing, also with `--swea` and
+  `--severity=INFO`, and its SARIF has no `suppressions`. So `--measure` copies the solution's folder (the
+  files `git ls-files --cached --others --exclude-standard` lists there, else the folder without build output)
+  and the files that the folders above it hand down by name (`Directory.Build.props` and the like,
+  `.editorconfig`, `global.json`, `NuGet.config`, tool manifests) into the system's temporary folder, one short
+  folder per level above the solution's that holds such a file, because Windows starts no process in a working
+  folder longer than 260 characters (a copy below the cache folder reached 274 on GitHub's Windows runner). A file
+  it cannot copy ends the run with exit 2. It comments out each ReSharper comment and each lowered rule key line
+  for line, and changes no other byte: it decodes the file as the inventory read it (a byte-order mark, else
+  UTF-8), writes it back only when that decoding gives back the file's bytes exactly, replaces the comment where
+  the lexer found it (`//`), not text in a string on the same line, and puts `# ` in front of a key's line. A
+  suppression it leaves in place, as in a file that is not UTF-8, is not measured. It builds the copy in place with the same file and runs `jb inspectcode
+  --no-build --no-swea --severity=WARNING` with the settings layers of `warnings`. A Rider inspection's
+  finding at a line that a comment for its ID, or for `All`, covered is what that comment silenced; a finding of
+  the copy's build or of jb under a lowered ID, in a file the key's section applies to, is what that key silenced. Only
+  Rider's own inspections count for a comment: the compiler does not read it, and with `// ReSharper disable
+  All` jb still reported CA1822 and `UnusedVariable.Compiler` (its copy of CS0168) inside the region. jb kept
+  honouring `// ReSharper disable once RedundantCast` with `// text` or ` - text` after the ID. When the copy's
+  build does not read one of the shared rule set's files, because a path outside the copied files names it,
+  the keys are not measured. On dotcov at `ec6c07f` it found that 35 of its 36 `disable once` comments
+  silence nothing and one silences `UnusedMethodReturnValue.Local`, as a hand measurement had found, in 49 s.
+* **Annotations and triggers.** `Annotation` reads the grammar of the README's section: `unavoidable until
+  <trigger> [or <trigger>]...: <reason>` or `refactor until <issue or pull request URL>: <change>`, keywords in
+  any case, at the start of the comment or of one of its lines and running on to its end. The triggers end at
+  the first colon that a space or the end follows, so the colon of `https://` belongs to a trigger. A version
+  trigger compares, by NuGet's rules (`ReleaseCatalog.Compare`), the selected SDK for `sdk`, else the local tool
+  whose package ID or command it names, else the lowest version that the assets files of the suppression's own
+  projects selected: the projects that compile its file, the project whose file holds its `NoWarn`, or every
+  project for the other forms. A name that none of them has meets the trigger, so a trigger cannot wait for a
+  package that the code it silences does not use. `no <framework>` is met when no compilation of the file, or
+  for a project-level suppression of the solution, targeted it. An issue or pull request is closed when GitHub's
+  REST API says `"state": "closed"` or YouTrack's API gives `resolved`, and missing when YouTrack, or GitHub asked
+  with a token, answers 404. GitHub also answers 404 for an issue of a private repository that the request may not
+  read, so without a token a 404 is no answer (`failed`). The first non-empty of `GITHUB_TOKEN` and `GH_TOKEN` is
+  sent to GitHub. Each address is asked once in a run: GitHub answers 60 requests an hour without a token.
+* **Annotations are checked, not only found.** The owner's review of the first version (2026-12-11) named the
+  gap: under a gate that must turn green, an agent can write the reason that makes its own suppression pass. So
+  a `refactor` names the issue or pull request that tracks its change, `refactor` without one is no annotation,
+  a version trigger is compared with the version that the suppression's own projects resolve, and `--online`
+  asks about every issue and pull request an annotation names: a closed one meets its trigger, so the
+  suppression is `ready`, and one that the tracker does not know (`missing`) makes the annotation none. The gate
+  stays offline by default, as `warnings` does; a note counts the issues it did not ask about.
+* **New since the default branch.** In a Git repository, `SuppressionBaseline` asks Git for the default branch
+  (the target of `origin/HEAD`, else the first of `origin/main`, `origin/master`, `main` and `master`), the merge
+  base of `HEAD` with it, the files that differ from the merge base with rename detection, and the files Git does
+  not track yet anywhere in the repository. For each such file that holds a suppression today, it reads the file
+  at the merge base, under its old name for a renamed one, with the same readers. A suppression counts by its form,
+  file and ID, and for a rule key its section, for an accepted line its version: adding an ID to a `#pragma` line
+  makes only that ID new, and a moved file brings its suppressions along. Where there are more of one than at the
+  merge base, the ones on lines that `git diff -U0` shows as added are `added`; one whose annotation is new or
+  changed is `reason`. New ones are listed first and marked `new`; they fail only by their class. The Git settings
+  that change paths or diff headers (`diff.relative`, `diff.noprefix`, `diff.mnemonicPrefix`) are set to their
+  defaults for these calls. Without Git, without a default branch or without a merge base, as in a shallow clone
+  that `actions/checkout` makes by default, the header says that nothing was compared, and the rest of the report
+  is as it would be.
+* **Scope.** For a `fixable`, `refactor` or `unavoidable` suppression that silences something, `SuppressionScope`
+  compares how far it reaches with what it silences. Reach: a `#pragma` or a ReSharper region with an end, a
+  `disable once`, an attribute on a declaration and an assembly attribute with a `Target` reach one place; a
+  `#pragma` or region that nothing ends reaches the rest of its file; a rule key in a section that names one path
+  (with a slash, without a wildcard) reaches that file, and one whose section has no slash every file of that name;
+  `NoWarn`, a global rule file, a section with a wildcard and an assembly attribute without a `Target` reach more. Need: findings on one line need one place, findings in one file one
+  file, findings in several files a section for each file or the shared rule set, and a finding outside the C#
+  files (a project file, a package's assembly, NuGet) the project. When the reach is wider, `narrower` names the
+  form to write: `#pragma warning disable` and `restore` around the line, a `restore` after it for a `#pragma`
+  that nothing ends, `// ReSharper disable once` for Rider's inspections, or a section of the `.editorconfig` in
+  the solution's folder, with the path from there, and `dotnet_diagnostic.<ID>.severity = none` or
+  `resharper_<inspection>_highlighting = none`.
+
+`suppressions` exits 2 with an `error` when the solution's measuring build fails (`build-failed`), when jb
+fails in the copy, or for `--measure --gate` without jb pinned in a tool manifest. With `--online`, an issue
+that could not be checked makes the verdict `incomplete` and the exit code 2, with the rest of the report.
+Otherwise it exits 1 when a suppression fails, else 0. Its JSON `data` has `verdict` (`pass`, `fail` or
+`incomplete`), `gate`, `measured`, `online`, `sdkVersion`, `globalJson`, `configuration`, `riderTool`,
+`notes`, `base` (`ref` and `commit` of the merge base the new ones were found against) or `baseProblem` (why
+there is none), `counts` (one per category and `new`), `seconds` (`total`, `build`, and with `--measure` `copy`
+and `rider`) and `suppressions`. Each has `category`, `form` (`pragma`, `attribute`, `resharper`, `nowarn`,
+`msbuild`, `editorconfig`, `accepted` or `unmatched`), `path`, `line`, `id`, `text`, `fails`, and where they
+apply `generated`, `silences` and `silenced` (`code`, `path`, `line`, `level`, `message`, `engine`),
+`unmeasured` (why it was not measured), `kind` and `reason` of its annotation, `triggers` (`text`, `kind`,
+`state` of `met`, `not-met`, `unchecked`, `missing` or `failed`, and `detail`), `problem`, which says why the
+text next to it is no annotation, `scope` (`place`, `file`, `files` or `project`) and `narrower`, and `new`
+(`added` or `reason`).
+
 Exit codes:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, or a `cleanup` during which no other file changed |
-| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, a warning or an error from `warnings`, something listed by `outdated`, or another file changed while `cleanup` ran |
-| 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, an engine of `warnings` or `cleanup` that could not run, or a check of `outdated` that could not run |
+| 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, or no suppression that fails |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
+| 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup` or `suppressions` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
 events and at least one assembly identity. Partial observations are returned with exit 2.
@@ -649,7 +820,7 @@ Every structured report has an envelope:
 ```
 
 Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
-`versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, and `error`. Consumers should check
+`versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
 a stable machine-readable identifier. Optional `input` identifies the input that failed;
@@ -706,7 +877,9 @@ Layout:
 * `RefTrace.Assets`: NuGet restore-file adapter, and the package source and `.nupkg` reader of `ref api`.
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.
 * `RefTrace.Build`: project/SDK selection, bounded process capture, publish execution and compiler evidence,
-  the two engines of `warnings` with the parsers of their output, and the checks of `outdated` and `cleanup`.
+  the two engines of `warnings` with the parsers of their output, the checks of `outdated` and `cleanup`, and the
+  reader, the measuring build, the annotations, the comparison with the default branch and the scopes of
+  `suppressions`.
 * `RefTrace.BuildLogger`: the MSBuild logger that `warnings` hands to the build it runs. It targets
   `netstandard2.0`, because the SDK that the judged solution pins loads it, and it compiles against
   `Microsoft.Build.Framework` without shipping it. The tool reads two constants from it and never loads it.
@@ -754,7 +927,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.19.0 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version 0.20.0 --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 
