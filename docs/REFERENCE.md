@@ -52,7 +52,8 @@ disabled for redirected output and `NO_COLOR`; `--plain` gives compact unstyled 
 Add `--json` to any command for structured output; it contains no presentation markup.
 `--plain` and `--json` are mutually exclusive. Quote wildcard patterns so the shell
 passes them to RefTrace. Package/project library IDs match case-insensitively; recorded
-project paths follow the current operating system's case sensitivity. Public type names
+project paths are compared by their real on-disk path (resolving symlinks and the file
+system's case sensitivity). Public type names
 match case-sensitively and use metadata names, including `+` for nesting and a backtick
 followed by the generic parameter count.
 
