@@ -49,8 +49,17 @@ so the repository stores no long-lived NuGet API key.
 
    The workflow rejects any other commit, requires the green CI run, then builds, tests, packs and runs the
    packaged command again before it asks NuGet for a token.
-5. **Confirm.** The version appears in `https://api.nuget.org/v3-flatcontainer/reftrace/index.json`. NuGet validates
-   and indexes a new package first, which can take several minutes.
+5. **Confirm.** The version appears in both the flat container and the registration index, which can lag the flat
+   container by a minute or more while NuGet validates and indexes the package. `registration5-gz-semver2` is served
+   gzip-compressed unconditionally, so pass `--compressed`:
+
+   ```sh
+   curl -fsS https://api.nuget.org/v3-flatcontainer/reftrace/index.json | grep -Fq '"<version>"' \
+     && curl -fsS --compressed https://api.nuget.org/v3/registration5-gz-semver2/reftrace/index.json | grep -Fq '"<version>"'
+   ```
+
+   `dotnet tool update` queries the registration index first: before `<version>` appears there, a pinned `--version`
+   update exits 1 and an unpinned update exits 0 without upgrading.
 6. **Tag and GitHub release.** Tag the released commit and publish the changelog section of the version as the
    release notes:
 
@@ -58,8 +67,13 @@ so the repository stores no long-lived NuGet API key.
    git tag v<version> <full SHA> && git push origin v<version>
    gh release create v<version> --verify-tag --title "RefTrace <version>" --notes-file <file with the changelog section>
    ```
-7. **Install it.** `dotnet tool update --global RefTrace`, then `ref version` prints the version and the released
-   commit.
+7. **Install it.** Install the released version by number so a lagging registration index cannot exit 0 without
+   upgrading, then confirm `ref version` prints `<version>+<full SHA>`:
+
+   ```sh
+   dotnet tool update --global RefTrace --version <version>
+   ref version
+   ```
 
 A version with a suffix such as `-preview.1` is a prerelease: add `--prerelease` to `gh release create` and to the
 `dotnet tool` commands.
