@@ -1,13 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.19.1
 
+* `ref packages` and the other commands that read a project's `project.assets.json` compare project paths by
+  their real path, with links resolved and, where the file system ignores letter case, in the spelling on disk.
+  Up to 0.19.0 they compared them character by character on macOS, so a project path typed in another letter
+  case or reached through a symlink did not match the `projectPath` that restore recorded: the command reported
+  `mismatched-assets`, and restoring again did not clear it. A solution that lists one project under two
+  spellings yields it once.
 * An argument that starts with `-` and is no option of the command is refused with `invalid-argument` and exit
   code 2 before anything runs, in every command. Up to 0.19.0 System.CommandLine took it as the command's input
   when that was left out, or as a further value of `warnings --files`: `ref packages --nope` looked for a file
   named `--nope`, `ref api --nope` asked nuget.org for a package of that name, and `ref why --nope <project>`
   answered with exit code 1 that no path leads to `--nope`. A value right after an option's name may still start
   with `-` (`--forbid-package -foo`), and so may a path or name after `--` (`ref packages -- -odd.csproj`).
+* The repository's own projects set `RestoreEnableAnalyzerAssets`, so `ref packages --assets` on a checkout of
+  RefTrace lists the analyzer files of its packages instead of reporting them as not recorded. RefTrace builds on
+  Microsoft.NET.Sdk, whose restore does not record them by default. The package itself is unchanged by this.
 
 ## 0.19.0
 
