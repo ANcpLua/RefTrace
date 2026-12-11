@@ -15,5 +15,9 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <UseArtifactsOutput>true</UseArtifactsOutput>
     <ArtifactsPath>$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
+    <!-- NuGet 8.0 (SDK 11) records each package's analyzer files in project.assets.json, so ref packages with its
+         assets option lists this repository's analyzers without a forced restore. RefTrace builds on Microsoft.NET.Sdk,
+         not ANcpLua.NET.Sdk, so that SDK's default does not reach it. -->
+    <RestoreEnableAnalyzerAssets>true</RestoreEnableAnalyzerAssets>
   </PropertyGroup>
 </Project>
