@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.CommandLine.Parsing;
 using System.Globalization;
 using System.Text.Json;
 using RefTrace.Core;
@@ -252,6 +253,8 @@ public static partial class CliApplication
         if (parsed.Errors.Count != 0)
             return Error(string.Join(Environment.NewLine, parsed.Errors.Select(e => e.Message)),
                 parsed.GetValue(json), output, error, parsed.GetValue(plain));
+        if (parsed.Action?.ClearsParseErrors != true && UnrecognizedOptions(parsed) is { Count: > 0 } unrecognized)
+            return Error(string.Join(Environment.NewLine, unrecognized), parsed.GetValue(json), output, error, parsed.GetValue(plain));
         if (parsed.Action?.ClearsParseErrors != true && parsed.GetValue(json) && parsed.GetValue(plain))
             return Error("Choose either --json or --plain.", true, output, error);
         return await parsed.InvokeAsync(new InvocationConfiguration
@@ -264,6 +267,34 @@ public static partial class CliApplication
 
     internal const string AnalyzerAssetsNotRecorded =
         "Analyzer assets: not recorded. The restore did not set RestoreEnableAnalyzerAssets.";
+
+    // System.CommandLine 3.0.1 binds an unrecognized `-x` or `--x` to an open positional argument, or to an option
+    // that takes several values per name (`warnings --files a.cs --gates`), instead of reporting it: a mistyped flag
+    // became a path lookup or, in `ref why --nope <project>`, a valid-looking "no path" answer with exit 1. Before
+    // `--`, a token that starts with `-` is taken as a value only right after an option's name; after `--` it is
+    // literal. Tokens are compared by reference, because the same text can stand on both sides of `--`.
+    private static List<string> UnrecognizedOptions(ParseResult parsed)
+    {
+        var tokens = parsed.Tokens.TakeWhile(t => t.Type != TokenType.DoubleDash).ToList();
+        var position = new Dictionary<Token, int>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < tokens.Count; i++) position[tokens[i]] = i;
+        bool LooksLikeOption(Token token) => token.Value is ['-', _, ..] && position.ContainsKey(token);
+
+        List<string> unknown = [];
+        for (var command = parsed.CommandResult; command is not null; command = command.Parent as CommandResult)
+        {
+            foreach (var child in command.Children)
+            {
+                if (child is ArgumentResult argument)
+                    unknown.AddRange(argument.Tokens.Where(LooksLikeOption).Select(token =>
+                        $"Unrecognized option '{token.Value}'. A path or name that starts with '-' goes after '--'."));
+                else if (child is OptionResult option)
+                    unknown.AddRange(option.Tokens.Where(token => LooksLikeOption(token) && tokens[position[token] - 1].Type != TokenType.Option)
+                        .Select(token => $"Unrecognized option '{token.Value}'. Repeat {option.Option.Name} before a value that starts with '-'."));
+            }
+        }
+        return unknown;
+    }
 
     private static Option<double> SecondsOption(string name, double defaultSeconds, string description) => new(name)
     {

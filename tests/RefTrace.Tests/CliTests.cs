@@ -90,6 +90,101 @@ public sealed class CliTests(TestContext context)
     }
 
     [TestMethod]
+    [DataRow("packages", "--directly")]
+    [DataRow("packages", "--version")]
+    [DataRow("packages", "-z")]
+    [DataRow("assets", "--nope")]
+    [DataRow("warnings", "--gates")]
+    [DataRow("outdated", "--prereleases")]
+    [DataRow("cleanup", "--nope")]
+    [DataRow("api", "--nope")]
+    [DataRow("sdk", "--nope")]
+    [DataRow("review", "--nope")]
+    [DataRow("assembly", "--nope")]
+    [DataRow("reflection", "--nope")]
+    public async Task UnknownOptionInPositionalSlot_IsRejectedAsInvalidArgument(string command, string flag)
+    {
+        var result = await RunAsync(command, flag, "--json");
+        Assert.AreEqual(2, result.Exit);
+        Assert.AreEqual("", result.Error);
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreEqual("error", json.RootElement.GetProperty("kind").GetString());
+        var data = json.RootElement.GetProperty("data");
+        Assert.AreEqual("invalid-argument", data.GetProperty("code").GetString());
+        Assert.Contains(flag, data.GetProperty("message").GetString()!);
+    }
+
+    [TestMethod]
+    public async Task Why_AndNestedCommands_RejectUnknownOptionsInPositionalSlots()
+    {
+        var path = AssetsFile();
+        foreach (string[] args in (string[][])
+        [
+            ["why", "--nope", path, "--json"],
+            ["why", "Beta", "--nope", "--json"],
+            ["check", "--forbid-package", "Beta", "--nope", "--json"],
+            ["aot", "inspect", "--nope", "--json"],
+            ["aot", "publish", "--nope", "--rid", "osx-arm64", "--output", Path.Combine(context.TestTempDirectory!, "unused"), "--json"],
+            ["versions", "--nope", "--current", "1.0.0", "--json"],
+            ["cleanup", "existing.cs", "--nope", "--json"]
+        ])
+        {
+            var result = await RunAsync(args);
+            Assert.AreEqual(2, result.Exit, string.Join(' ', args));
+            Assert.AreEqual("", result.Error, string.Join(' ', args));
+            using var json = JsonDocument.Parse(result.Output);
+            Assert.AreEqual("error", json.RootElement.GetProperty("kind").GetString(), string.Join(' ', args));
+            Assert.AreEqual("invalid-argument", json.RootElement.GetProperty("data").GetProperty("code").GetString(), string.Join(' ', args));
+            Assert.Contains("--nope", json.RootElement.GetProperty("data").GetProperty("message").GetString()!, string.Join(' ', args));
+        }
+    }
+
+    [TestMethod]
+    public async Task UnknownOption_AfterAValueOfAnOptionWithSeveralValues_IsRejected()
+    {
+        // --files takes several values per name; a mistyped --gate after its first file was taken as a second file.
+        var result = await RunAsync("warnings", "--files", AssetsFile(), "--gates", "--json");
+        Assert.AreEqual(2, result.Exit, result.Output);
+        using var json = JsonDocument.Parse(result.Output);
+        var data = json.RootElement.GetProperty("data");
+        Assert.AreEqual("invalid-argument", data.GetProperty("code").GetString());
+        Assert.AreEqual("Unrecognized option '--gates'. Repeat --files before a value that starts with '-'.",
+            data.GetProperty("message").GetString());
+
+        var positional = await RunAsync("packages", "--nope", "--plain");
+        Assert.AreEqual(2, positional.Exit);
+        Assert.Contains("A path or name that starts with '-' goes after '--'.", positional.Error);
+    }
+
+    [TestMethod]
+    public async Task OptionValuesAndPathsAfterDoubleDash_StillAllowLeadingHyphens()
+    {
+        var path = AssetsFile();
+
+        // Option values starting with `-` / `--` remain valid.
+        var optionValue = await RunAsync("check", path, "--forbid-package", "--literal", "--json");
+        Assert.AreEqual(0, optionValue.Exit, optionValue.Output + optionValue.Error);
+        using var checkJson = JsonDocument.Parse(optionValue.Output);
+        Assert.AreEqual("check", checkJson.RootElement.GetProperty("kind").GetString());
+
+        // A positional token starting with `--` after `--` reaches the command instead of failing option validation.
+        var whyLiteral = await RunAsync("why", "--json", "--", "--literal", path);
+        Assert.AreEqual(1, whyLiteral.Exit, whyLiteral.Output + whyLiteral.Error);
+        using var whyJson = JsonDocument.Parse(whyLiteral.Output);
+        Assert.AreEqual("why", whyJson.RootElement.GetProperty("kind").GetString());
+        Assert.AreEqual("--literal", whyJson.RootElement.GetProperty("data").GetProperty("trace").GetProperty("dependency").GetString());
+
+        // The same `--literal` text as an option value before `--` and as a positional path after `--` must not collide.
+        var sameTokenBothSides = await RunAsync("check", "--forbid-package", "--literal", "--json", "--", "--literal");
+        Assert.AreEqual(2, sameTokenBothSides.Exit);
+        using var missingJson = JsonDocument.Parse(sameTokenBothSides.Output);
+        Assert.AreEqual("file-not-found", missingJson.RootElement.GetProperty("data").GetProperty("code").GetString());
+
+        var helpWithUnknown = await RunAsync("packages", "--nope", "--help");
+        Assert.AreEqual(0, helpWithUnknown.Exit);
+    }
+
+    [TestMethod]
     public async Task Assembly_Json_ContainsStaticMetadata()
     {
         var result = await RunAsync("assembly", typeof(CliApplication).Assembly.Location, "--type", "RefTrace.Cli.CliApplication", "--json");
