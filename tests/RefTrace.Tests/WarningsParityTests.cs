@@ -236,19 +236,28 @@ public sealed class WarningsParityTests(TestContext context)
     }
 
     [TestMethod]
-    public void UnresolvedNames_ThatOnlyRiderReportsAreNamedWithWhatWasDoneAboutThem()
+    public void RiderOnlyCompilerErrors_AreNamedWithTheirLikelyCause()
     {
-        // `ref warnings` builds the solution in place before Rider reads it; the note is for what stays unresolved.
+        // `ref warnings` builds the solution in place before Rider reads it, and jb judges only what the build
+        // compiles. After a build without an error a compiler error that only Rider reports is jb's reading of code
+        // the compiler accepts, as `c ? dictionary : [with(comparer)]` was for jb 2026.3.1.
         var error = new DiagnosticRow("error", "compiler error", "A.cs", 3, "Cannot resolve symbol 'Stage'", false, true, "compiler-error", "", "");
         var both = new DiagnosticRow("error", "CS0103", "B.cs", 4, "The name 'x' does not exist", true, true, "compiler-error", "", "");
         var lag = new DiagnosticRow("error", "compiler error", "C.cs", 5, "There is no target type for the collection expression", false, true, "compiler-error", "", "");
-        Assert.AreEqual(1, InspectCodeNotes.UnresolvedNames([error, both]));
-        Assert.Contains("Rider can't resolve 1 name the build compiles", InspectCodeNotes.Unresolved([error, both], true));
-        Assert.Contains("`dotnet build`", InspectCodeNotes.Unresolved([error, error], true));
-        Assert.AreEqual((0, ""), (InspectCodeNotes.UnresolvedNames([lag]), InspectCodeNotes.Unresolved([lag], true)));
-        Assert.AreEqual((0, ""), (InspectCodeNotes.UnresolvedNames([both]), InspectCodeNotes.Unresolved([both], true)));
-        // After a failed build the outputs Rider reads can be missing, and the note says so.
-        Assert.Contains("Rider can't resolve 2 names where the build reports no error. The build failed", InspectCodeNotes.Unresolved([error, error], false));
+        Assert.AreEqual(2, InspectCodeNotes.RiderOnlyErrorCount([error, both, lag]));
+        Assert.AreEqual("Rider reports 2 compiler errors where the build, which succeeded, reports none: jb most likely misreads code the compiler "
+            + "accepts at these places (a jb defect). They count as errors, as Rider shows them: write that code in a form both engines accept, "
+            + "or raise jb once a release reads it.", InspectCodeNotes.RiderOnlyErrors([error, both, lag], true));
+        Assert.Contains("Rider reports 1 compiler error where the build, which succeeded, reports none", InspectCodeNotes.RiderOnlyErrors([lag], true));
+        Assert.Contains("It counts as an error, as Rider shows it", InspectCodeNotes.RiderOnlyErrors([lag], true));
+        Assert.AreEqual((0, ""), (InspectCodeNotes.RiderOnlyErrorCount([both]), InspectCodeNotes.RiderOnlyErrors([both], true)));
+        // Where jb inspected code that no build compiled, or lacks outputs it reads, the note says what else can explain them.
+        Assert.AreEqual("Rider reports 2 compiler errors where the build, which succeeded, reports none. What a note here names can explain them: "
+            + "code that no build compiled, or outputs jb could not read; otherwise jb most likely misreads code the compiler accepts (a jb defect). "
+            + "They count as errors, as Rider shows them.", InspectCodeNotes.RiderOnlyErrors([error, lag], true, compiled: false));
+        // After a failed build the outputs Rider reads can be missing, and the note says so for the names it cannot resolve.
+        Assert.Contains("Rider can't resolve 2 names where the build reports no error. The build failed", InspectCodeNotes.RiderOnlyErrors([error, error, lag], false));
+        Assert.AreEqual("", InspectCodeNotes.RiderOnlyErrors([lag], false));
     }
 
     [TestMethod]
@@ -502,7 +511,7 @@ public sealed class WarningsParityTests(TestContext context)
         // class and its methods, are not in the report.
         Assert.IsFalse(rows.Any(row => row.Code.EndsWith(".Global", StringComparison.Ordinal)));
         Assert.HasCount(7, rows);
-        Assert.AreEqual(0, InspectCodeNotes.UnresolvedNames(rows));
+        Assert.AreEqual(0, InspectCodeNotes.RiderOnlyErrorCount(rows));
     }
 
     // Recorded on 2026-12-10 with SDK 11.0.101 and jb 2026.3.1 from the second solution of

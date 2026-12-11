@@ -16,6 +16,8 @@ public static partial class CliApplication
 
             Rider's suggestions are listed only with --all; without it, and with --gate, none is printed. They never fail.
 
+            A project that the solution lists but does not build is skipped by jb as well, and one that the build compiles but the solution does not list is never inspected by Rider; the header names both. A compiler error that only Rider reports after a build without an error is most likely a jb defect; it still fails.
+
             An ID in a project's NoWarn is hidden from both engines, so no finding has it. The header names these IDs, beyond the ones the .NET SDK sets itself (CS1701, CS1702, IL2121), with their projects and the files that name them. They are no findings and do not fail; remove an entry to see what it hides. The header also gives the wall time of each engine and of the whole run.
 
             jb's cache for a solution is the folder <cache>/inspectcode/<jb version>/<solution name>-<hash>, with a file <solution name>-<hash>.rules beside it. <cache> is the folder that REFTRACE_CACHE names, else ~/Library/Caches/RefTrace (macOS), $XDG_CACHE_HOME/RefTrace or ~/.cache/RefTrace (Linux), %LOCALAPPDATA%\RefTrace\Cache (Windows). <hash> is the first 16 hex digits of the SHA-256 of the solution file's full path. Deleting the folder costs one slower run.

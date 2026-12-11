@@ -49,9 +49,11 @@ transport and cache in Python.
 `BuildEvents` and `InspectCodeSarif` adapt the two formats; `DiagnosticRows` decides which findings
 of the two engines are the same one. The CLI only prints the joined rows. `RuleInputs` names the files that
 decide what the engines report, so that jb's cache is never older than a rule, and `NoWarnIds` what the
-projects' `NoWarn` keeps out of both reports.
+projects' `NoWarn` keeps out of both reports. `JudgedProjects` compares the projects the solution lists with
+the ones its build starts: jb leaves out what the build skips, and the report names what one engine alone judges.
 `RefTrace.BuildLogger` is the one assembly that runs outside the tool: MSBuild loads it into the build of
-the judged solution, where it writes each warning and error as one line of JSON. The build's findings come
+the judged solution, where it writes each warning and error, and each project the build starts, as one line
+of JSON. The build's findings come
 from those events and not from the console text, which prints a message of several lines as several
 diagnostics. It has no dependency of its own, and the tool never loads it.
 `OutdatedInspector` asks `dotnet list package`, `dotnet package search` and Microsoft's release index

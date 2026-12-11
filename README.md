@@ -279,6 +279,16 @@ FAIL  0 errors, 3 warnings
   These lines are no findings: nothing is counted, and the exit code stays 0 when nothing else is listed.
   Remove an entry and run again to see what it hides. A project that hides an ID only for some of its target
   frameworks is named with them, as in `Lib/Lib.csproj (net11.0 only)`. In JSON the lines are `noWarn`.
+- Both engines judge the same projects where they can, and the header names the ones they cannot. A project
+  that the solution lists but its configuration does not build (`<Build Project="false" />` in a `.slnx`), such
+  as a sample that fails on purpose, is skipped by jb as well: neither engine judged it. A project that the
+  build compiles but the solution does not list, such as a tool that a test project references, is read by jb
+  only as an assembly, so its findings come from the build alone. Run `ref warnings` on such a project for
+  the rest. A project file run alone has the same note for the projects it references.
+- A compiler error that only Rider reports after a build without an error is most likely jb misreading code
+  the compiler accepts: jb 2026.3.1 reads `condition ? dictionary : [with(comparer)]` as an error. The header
+  says so, and the finding still fails the run, because Rider shows it as an error; write that code another
+  way until a jb release reads it.
 - A warning stays a warning where the solution treats warnings as errors. Such a build stops at the first
   project with a warning and never compiles the projects that reference it, so their findings would be
   missing. Both engines run with `TreatWarningsAsErrors=false`, `CodeAnalysisTreatWarningsAsErrors=false`,

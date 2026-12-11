@@ -22,7 +22,10 @@ public static class ProcessCapture
             RedirectStandardError = true, UseShellExecute = false
         };
         foreach (var (name, value) in environment ?? new Dictionary<string, string?>())
-            start.Environment[name] = value;
+        {
+            if (value is null) start.Environment.Remove(name);
+            else start.Environment[name] = value;
+        }
         using var process = Process.Start(start) ?? throw new InspectionException("tool-unavailable", $"Cannot start {executable}.", executable);
         var capture = process.ReadAllTextAsync(deadline.Token);
         try

@@ -3,6 +3,7 @@ using RefTrace.Core;
 
 namespace RefTrace.Build;
 
+// Environment adds to the variables the process inherits; a null value removes one.
 public sealed record ProcessRequest(string Executable, IReadOnlyList<string> Arguments, string Directory,
     TimeSpan Timeout, IReadOnlyDictionary<string, string?> Environment);
 
@@ -48,10 +49,13 @@ internal static class SolutionFolder
     internal static readonly IReadOnlyList<string> DisabledSettingsLayers =
         ["GlobalAll", "GlobalPerProduct", "SolutionPersonal", "ProjectPersonal"];
 
-    // English messages, so every machine reports the same text for one commit. MSBuild reads PWD.
+    // English messages, so every machine reports the same text for one commit. MSBuild reads PWD. No
+    // DOTNET_ROLL_FORWARD reaches the engines: Fallout's command line starts a build with it set to Major, every
+    // process below inherits it, and on a GitHub runner that also had the .NET 8 and 9 runtimes jb 2026.3.1 then
+    // failed at startup with exit 134, unable to load System.Runtime 10.0.0.0 (Paperless, 2026-12-11).
     internal static Dictionary<string, string?> Environment(string root) => new(StringComparer.Ordinal)
     {
-        ["DOTNET_CLI_UI_LANGUAGE"] = "en", ["DOTNET_NOLOGO"] = "1", ["PWD"] = root
+        ["DOTNET_CLI_UI_LANGUAGE"] = "en", ["DOTNET_NOLOGO"] = "1", ["PWD"] = root, ["DOTNET_ROLL_FORWARD"] = null
     };
 
     internal static IReadOnlyList<string> LocalToolsCommand => ["tool", "list", "--local", "--format", "json"];
