@@ -47,7 +47,7 @@ public sealed record SuppressionsReport(string Solution, string Root, string Ver
 // [SuppressMessage] hides into its SARIF log with a `suppressions` entry (SDK 11.0.101, 2026-12-11), and the same
 // build, with each project's NoWarn emptied down to the SDK's own IDs, reports what NoWarn hid. ReSharper comments
 // and lowered rule keys need a second build and jb in a copy where they are removed (--measure).
-public static class SuppressionsInspector
+public static partial class SuppressionsInspector
 {
     public const string Dead = "dead";
     public const string Fixable = "fixable";
@@ -61,9 +61,15 @@ public static class SuppressionsInspector
     private static readonly HashSet<string> SkippedFolders =
         [with(StringComparer.OrdinalIgnoreCase), ".git", ".vs", ".idea", ".venv", "node_modules", "bin", "obj", "artifacts"];
 
-    // MSBuild and the SDK raise these before the compiler runs, from MSBuildWarningsAsMessages that NoWarn filled
-    // while the project was evaluated, so the measuring build cannot show what NoWarn hides of them.
-    private static readonly string[] UnmeasuredNoWarnPrefixes = ["MSB", "NETSDK"];
+    // What NoWarn hides of these the measuring build cannot show: MSBuild and the SDK raise MSB and NETSDK warnings
+    // from MSBuildWarningsAsMessages, which NoWarn filled while the project was evaluated, and NU1900 to NU1904 come
+    // from NuGet's audit, which the build switches off so that one commit gets one answer.
+    private static readonly (string Prefix, string Why)[] UnmeasuredNoWarn =
+    [
+        ("MSB", "MSBuild and the SDK raise these IDs before the build can empty NoWarn"),
+        ("NETSDK", "MSBuild and the SDK raise these IDs before the build can empty NoWarn"),
+        ("NU190", "NuGet's audit IDs, which the measuring build switches off (NuGetAudit=false)")
+    ];
 
     // The properties that leave every warning a warning, as `ref warnings` passes them.
     private static readonly string[] WarningsStayWarnings =
@@ -97,7 +103,7 @@ public static class SuppressionsInspector
         var top = RepositoryTop(root);
         var inventory = Inventory(root, top);
 
-        string? run = null;
+        string? run = null, copyTop = null;
         try
         {
             run = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(host.CacheDirectory, "runs",
@@ -111,7 +117,13 @@ public static class SuppressionsInspector
                 .. options.Configuration is null ? (string[])[] : ["-c", options.Configuration]], root, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
             var measured = await BuildAsync(target, root, Path.Combine(run, "build"), artifacts: true, options.Configuration, Start).ConfigureAwait(false);
             var buildTime = clock.GetElapsedTime(buildFrom);
-            var setFiles = measured.Records.SelectMany(record => record.RuleFiles).Where(file => DiagnosticSources.Within(file, root) is null)
+            // The SDK writes <project>.GeneratedMSBuildEditorConfig.editorconfig below the build's own output, here
+            // outside the solution's folder; it decides no severity and is no file of the shared rule set. It also
+            // names a .globalconfig in every folder above a project, also where there is none (SDK 11.0.101).
+            var setFiles = measured.Records.SelectMany(record => record.RuleFiles)
+                .Where(file => DiagnosticSources.Within(file, root) is null && !SolutionFolder.IsWithin(file, run)
+                    && !file.EndsWith(".GeneratedMSBuildEditorConfig.editorconfig", StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(file) && ProjectSuppressions.IsGlobal(file))
                 .Distinct(SolutionFolder.PathComparer).Order(StringComparer.Ordinal).ToArray();
             var lowered = ProjectSuppressions.Lowered(inventory.OwnRuleFiles, setFiles, root).ToArray();
             List<Suppression> all = [.. inventory.Source, .. inventory.NoWarn, .. lowered, .. inventory.Accepted];
@@ -124,17 +136,19 @@ public static class SuppressionsInspector
             if (options.Measure)
             {
                 var copyFrom = clock.GetTimestamp();
-                var copyRoot = await CopyAsync(root, Path.Combine(run, "copy"), all, Start).ConfigureAwait(false);
+                copyTop = PathSpelling.RealPath(Directory.CreateTempSubdirectory("reftrace-copy-").FullName);
+                var copyRoot = await CopyAsync(root, copyTop, run, all, Start).ConfigureAwait(false);
                 var copyTarget = Path.Combine(copyRoot, Path.GetFileName(target));
                 var copied = await BuildAsync(copyTarget, copyRoot, Path.Combine(run, "copy-build"), artifacts: false, options.Configuration, Start).ConfigureAwait(false);
                 copyTime = clock.GetElapsedTime(copyFrom);
                 // The shared rule set reaches the build from outside the repository, usually from a package. One that
                 // a path outside the copied files names is missing in the copy, whose rules are then not the set.
                 var copySet = copied.Records.SelectMany(record => record.RuleFiles).ToHashSet(SolutionFolder.PathComparer);
+                // The two builds may differ in this only where a set file lies outside both of them.
                 lostSet = [.. setFiles.Where(file => !copySet.Contains(file))];
                 if (lostSet.Length == 0) attribution.FromCopy(copied, copyRoot);
                 var riderFrom = clock.GetTimestamp();
-                var report = await InspectAsync(copyTarget, copyRoot, run, sdkVersion, pin, options.Configuration, Start, cancellationToken).ConfigureAwait(false);
+                var report = await InspectAsync(copyTarget, copyRoot, copyTop, sdkVersion, pin, options.Configuration, Start, cancellationToken).ConfigureAwait(false);
                 riderTime = clock.GetElapsedTime(riderFrom);
                 riderTool = report.ToolName;
                 attribution.FromRider(report.Findings);
@@ -156,7 +170,7 @@ public static class SuppressionsInspector
                     + $"so no suppression is called dead for them: {string.Join(", ", attribution.Unmatched.Take(3).Select(finding => $"{finding.Code} at {finding.Path}:{finding.Line}"))}"
                     + (attribution.Unmatched.Count > 3 ? ", …" : ""));
             foreach (var group in rows.Where(row => row.Unmeasured is not null && row.NotJudged is null).GroupBy(row => row.Unmeasured!, StringComparer.Ordinal))
-                notes.Add($"Not measured: {string.Join(", ", group.GroupBy(row => row.Form).Select(form => Plural(form.Count(), FormName(form.Key))))}, {group.Key}.");
+                notes.Add($"Not measured: {string.Join(", ", group.GroupBy(row => row.Form).Select(form => Plural(form.Count(), FormName(form.Key))))}; {group.Key}.");
             var uncheckedIssues = rows.Sum(row => row.Triggers?.Count(trigger => trigger.State == "unchecked") ?? 0);
             if (uncheckedIssues != 0) notes.Add($"{Plural(uncheckedIssues, "issue trigger")} not checked: --online asks GitHub or YouTrack whether the issue is closed.");
             if (pinnedSdk is not null && pinnedSdk != sdkVersion) notes.Add($"{globalJson} pins SDK {pinnedSdk}; dotnet selected {sdkVersion}.");
@@ -175,12 +189,23 @@ public static class SuppressionsInspector
         }
         finally
         {
-            try { if (run is not null) Directory.Delete(run, recursive: true); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            foreach (var folder in (string?[])[run, copyTop])
+                try { if (folder is not null) Directory.Delete(folder, recursive: true); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
 
         static double Seconds(TimeSpan time) => Math.Round(time.TotalSeconds, 1);
     }
+
+    // The analyzer that reports an IL diagnostic: IL2xxx trimming, IL3000 to IL3049 single-file, other IL3xxx AOT.
+    private static string? AnalyzerOf(string id)
+    {
+        if (!id.StartsWith("IL", StringComparison.Ordinal) || id.Length < 6 || !int.TryParse(id.AsSpan(2), System.Globalization.CultureInfo.InvariantCulture, out var number)) return null;
+        return number switch { < 3000 => "trim", < 3050 => "single-file", _ => "AOT" };
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"//\s*ReSharper\s+(?:disable|restore)\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)]
+    private static partial System.Text.RegularExpressions.Regex ReSharperComment();
 
     public static string FormName(string form) => form switch
     {
@@ -250,11 +275,14 @@ public static class SuppressionsInspector
     internal sealed record BuildRecord(string Project, string Framework, IReadOnlySet<string> NoWarn, string? Assets,
         IReadOnlyList<string> Compiled, IReadOnlyList<string> RuleFiles, IReadOnlyList<CompilerResult> Results)
     {
-        // The compilation ran the trim, AOT or single-file analyzer, which report the IL diagnostics.
+        // The compilation ran the trim, the AOT or the single-file analyzer, which report the IL diagnostics.
         public bool TrimAnalysis { get; init; }
+        public bool AotAnalysis { get; init; }
+        public bool SingleFileAnalysis { get; init; }
     }
 
-    internal sealed record BuildMeasurement(IReadOnlyList<BuildRecord> Records, IReadOnlyList<EngineFinding> Logged);
+    // NoWarnEmptied is false when the build with each NoWarn emptied failed and this one kept them.
+    internal sealed record BuildMeasurement(IReadOnlyList<BuildRecord> Records, IReadOnlyList<EngineFinding> Logged, bool NoWarnEmptied = true);
 
     // The MSBuild file that the build imports after each C# project's own files. It points the compiler's ErrorLog
     // at a file of its own for each compilation, keeps the project's NoWarn and empties it down to the SDK's own IDs,
@@ -265,11 +293,11 @@ public static class SuppressionsInspector
             <_RefTraceSuppressionsLog>{Escape(folder)}/$([System.Guid]::NewGuid().ToString('N'))</_RefTraceSuppressionsLog>
             <ErrorLog>$(_RefTraceSuppressionsLog).sarif,version=2.1</ErrorLog>
             <_RefTraceNoWarn>$(NoWarn)</_RefTraceNoWarn>
-            <NoWarn>CS1701;CS1702;IL2121</NoWarn>
+            <NoWarn Condition="'$(RefTraceKeepNoWarn)' != 'true'">CS1701;CS1702;IL2121</NoWarn>
           </PropertyGroup>
           <Target Name="_RefTraceSuppressions" AfterTargets="CoreCompile">
             <WriteLinesToFile File="$(_RefTraceSuppressionsLog).txt" Overwrite="true"
-              Lines="project|$(MSBuildProjectFullPath);framework|$(TargetFramework);nowarn|$(_RefTraceNoWarn.Replace(';', ','));assets|$(ProjectAssetsFile);analyzers|$(EnableTrimAnalyzer),$(EnableAotAnalyzer),$(EnableSingleFileAnalyzer);@(Compile->'compile|%(FullPath)');@(EditorConfigFiles->'rule|%(FullPath)');@(GlobalAnalyzerConfigFiles->'rule|%(FullPath)')" />
+              Lines="project|$(MSBuildProjectFullPath);framework|$(TargetFramework);nowarn|$(_RefTraceNoWarn.Replace(';', ','));assets|$(ProjectAssetsFile);trim|$(EnableTrimAnalyzer);aot|$(EnableAotAnalyzer);singlefile|$(EnableSingleFileAnalyzer);@(Compile->'compile|%(FullPath)');@(EditorConfigFiles->'rule|%(FullPath)');@(GlobalAnalyzerConfigFiles->'rule|%(FullPath)')" />
           </Target>
         </Project>
         """;
@@ -312,6 +340,16 @@ public static class SuppressionsInspector
         if (artifacts) arguments.Add($"-p:ArtifactsPath={PropertyValue(Directory.CreateDirectory(Path.Combine(folder, "artifacts")).FullName + Path.DirectorySeparatorChar)}");
         if (configuration is not null) arguments.AddRange(["-c", configuration]);
         var built = await start("dotnet", arguments, root, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+        var emptied = true;
+        // With NoWarn emptied, an ID that it named and that a rule file sets to error fails the build, which passes
+        // with NoWarn: the compiler applies NoWarn before a rule file's severity. Then once more with NoWarn as it is.
+        if (built.ExitCode != 0)
+        {
+            emptied = false;
+            foreach (var stale in Directory.EnumerateFiles(logs)) File.Delete(stale);
+            if (File.Exists(events)) File.Delete(events);
+            built = await start("dotnet", [.. arguments, "-p:RefTraceKeepNoWarn=true"], root, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
+        }
         var logged = File.Exists(events) ? BuildEvents.Parse(await File.ReadAllTextAsync(events).ConfigureAwait(false), root) : [];
         if (built.ExitCode != 0)
         {
@@ -320,7 +358,7 @@ public static class SuppressionsInspector
                 "dotnet build failed, so what the suppressions hide is not known; `ref warnings` lists its errors:\n"
                 + (errors.Length != 0 ? string.Join('\n', errors) : SolutionFolder.LastLines(built.Output + "\n" + built.Error, 15)), target);
         }
-        return new(ReadRecords(logs), logged);
+        return new(ReadRecords(logs), logged, emptied);
 
         static string PropertyValue(string text) => text.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C");
     }
@@ -332,28 +370,42 @@ public static class SuppressionsInspector
         {
             string project = "", framework = "";
             string? assets = null;
-            var trim = false;
+            bool trim = false, aot = false, singleFile = false;
+            var last = "";
             HashSet<string> noWarn = new(StringComparer.Ordinal);
             List<string> compiled = [], rules = [];
             foreach (var line in File.ReadAllLines(file))
             {
                 var bar = line.IndexOf('|', StringComparison.Ordinal);
-                if (bar < 0) continue;
+                // A NoWarn written over several lines keeps its line breaks in the property's value.
+                if (bar < 0)
+                {
+                    if (last == "nowarn") noWarn.UnionWith(NoWarnIds.Normalized(line, project));
+                    continue;
+                }
                 var value = line[(bar + 1)..].Trim();
-                switch (line[..bar])
+                last = line[..bar];
+                switch (last)
                 {
                     case "project": project = value; break;
                     case "framework": framework = value; break;
                     case "nowarn": noWarn.UnionWith(NoWarnIds.Normalized(value, project)); break;
                     case "assets": assets = value.Length == 0 ? null : value; break;
-                    case "analyzers": trim = value.Split(',').Any(flag => flag.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)); break;
+                    case "trim": trim = IsTrue(value); break;
+                    case "aot": aot = IsTrue(value); break;
+                    case "singlefile": singleFile = IsTrue(value); break;
                     case "compile": compiled.Add(value); break;
                     case "rule": rules.Add(value); break;
                 }
             }
-            records.Add(new(project, framework, noWarn, assets, compiled, rules, Attribution.Read(Path.ChangeExtension(file, ".sarif"))) { TrimAnalysis = trim });
+            records.Add(new(project, framework, noWarn, assets, compiled, rules, Attribution.Read(Path.ChangeExtension(file, ".sarif")))
+            {
+                TrimAnalysis = trim, AotAnalysis = aot, SingleFileAnalysis = singleFile
+            });
         }
         return records;
+
+        static bool IsTrue(string value) => value.Equals("true", StringComparison.OrdinalIgnoreCase);
     }
 
     // What MSBuild, the SDK and the analyzers read by name from the folders above a solution's.
@@ -366,14 +418,14 @@ public static class SuppressionsInspector
     // A copy of the solution's folder in which every ReSharper comment and every lowered rule key is commented
     // out, line for line, so that what they hide is reported at the lines it was hidden at. The files are the ones
     // Git tracks or would track there; outside Git, or where Git ignores the folder, the folder without build
-    // output. The files that the folders above it hand down by name are copied to the same places relative to the
-    // folder that holds both the solution and the copy, so that the copy's build reads what the solution's reads.
-    private static async Task<string> CopyAsync(string root, string copy, IReadOnlyList<Suppression> suppressions,
+    // output. It lies in the system's temporary folder under short names: Windows starts no process in a working
+    // folder whose path is longer than 260 characters, which a copy below the cache folder reached (274 in a test
+    // on GitHub's Windows runner, 2026-12-11). Each folder above the solution's that holds a file MSBuild, the SDK
+    // or the analyzers read by name gets a folder above the copy, so that the copy's build reads what the
+    // solution's reads, and a nearer file still shadows a farther one.
+    private static async Task<string> CopyAsync(string root, string copyTop, string run, IReadOnlyList<Suppression> suppressions,
         Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start)
     {
-        var copyTop = PathSpelling.RealPath(Directory.CreateDirectory(copy).FullName);
-        // The run folder can lie inside the solution's, as the cache of a test does; it is never copied.
-        var run = Path.GetDirectoryName(copyTop)!;
         List<string> files = [];
         if (await start("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], root, TimeSpan.FromMinutes(5)).ConfigureAwait(false) is { ExitCode: 0 } listed)
             foreach (var name in listed.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
@@ -383,16 +435,20 @@ public static class SuppressionsInspector
                 else files.Add(path);
             }
         if (files.Count == 0) files.AddRange(Files(root));
-        var common = CommonFolder(root, copyTop);
-        // When the run folder lies inside the solution's, the two share the solution's folder, and the copy is the
-        // run's copy folder itself: Windows refused `copy\.` as a process's working folder.
-        var copyRoot = Path.GetFullPath(common is null ? Path.Combine(copyTop, "solution") : Path.Combine(copyTop, Path.GetRelativePath(common, root)));
+        List<string> ancestors = [];
+        for (var folder = Path.GetDirectoryName(root); folder is not null; folder = Path.GetDirectoryName(folder))
+            if (InheritedFiles.Any(name => File.Exists(Path.Combine(folder, name)))) ancestors.Add(folder);
+        var copyRoot = Path.Combine([copyTop, .. ancestors.Select(_ => "a"), "s"]);
+        // The run folder can lie inside the solution's, as the cache of a test does; it is never copied.
         foreach (var file in files.Where(file => File.Exists(file) && !SolutionFolder.IsWithin(file, run)))
             CopyFile(file, Path.Combine(copyRoot, Path.GetRelativePath(root, file)));
-        if (common is not null)
-            for (var folder = Path.GetDirectoryName(root); folder is not null && folder.Length > common.Length && SolutionFolder.IsWithin(folder, common); folder = Path.GetDirectoryName(folder))
-                foreach (var name in InheritedFiles.Select(name => Path.Combine(folder, name)).Where(File.Exists))
-                    CopyFile(name, Path.Combine(copyTop, Path.GetRelativePath(common, name)));
+        var level = copyRoot;
+        foreach (var ancestor in ancestors)
+        {
+            level = Path.GetDirectoryName(level)!;
+            foreach (var name in InheritedFiles.Where(name => File.Exists(Path.Combine(ancestor, name))))
+                CopyFile(Path.Combine(ancestor, name), Path.Combine(level, name));
+        }
         foreach (var file in suppressions.Where(suppression => suppression.Form is SourceSuppressions.ReSharper or ProjectSuppressions.EditorConfig)
             .GroupBy(suppression => suppression.Path, StringComparer.Ordinal))
             Neutralize(Path.Combine(copyRoot, file.Key), [.. file.Select(suppression => (suppression.Form, suppression.Line))]);
@@ -403,14 +459,6 @@ public static class SuppressionsInspector
             Directory.CreateDirectory(Path.GetDirectoryName(to)!);
             File.Copy(from, to, overwrite: true);
         }
-    }
-
-    // The deepest folder that holds both paths; null when they lie on different drives.
-    private static string? CommonFolder(string first, string second)
-    {
-        for (var folder = first; folder is not null; folder = Path.GetDirectoryName(folder))
-            if (SolutionFolder.IsWithin(second, folder)) return folder;
-        return null;
     }
 
     private static void Neutralize(string file, IReadOnlyList<(string Form, int Line)> places)
@@ -424,8 +472,8 @@ public static class SuppressionsInspector
             if (line < 1 || line > lines.Length) continue;
             var content = lines[line - 1];
             if (form == ProjectSuppressions.EditorConfig) lines[line - 1] = "# " + content;
-            else if (content.IndexOf("ReSharper", StringComparison.Ordinal) is var at and > 0 && content.LastIndexOf("//", at, StringComparison.Ordinal) is var slashes and >= 0)
-                lines[line - 1] = content[..slashes] + "//";
+            else if (ReSharperComment().Match(content) is { Success: true } comment)
+                lines[line - 1] = content[..comment.Index] + "//";
         }
         File.WriteAllText(file, string.Join(newline, lines));
     }
@@ -462,30 +510,39 @@ public static class SuppressionsInspector
     {
         var source = suppression.Form is SourceSuppressions.Pragma or SourceSuppressions.Attribute or SourceSuppressions.ReSharper;
         var compiled = !source || facts.Compiled.Contains(suppression.Path);
-        var notJudged = suppression.Generated ? "generated code" : !compiled ? "no build of the solution compiles this file" : null;
-        // The IL diagnostics come from the trim, AOT and single-file analyzers; where no build ran them, an IL
-        // suppression can serve a publish, here or in a project that trims this assembly, that this build does not see.
-        var trimmed = !suppression.Id.StartsWith("IL", StringComparison.Ordinal)
-            || (source ? facts.TrimAnalyzed.Contains(suppression.Path) : facts.TrimAnalyzed.Count != 0);
-        var measured = compiled && trimmed && suppression.Form switch
-        {
-            SourceSuppressions.Pragma or SourceSuppressions.Attribute => true,
-            ProjectSuppressions.NoWarn => facts.Compiled.Count != 0 && !UnmeasuredNoWarnPrefixes.Any(prefix => suppression.Id.StartsWith(prefix, StringComparison.Ordinal)),
-            SourceSuppressions.ReSharper => options.Measure,
-            ProjectSuppressions.EditorConfig => options.Measure && lostSet.Count == 0,
-            _ => false
-        };
-        var hidden = measured ? attribution.Hidden(suppression) : null;
-        var unmeasured = measured || !compiled ? null
-            : !trimmed ? "IL diagnostics, which only the trim, AOT and single-file analyzers report, and no build of the file ran one (EnableTrimAnalyzer, EnableAotAnalyzer, EnableSingleFileAnalyzer)"
+        // A NoWarn entry counts where a project of the build has its ID in NoWarn: an entry under a Condition that
+        // does not hold here, in a project the build does not compile, or in a file only packages' consumers import,
+        // hides nothing in this build and can hide something in another one.
+        var active = suppression.Form != ProjectSuppressions.NoWarn || facts.Records.Any(record => record.NoWarn.Contains(suppression.Id)
+            && (!suppression.InProjectFile || facts.Shown(record.Project) == suppression.Path));
+        var notJudged = suppression.Generated ? "generated code" : !compiled ? "no build of the solution compiles this file"
+            : !active ? "no project of the build has this ID in NoWarn: a Condition that does not hold here, or a project the build does not compile" : null;
+        // The IL diagnostics come from the trim, AOT and single-file analyzers; where no build ran the one that
+        // reports an ID, the suppression can serve a publish, here or in a project that trims this assembly.
+        var analyzer = AnalyzerOf(suppression.Id);
+        var analyzed = analyzer is null || (source ? facts.Analyzed(analyzer, suppression.Path) : facts.Analyzed(analyzer, null));
+        var noWarnGap = UnmeasuredNoWarn.FirstOrDefault(gap => suppression.Id.StartsWith(gap.Prefix, StringComparison.Ordinal)).Why;
+        var unmeasured = !compiled || !active ? null
+            : suppression.Unmeasurable is { } why ? why
+            : !analyzed ? $"IL diagnostics that only the {analyzer} analyzer reports, and no build of the file ran it (Enable{analyzer switch { "AOT" => "Aot", "single-file" => "SingleFile", _ => "Trim" }}Analyzer)"
             : suppression.Form switch
             {
-                ProjectSuppressions.EditorConfig when options.Measure
-                    => $"because the copy's build did not read the shared rule set's {string.Join(", ", lostSet.Select(Path.GetFileName))}, which a path outside the repository names",
-                SourceSuppressions.ReSharper or ProjectSuppressions.EditorConfig => "which --measure removes in a copy before it runs the build and Rider there",
-                ProjectSuppressions.NoWarn => "IDs that MSBuild or the SDK raise before the build can empty NoWarn",
+                ProjectSuppressions.NoWarn when noWarnGap is not null => noWarnGap,
+                ProjectSuppressions.NoWarn when !facts.NoWarnEmptied
+                    => "the build with each NoWarn emptied failed, as when a rule file sets one of its IDs to error, and this one kept them",
+                SourceSuppressions.Pragma or SourceSuppressions.Attribute or ProjectSuppressions.NoWarn => null,
+                ProjectSuppressions.EditorConfig when options.Measure && lostSet.Count != 0
+                    => $"the copy's build did not read the shared rule set's {string.Join(", ", lostSet.Select(Path.GetFileName))}, which a path outside the repository names",
+                SourceSuppressions.ReSharper or ProjectSuppressions.EditorConfig when !options.Measure => "--measure removes them in a copy and runs the build and Rider there",
+                SourceSuppressions.ReSharper or ProjectSuppressions.EditorConfig => null,
                 _ => "lines of a step after the build, such as a publish"
             };
+        var hidden = compiled && active && unmeasured is null ? attribution.Hidden(suppression) : null;
+        // Hiding nothing is no answer where the run cannot see everything the suppression can hide.
+        if (hidden is { Count: 0 } && attribution.IsUncertain(suppression))
+            (hidden, unmeasured) = (null, "the compiler names a finding with its ID as hidden that no suppression read here covers, so this run cannot tell whether this one hid it");
+        else if (hidden is { Count: 0 } && suppression.Conditional)
+            (hidden, unmeasured) = (null, "it lies in an #if region, which another configuration or target framework can compile otherwise");
         var found = Annotation.Find(suppression.Annotation);
         var (annotation, problem) = found ?? (null, null);
         // An accepted line names its package and version: it counts again under another one.
@@ -568,7 +625,17 @@ public static class SuppressionsInspector
         public required Dictionary<string, SortedSet<string>> FrameworksByFile { get; init; }
         public required SortedSet<string> Frameworks { get; init; }
         public required HashSet<string> Compiled { get; init; }
-        public required HashSet<string> TrimAnalyzed { get; init; }
+        public required IReadOnlyList<BuildRecord> Records { get; init; }
+        public required string Root { get; init; }
+        public required bool NoWarnEmptied { get; init; }
+
+        public string Shown(string project) => SolutionFolder.Shown(project, Root);
+
+        // Whether a build of the file, or of any file for null, ran the analyzer.
+        public bool Analyzed(string analyzer, string? path) => Records.Any(record => analyzer switch
+        {
+            "AOT" => record.AotAnalysis, "single-file" => record.SingleFileAnalysis, _ => record.TrimAnalysis
+        } && (path is null || record.Compiled.Any(file => DiagnosticSources.Within(file, Root) == path)));
 
         public IReadOnlyList<string> FrameworksOf(Suppression suppression)
             => FrameworksByFile.TryGetValue(suppression.Path, out var frameworks) ? [.. frameworks] : [.. Frameworks];
@@ -577,7 +644,6 @@ public static class SuppressionsInspector
         {
             Dictionary<string, SortedSet<string>> packages = new(StringComparer.OrdinalIgnoreCase), byFile = new(StringComparer.Ordinal);
             SortedSet<string> frameworks = new(StringComparer.OrdinalIgnoreCase);
-            HashSet<string> trimAnalyzed = new(StringComparer.Ordinal);
             foreach (var record in measured.Records)
             {
                 if (record.Framework.Length != 0) frameworks.Add(record.Framework);
@@ -586,7 +652,6 @@ public static class SuppressionsInspector
                     {
                         if (!byFile.TryGetValue(path, out var known)) byFile[path] = known = new(StringComparer.OrdinalIgnoreCase);
                         if (record.Framework.Length != 0) known.Add(record.Framework);
-                        if (record.TrimAnalysis) trimAnalyzed.Add(path);
                     }
                 if (record.Assets is { } assets)
                     foreach (var (id, version) in Restored(assets))
@@ -595,7 +660,8 @@ public static class SuppressionsInspector
                         versions.Add(version);
                     }
             }
-            return new() { Sdk = sdk, Tools = tools, Packages = packages, FrameworksByFile = byFile, Frameworks = frameworks, Compiled = [.. byFile.Keys], TrimAnalyzed = trimAnalyzed };
+            return new() { Sdk = sdk, Tools = tools, Packages = packages, FrameworksByFile = byFile, Frameworks = frameworks, Compiled = [.. byFile.Keys],
+                Records = measured.Records, Root = root, NoWarnEmptied = measured.NoWarnEmptied };
         }
 
         // The packages of an assets file, with the version the restore selected.

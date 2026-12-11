@@ -7,7 +7,12 @@ using System.Xml.Linq;
 namespace RefTrace.Build;
 
 // A rule file's key that decides a severity, with its section and folder for the files it applies to.
-public sealed record RuleKey(string File, int Line, string Section, string Key, string Id, string Value, bool Global);
+// Level is the file's global_level: what a global file sets wins over a lower level's (Roslyn's default is 100
+// for a file named .globalconfig, 0 for another).
+public sealed record RuleKey(string File, int Line, string Section, string Key, string Id, string Value, bool Global)
+{
+    public int Level { get; init; }
+}
 
 // The suppressions a repository writes outside its C# files: an ID in a NoWarn property, a key in its own
 // .editorconfig or .globalconfig that sets a rule lower than the shared rule set does, and a line that an
@@ -82,6 +87,7 @@ public static partial class ProjectSuppressions
         List<RuleKey> keys = [];
         var section = "";
         var global = Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase);
+        var level = global ? 100 : 0;
         foreach (var (index, raw) in lines.Index())
         {
             var line = raw.Trim();
@@ -95,13 +101,35 @@ public static partial class ProjectSuppressions
             if (equals < 0) continue;
             var key = line[..equals].Trim().ToLowerInvariant();
             var value = line[(equals + 1)..].Trim().ToLowerInvariant();
+            // A comment after the value, as `none # reason`, is no part of it.
+            if (value.IndexOf(" #", StringComparison.Ordinal) is var hash and > 0) value = value[..hash].TrimEnd();
+            if (value.IndexOf(" ;", StringComparison.Ordinal) is var semicolon and > 0) value = value[..semicolon].TrimEnd();
             if (key == "is_global" && section.Length == 0) global = value == "true";
+            if (key == "global_level" && section.Length == 0 && int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var number)) level = number;
             if (Severity().Match(key) is { Success: true } diagnostic)
                 keys.Add(new(file, index + 1, section, key, diagnostic.Groups["id"].Value.ToUpperInvariant(), value, global));
             else if (Highlighting().Match(key) is { Success: true } inspection)
                 keys.Add(new(file, index + 1, section, key, inspection.Groups["id"].Value, value, global));
         }
-        return [.. keys.Select(key => key with { Global = global })];
+        return [.. keys.Select(key => key with { Global = global, Level = level })];
+    }
+
+    // A global rule file (is_global = true, or a file named .globalconfig): the shared rule set's files are such
+    // files, and an .editorconfig above the solution, such as one in the home folder, is the machine's.
+    public static bool IsGlobal(string file)
+    {
+        if (Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase)) return true;
+        try
+        {
+            foreach (var raw in File.ReadLines(file))
+            {
+                var line = raw.Trim();
+                if (line.StartsWith('[')) return false;
+                if (line.Replace(" ", "", StringComparison.Ordinal).Equals("is_global=true", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return false;
     }
 
     // Each key of the repository's own rule files that sets a rule lower than the shared rule set, the files that
@@ -109,8 +137,12 @@ public static partial class ProjectSuppressions
     // set does not decide has nothing to be lower than; a repository without such files has no key here.
     public static IEnumerable<Suppression> Lowered(IEnumerable<string> ownFiles, IEnumerable<string> setFiles, string root)
     {
+        // The set's files are global ones; an .editorconfig above the solution, such as one in the home folder, is
+        // the machine's and no part of it. Where two of them set a key, the higher global_level wins.
         Dictionary<string, string> set = new(StringComparer.Ordinal);
-        foreach (var key in setFiles.SelectMany(Keys)) set.TryAdd(key.Key, key.Value);
+        foreach (var key in setFiles.Order(StringComparer.Ordinal).SelectMany(Keys).Where(key => key.Global)
+                     .OrderByDescending(key => key.Level))
+            set.TryAdd(key.Key, key.Value);
         foreach (var file in ownFiles)
         {
             var lines = File.ReadAllLines(file);
@@ -163,7 +195,13 @@ public static partial class ProjectSuppressions
         StringBuilder pattern = new("^");
         var anchored = section.Contains('/', StringComparison.Ordinal);
         if (!anchored) pattern.Append("(?:.*/)?");
-        var glob = section.StartsWith('/') ? section[1..] : section;
+        pattern.Append(GlobPattern(section.StartsWith('/') ? section[1..] : section));
+        return new(pattern.Append('$').ToString(), RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    }
+
+    private static string GlobPattern(string glob)
+    {
+        StringBuilder pattern = new();
         for (var index = 0; index < glob.Length; index++)
         {
             var character = glob[index];
@@ -182,7 +220,7 @@ public static partial class ProjectSuppressions
                 case '{':
                     var close = glob.IndexOf('}', index);
                     if (close < 0) goto default;
-                    pattern.Append("(?:").Append(string.Join('|', glob[(index + 1)..close].Split(',').Select(Regex.Escape))).Append(')');
+                    pattern.Append("(?:").Append(string.Join('|', glob[(index + 1)..close].Split(',').Select(GlobPattern))).Append(')');
                     index = close;
                     break;
                 case '[':
@@ -197,7 +235,7 @@ public static partial class ProjectSuppressions
                     break;
             }
         }
-        return new(pattern.Append('$').ToString(), RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        return pattern.ToString();
     }
 
     // Rider's key names an inspection in snake case, its report in Pascal case with dots: both reduce to the same
@@ -212,6 +250,8 @@ public static partial class ProjectSuppressions
         byte[] bytes;
         try { bytes = File.ReadAllBytes(file); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { yield break; }
+        // A byte-order mark, which the reader below does not skip, counts for no line.
+        if (bytes.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF])) bytes = bytes[3..];
         List<int> lines = [];
         try
         {

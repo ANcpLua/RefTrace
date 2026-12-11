@@ -98,6 +98,64 @@ public sealed class SuppressionReaderTests(TestContext context)
     }
 
     [TestMethod]
+    public void Attributes_OnGenericMembersAndBaseLists_CoverTheBody_AndTypesTakeTheFileScopedNamespace()
+    {
+        // Found in review on 2026-12-11: a comma in a generic type or a base list ended the span at the header, and
+        // the first type of a file-scoped namespace lost its namespace, so what they hid matched no attribute.
+        var (found, types) = SourceSuppressions.Read("Lib/Code.cs", """
+            namespace Lib;
+
+            [SuppressMessage("Performance", "CA1822")]
+            public partial class Worker : IFirst, ISecond
+            {
+                [SuppressMessage("Reliability", "CA2000")]
+                public Dictionary<string, Stream> Open<TKey, TValue>() where TKey : class, new()
+                {
+                    return new();
+                }
+            }
+
+            public enum Kind { [SuppressMessage("Usage", "CA2217")] First, Second }
+
+            [SuppressMessage("ReSharper", "UnusedMember.Global")]
+            public static class Unused { }
+            """);
+
+        CollectionAssert.AreEqual(new[] { "CA1822 3-11 Lib.Worker", "CA2000 6-10 ", "CA2217 13-13 ", "UnusedMember.Global 15-16 Lib.Unused" },
+            found.Select(attribute => $"{attribute.Id} {attribute.Line}-{attribute.EndLine} {attribute.TypeName}").ToArray());
+        CollectionAssert.AreEqual(new[] { "Lib.Worker", "Lib.Kind", "Lib.Unused" }, types.Select(type => type.Name).ToArray());
+        // No build reports a ReSharper inspection, so nothing can measure such an attribute.
+        Assert.IsNotNull(found[3].Unmeasurable);
+        Assert.IsTrue(found.Take(3).All(attribute => attribute.Unmeasurable is null));
+    }
+
+    [TestMethod]
+    public void APragmaInAnIfRegion_IsConditional_AndOnceCoversAnInitializer()
+    {
+        var found = Read("""
+            #if NETSTANDARD2_0
+            #pragma warning disable CA1849
+            #endif
+            #pragma warning disable CS0168
+            class A
+            {
+                void M()
+                {
+                    // ReSharper disable once ObjectCreationAsStatement
+                    var x = new Settings
+                    {
+                        Value = 1,
+                    };
+                }
+            }
+            """);
+
+        CollectionAssert.AreEqual(new[] { "pragma CA1849 2", "pragma CS0168 4", "resharper ObjectCreationAsStatement 9" }, Places(found));
+        Assert.AreEqual((true, false), (found[0].Conditional, found[1].Conditional));
+        Assert.AreEqual(13, found[2].EndLine);
+    }
+
+    [TestMethod]
     public void ReSharperComments_CoverTheNextStatement_OrARegion()
     {
         var found = Read("""
@@ -230,11 +288,19 @@ public sealed class SuppressionReaderTests(TestContext context)
 
             [tests/**.cs]
             resharper_short_lived_http_client_highlighting = none
+
+            [{**.g.cs,**/Gen/*.cs}]
+            dotnet_diagnostic.CA2000.severity = none # generated code
             """);
         var root = Path.GetDirectoryName(own)!;
         var found = ProjectSuppressions.Lowered([own], [set], root).ToArray();
 
-        CollectionAssert.AreEqual(new[] { "editorconfig IDE0066 5", "editorconfig short_lived_http_client 10" }, Places(found));
+        CollectionAssert.AreEqual(new[] { "editorconfig IDE0066 5", "editorconfig short_lived_http_client 10", "editorconfig CA2000 13" }, Places(found));
+        // A comment after the value is no part of it, and a wildcard inside braces matches.
+        Assert.AreEqual("none", found[2].Value);
+        Assert.IsTrue(ProjectSuppressions.AppliesTo(found[2], "src/Parser.g.cs"));
+        Assert.IsTrue(ProjectSuppressions.AppliesTo(found[2], "src/Gen/Lexer.cs"));
+        Assert.IsFalse(ProjectSuppressions.AppliesTo(found[2], "src/Lexer.cs"));
         Assert.AreEqual(("suggestion", "warning"), (found[0].Value, found[0].SetValue));
         Assert.AreEqual("unavoidable until no net10.0: generated parsers keep their switch statements", found[0].Annotation);
         Assert.IsTrue(ProjectSuppressions.AppliesTo(found[1], "tests/Unit/ClientTests.cs"));

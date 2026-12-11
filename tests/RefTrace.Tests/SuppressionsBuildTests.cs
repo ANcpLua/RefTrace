@@ -51,6 +51,8 @@ public sealed class SuppressionsBuildTests(TestContext context)
                     <!-- refactor: the field goes once Worker reads its own state -->
                     <NoWarn>$(NoWarn);CS0169</NoWarn>
                     <NoWarn>$(NoWarn);CS0649</NoWarn>
+                    <NoWarn Condition="'$(OS)' == 'Plan9'">$(NoWarn);CA1050</NoWarn>
+                    <NoWarn>$(NoWarn);NU1903</NoWarn>
                   </PropertyGroup>
                   <ItemGroup>
                     <Compile Remove="NotCompiled/**" />
@@ -225,6 +227,10 @@ public sealed class SuppressionsBuildTests(TestContext context)
             ["Lib/GlobalSuppressions.cs:3 CA1822"] = "fixable 1",
             ["Lib/Lib.csproj:7 CS0169"] = "refactor 1",
             ["Lib/Lib.csproj:8 CS0649"] = "dead 0",
+            // Its Condition does not hold, so it hides nothing here and can elsewhere.
+            ["Lib/Lib.csproj:9 CA1050"] = "unannotated - not judged: no project of the build has this ID in NoWarn: a Condition that does not hold here, or a project the build does not compile",
+            // NuGet's audit is off in the measuring build.
+            ["Lib/Lib.csproj:10 NU1903"] = "unannotated -",
             [".editorconfig:4 CA1822"] = "unannotated -",
             [".editorconfig:6 redundant_cast"] = "refactor -",
             ["eng/accepted-warnings.json:3 IL2104"] = "ready -",
@@ -281,7 +287,7 @@ public sealed class SuppressionsBuildTests(TestContext context)
         CollectionAssert.AreEqual(new[]
         {
             ".editorconfig:4: unannotated CA1822:", "Lib/GlobalSuppressions.cs:3: fixable CA1822:", "Lib/Lib.csproj:8: dead CS0649:",
-            "Lib/Worker.cs:14: dead CS0219:", "Lib/Worker.cs:23: dead CA1822:", "Lib/Worker.cs:26: ready IL2026:",
+            "Lib/Lib.csproj:10: unannotated NU1903:", "Lib/Worker.cs:14: dead CS0219:", "Lib/Worker.cs:23: dead CA1822:", "Lib/Worker.cs:26: ready IL2026:",
             "Lib/Worker.cs:34: unannotated RedundantCast:", "Lib/Worker.cs:36: unannotated RedundantCast:",
             // The issue is closed, so the attribute can go.
             "Lib/Worker.cs:42: ready CA1822:", "eng/accepted-warnings.json:3: ready IL2104:",
@@ -289,6 +295,6 @@ public sealed class SuppressionsBuildTests(TestContext context)
             "Lib/Worker.cs:20: kept refactor CA1822:"
         }, gate.Select(line => line[..(line.IndexOf(": ", line.IndexOf(": ", StringComparison.Ordinal) + 2, StringComparison.Ordinal) + 1)]).ToArray(), output);
         Assert.Contains("[met: https://github.com/example/lib/issues/12 (closed)]", output);
-        Assert.AreEqual("FAIL  10 suppressions to remove, fix or annotate: 3 dead, 1 fixable, 3 unannotated, 3 ready", lines.Last(line => line.Length != 0));
+        Assert.AreEqual("FAIL  11 suppressions to remove, fix or annotate: 3 dead, 1 fixable, 4 unannotated, 3 ready", lines.Last(line => line.Length != 0));
     }
 }

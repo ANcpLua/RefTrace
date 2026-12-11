@@ -1,6 +1,6 @@
 ---
 name: debug-trace
-description: Debug wrong results, crashes, hangs, failing tests, and misleading or missing diagnostics. Trace execution, requests, unexpected loads, or dependencies in any language, including problems found mid-task. Use RefTrace for NuGet, managed assemblies, and CLR loader events. Also use when a question about a .NET solution concerns its warnings, code style or pinned versions - which engine reports a warning (the build or Rider, jb inspectcode), why Rider shows something the build does not, which suppressions (#pragma, [SuppressMessage], NoWarn, ReSharper comments) hide findings, are dead or can go, cleaning up the files you changed with Rider's cleanup (jb cleanupcode, reformat), or whether packages, local tools (dotnet-tools.json), MSBuild SDKs or the .NET SDK (global.json) are outdated.
+description: Debug wrong results, crashes, hangs, failing tests, and misleading or missing diagnostics. Trace execution, requests, unexpected loads, or dependencies in any language, including problems found mid-task. Use RefTrace for NuGet, managed assemblies, and CLR loader events. Also use when a question about a .NET solution concerns its warnings, code style or pinned versions - which engine reports a warning (the build or Rider, jb inspectcode), why Rider shows something the build does not, cleaning up the files you changed with Rider's cleanup (jb cleanupcode, reformat), or whether packages, local tools (dotnet-tools.json), MSBuild SDKs or the .NET SDK (global.json) are outdated.
 ---
 
 # Debug and trace
@@ -35,14 +35,13 @@ Read the exit status alongside `schemaVersion`, `kind`, and `data`. In schema 2,
 
 ## Warnings, code style and versions of a .NET solution
 
-Four RefTrace commands answer these for a `.slnx` or `.sln` solution; `warnings`, `outdated` and `suppressions` also take a project. Run them in the solution's folder or name the solution. They need RefTrace 0.19.0 or later, `suppressions` 0.20.0 (`ref version`); update an older `ref` first.
+Three RefTrace commands answer these for a `.slnx` or `.sln` solution; `warnings` and `outdated` also take a project. Run them in the solution's folder or name the solution. They need RefTrace 0.19.0 or later (`ref version`); update an older `ref` first.
 
 | Question | Command | Evidence |
 | --- | --- | --- |
 | Which warnings and errors does this solution have, and which engine reports each: the build or Rider? Why does Rider show something the build does not? | `ref warnings`, or `ref warnings --files <file>...` for the files you changed. `--all` adds Rider's suggestions. | A full rebuild into a folder of its own, and `jb inspectcode`, Rider's inspections without Rider and without its solution-wide analysis. Each finding is marked `build only`, `Rider only` or `build + Rider`, with the source of its ID. |
 | Does this commit pass a gate on warnings? | `ref warnings --gate`, with `-c Release` when the gate builds Release | One line per failing finding in a fixed order, the same on every machine. It needs jb pinned in the repository's tool manifest. |
 | How do I apply the repository's code style to the files I changed? | `ref cleanup <file>...` | `jb cleanupcode` on those files and no others. |
-| Which suppressions (`#pragma warning disable`, `[SuppressMessage]`, `NoWarn`, `// ReSharper disable`, lowered `.editorconfig` keys) hide something, which are dead, and when can each go? | `ref suppressions`, `--gate` in a gate, `--measure` for ReSharper comments and rule keys | One build whose compiler log names what each `#pragma` and attribute hides; `--measure` reruns the build and jb in a copy without the comments and keys. An annotation, `unavoidable until <trigger>: <reason>` or `refactor: <change>`, says why one stays. |
 | Are packages, local tools (`dotnet-tools.json`), MSBuild SDKs or the .NET SDK (`global.json`) outdated? Is a tool manifest never read? Is jb behind Rider? | `ref outdated` | `dotnet list package --outdated`, the package sources and Microsoft's release index. It needs the network. |
 
 Exit status 0 means nothing to report, 1 that something is listed, 2 that a check could not run; treat 2 as no answer. Add `--json` for a report to parse.

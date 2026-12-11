@@ -509,9 +509,11 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   entries come from the MSBuild files of the solution's folder and the `Directory.*` files above it up to the
   Git repository's folder, at the line of their element. Rule keys come from the repository's `.editorconfig`
   and `.globalconfig` files: `dotnet_diagnostic.<ID>.severity` and `resharper_<inspection>_highlighting`, when
-  they set a severity lower than a rule file that reaches the build from outside the solution's folder does
-  (`none` < `silent`/`hint` < `suggestion` < `warning` < `error`). A repository whose build reads no such file
-  has no lowered key. A file named `accepted-warnings.json` holds an object whose `accepted` array has entries
+  they set a severity lower than a global rule file (`is_global = true`) that reaches the build from outside the
+  solution's folder does (`none` < `silent`/`hint` < `suggestion` < `warning` < `error`; where two such files set
+  a key, the higher `global_level` wins). An `.editorconfig` above the solution, such as one in the home folder,
+  is the machine's and no part of the set, and a comment after a value (`none # reason`) is no part of the
+  value. A repository whose build reads no such file has no lowered key. A file named `accepted-warnings.json` holds an object whose `accepted` array has entries
   with `code` and optionally `package`, `version`, `assembly` and `reason`, nami's format for lines a gate
   accepts (PRD R13).
 * **The measuring build.** First `dotnet build` in place, as the repository builds, because a build can read the
@@ -532,7 +534,12 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   the warnings that `NoWarn` hid are reported as warnings, and the logger has the ones MSBuild and NuGet raise.
   IDs that MSBuild and the SDK raise before the build can empty `NoWarn` (MSB, NETSDK) are not measured:
   `Microsoft.Common.CurrentVersion.targets` copies `NoWarn` into `MSBuildWarningsAsMessages` before the file is
-  imported. IDE0079 (unnecessary suppression) reported nothing in a command-line build at severity `warning`,
+  imported; nor are NuGet's audit IDs NU1900 to NU1904, because the build runs without `NuGetAudit`. A
+  `NoWarn` entry whose ID no project of the build has in its `NoWarn` (a `Condition` that does not hold, a
+  project the solution does not build, a file only a package's consumers import) is listed as not judged:
+  it hides nothing here and can hide something elsewhere. Emptying `NoWarn` fails the build where a rule file
+  sets one of its IDs to `error`, since the compiler applies `NoWarn` first; the build then runs once more with
+  `NoWarn` as it is, and the `NoWarn` entries are not measured. IDE0079 (unnecessary suppression) reported nothing in a command-line build at severity `warning`,
   so it is no source.
 * **Attribution.** A finding goes to the `NoWarn` entries that name its ID, when its project's kept `NoWarn` has
   the ID: `NoWarn` keeps the ID from the compiler before a `#pragma` or an attribute is read. Otherwise the
@@ -540,13 +547,23 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   attributes that cover the place, those with the `Justification` the compiler names when any has it. Where
   several attributes cover it, each is credited, so that no attribute is called dead for a finding it may have
   hidden. A finding counts once across target frameworks. Only warnings and errors count. A finding that the
-  compiler names as hidden and that no suppression read here covers is named in a note.
+  compiler names as hidden and that no suppression read here covers is named in a note, and the suppressions
+  of its form and ID (in its file, for a `#pragma`) are then not measured rather than dead. So is a `#pragma`
+  inside an `#if` region that hides nothing, which another configuration or target framework can compile
+  otherwise, an IL suppression where no build of its file ran the analyzer that reports its ID (IL2xxx the trim
+  analyzer, IL3000 to IL3049 the single-file one, other IL3xxx the AOT one), and a
+  `[SuppressMessage("ReSharper", ...)]` or another attribute whose check ID is no diagnostic ID, which no build
+  reports. These rules came from a review of the first version on 2026-12-11, which found inputs that made
+  needed suppressions look dead.
 * **`--measure`.** jb 2026.3.1 reported neither the findings a ReSharper comment hides nor
   `RedundantDisableWarningComment` for a comment that hides nothing, also with `--swea` and
   `--severity=INFO`, and its SARIF has no `suppressions`. So `--measure` copies the solution's folder (the
   files `git ls-files --cached --others --exclude-standard` lists there, else the folder without build output)
   and the files that the folders above it hand down by name (`Directory.Build.props` and the like,
-  `.editorconfig`, `global.json`, `NuGet.config`, tool manifests), comments out each ReSharper comment and each
+  `.editorconfig`, `global.json`, `NuGet.config`, tool manifests) into the system's temporary folder, one short
+  folder per level above the solution's that holds such a file, because Windows starts no process in a working
+  folder longer than 260 characters (a copy below the cache folder reached 274 on GitHub's Windows runner). It
+  comments out each ReSharper comment and each
   lowered rule key line for line, builds the copy in place with the same file and runs `jb inspectcode
   --no-build --no-swea --severity=WARNING` with the settings layers of `warnings`. A Rider inspection's
   finding at a line that a comment for its ID, or for `All`, covered is what that comment hid; a finding of the

@@ -15,6 +15,7 @@ internal sealed record CompilerResult(string Code, string Level, string? File, i
 internal sealed partial class Attribution
 {
     private readonly Dictionary<Suppression, HashSet<HiddenFinding>> _hidden = [];
+    private readonly HashSet<Suppression> _uncertain = [];
     private readonly Dictionary<string, List<Suppression>> _pragmas = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Suppression>> _comments = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Suppression>> _attributes = new(StringComparer.Ordinal);
@@ -55,6 +56,10 @@ internal sealed partial class Attribution
     // Findings that the compiler names as hidden by a #pragma or an attribute that none read here covers.
     public List<HiddenFinding> Unmatched { get; } = [];
 
+    // A suppression of the form and ID of an unmatched finding, which may be the one that hid it: in that finding's
+    // file for a #pragma, anywhere for an attribute, whose reach a Target or a partial type can widen.
+    public bool IsUncertain(Suppression suppression) => _uncertain.Contains(suppression);
+
     public IReadOnlyList<HiddenFinding> Hidden(Suppression suppression)
         => _hidden.TryGetValue(suppression, out var found)
             ? [.. found.OrderBy(finding => finding.Path, StringComparer.Ordinal).ThenBy(finding => finding.Line).ThenBy(finding => finding.Code, StringComparer.Ordinal)]
@@ -91,7 +96,14 @@ internal sealed partial class Attribution
                     _ => null
                 };
                 if (candidates is null) continue;
-                if (candidates.Count == 0) Unmatched.Add(finding);
+                if (candidates.Count == 0)
+                {
+                    Unmatched.Add(finding);
+                    var alike = result.SuppressionType == "Pragma Directive"
+                        ? _pragmas.GetValueOrDefault(path, []).Where(pragma => pragma.Id == result.Code || pragma.Id == "*")
+                        : _attributes.GetValueOrDefault(result.Code, []);
+                    _uncertain.UnionWith(alike);
+                }
                 Credit(candidates, finding);
             }
         }
@@ -180,10 +192,13 @@ internal sealed partial class Attribution
         var text = target.Trim().TrimStart('~');
         var kind = text.Length > 1 && text[1] == ':' ? text[0] : '?';
         var name = kind == '?' ? text : text[2..];
-        if (name.IndexOf('#', StringComparison.Ordinal) is var hash and >= 0) (name, kind) = (name[..hash].TrimEnd('.'), 'T');
+        // The older form names a member after `.#`; a documentation ID writes an explicit interface member's name
+        // with # in place of its dots, as in ~M:Lib.Code.System#IDisposable#Dispose.
+        if (kind == '?' && name.IndexOf(".#", StringComparison.Ordinal) is var legacy and >= 0) (name, kind) = (name[..legacy], 'T');
         name = Arity().Replace(name.Split('(', '~')[0], "");
         var around = _typesByPath.TryGetValue(path, out var spans) ? spans.Where(span => span.Start <= line && line <= span.End).ToArray() : [];
-        var type = kind is 'M' or 'P' or 'F' or 'E' && name.LastIndexOf('.') is var dot and > 0 ? name[..dot] : name;
+        var member = name.IndexOf('#', StringComparison.Ordinal) is var hash and >= 0 ? name[..hash] : name;
+        var type = kind is 'M' or 'P' or 'F' or 'E' && member.LastIndexOf('.') is var dot and > 0 ? member[..dot] : name;
         return around.Any(span => span.Name == type || span.Name.StartsWith(type + ".", StringComparison.Ordinal))
             || (kind == '?' && name.LastIndexOf('.') is var last and > 0 && around.Any(span => span.Name == name[..last]));
     }

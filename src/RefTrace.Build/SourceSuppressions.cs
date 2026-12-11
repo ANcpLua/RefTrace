@@ -14,6 +14,10 @@ public sealed record Suppression(string Form, string Path, int Line, string Id, 
     public int EndLine { get; init; } = int.MaxValue;
     public bool Once { get; init; }
     public bool Restore { get; init; }
+    // A #pragma inside an #if region, which another configuration or target framework can compile otherwise.
+    public bool Conditional { get; init; }
+    // Why no run can measure it, such as an attribute for a ReSharper inspection; null when one can.
+    public string? Unmeasurable { get; init; }
     // Attributes: the qualified name of the type the attribute is on, so that it covers every part of a partial
     // type; whether it is an assembly or module attribute, and its Target and Justification when they are literals.
     public string? TypeName { get; init; }
@@ -82,9 +86,15 @@ public static partial class SourceSuppressions
     // `#pragma warning disable|restore [IDs] [// comment]`; a disable lasts until a restore of its ID, or of all IDs.
     private static IEnumerable<Suppression> Pragmas(string path, CSharpText file)
     {
-        List<(int Line, bool Disable, string[] Ids, string Comment, string Text)> directives = [];
+        List<(int Line, bool Disable, string[] Ids, string Comment, string Text, bool Conditional)> directives = [];
+        var conditions = 0;
         foreach (var directive in file.Directives)
         {
+            if (ConditionDirective().Match(directive.Text) is { Success: true } condition)
+            {
+                conditions += condition.Groups["kind"].Value switch { "if" => 1, "endif" => conditions > 0 ? -1 : 0, _ => 0 };
+                continue;
+            }
             var match = PragmaWarning().Match(directive.Text);
             if (!match.Success) continue;
             var list = match.Groups["list"].Value;
@@ -95,7 +105,7 @@ public static partial class SourceSuppressions
             var written = directive.Text.Trim();
             if (written.IndexOf("//", StringComparison.Ordinal) is var cut and > 0) written = written[..cut].TrimEnd();
             directives.Add((directive.Line, match.Groups["action"].Value.Equals("disable", StringComparison.OrdinalIgnoreCase),
-                ids.Length == 0 ? ["*"] : ids, comment, written));
+                ids.Length == 0 ? ["*"] : ids, comment, written, conditions > 0));
         }
         foreach (var (index, directive) in directives.Index())
         {
@@ -107,7 +117,7 @@ public static partial class SourceSuppressions
                 var end = directives.Skip(index + 1).FirstOrDefault(other => other.Ids.Contains(id, StringComparer.Ordinal) || other.Ids.Contains("*"));
                 yield return new(Pragma, path, directive.Line, id, directive.Text)
                 {
-                    EndLine = end.Text is null ? int.MaxValue : end.Line,
+                    EndLine = end.Text is null ? int.MaxValue : end.Line, Conditional = directive.Conditional,
                     Annotation = Annotated(directive.Comment, file, directive.Line)
                 };
             }
@@ -152,14 +162,19 @@ public static partial class SourceSuppressions
 
     // The last line of the statement or declaration header that starts after offset: the first `;`, `{` or `}`
     // outside parentheses and brackets.
+    // After an `=`, as in an initializer or a lambda assigned to a variable, a brace opens no body, and the
+    // statement runs to its `;`.
     private static int StatementEnd(CSharpText file, int offset)
     {
         var depth = 0;
+        var assigned = false;
         foreach (var token in file.Tokens.Where(token => token.Start >= offset))
         {
-            if (token.Is('(') || token.Is('[')) depth++;
-            else if (token.Is(')') || token.Is(']')) depth--;
-            else if (depth <= 0 && (token.Is(';') || token.Is('{') || token.Is('}'))) return token.Line;
+            if (depth == 0 && token.Is('=')) assigned = true;
+            if (depth == 0 && (token.Is(';') || (token.Is('{') && !assigned))) return token.Line;
+            if (token.Is('(') || token.Is('[') || token.Is('{')) depth++;
+            else if (token.Is(')') || token.Is(']') || token.Is('}'))
+                if (--depth < 0) return token.Line;
         }
         return file.LineCount;
     }
@@ -185,7 +200,11 @@ public static partial class SourceSuppressions
             {
                 var (name, next) = QualifiedName(tokens, index + 1);
                 for (var skipped = index + 1; skipped < next && skipped < tokens.Count; skipped++) prefixes[skipped] = prefix;
-                if (next < tokens.Count && tokens[next].Is(';')) fileNamespace = name;
+                if (next < tokens.Count && tokens[next].Is(';'))
+                {
+                    fileNamespace = name;
+                    prefix = Prefix();
+                }
                 else pendingNamespace = name;
                 index = next - 1;
                 continue;
@@ -287,14 +306,20 @@ public static partial class SourceSuppressions
                 string? Named(string name) => attribute.Arguments.Where(argument => IsNamed(argument) && argument[0].Text == name)
                     .Select(argument => Literal(argument.GetRange(2, argument.Count - 2))).FirstOrDefault();
                 var check = positional.Length > 1 ? positional[1] : null;
-                if (check is null) continue;
-                var colon = check.IndexOf(':', StringComparison.Ordinal);
-                var id = (colon < 0 ? check : check[..colon]).Trim().ToUpperInvariant();
+                var colon = check?.IndexOf(':', StringComparison.Ordinal) ?? -1;
+                var id = check is null ? "?" : (colon < 0 ? check : check[..colon]).Trim();
+                // ReSharper reads [SuppressMessage("ReSharper", "<inspection>")], which no build reports.
+                var unmeasurable = check is null ? "its check ID is no string literal"
+                    : string.Equals(positional[0], "ReSharper", StringComparison.OrdinalIgnoreCase) || !DiagnosticId().IsMatch(id)
+                        ? "a ReSharper inspection, which no build reports and --measure does not remove" : null;
+                if (unmeasurable is null) id = id.ToUpperInvariant();
+                check ??= "…";
                 var justification = Named("Justification");
                 var shortName = attribute.Name[(attribute.Name.LastIndexOf('.') + 1)..];
                 yield return new(Attribute, path, attribute.Line, id, $"[{(assembly ? "assembly: " : "")}{shortName}(\"{positional[0] ?? "…"}\", \"{check}\")]")
                 {
                     EndLine = endLine, TypeName = typeName, AssemblyLevel = assembly, Target = Named("Target"), Justification = justification,
+                    Unmeasurable = unmeasurable,
                     Annotation = Annotated(justification ?? "", file, tokens[open].Line)
                 };
             }
@@ -384,15 +409,29 @@ public static partial class SourceSuppressions
         string? typeName = null;
         var header = true;
         var depth = 0;
+        // In the header, before its body or an `=`, `<` and `>` enclose type arguments, whose commas end nothing;
+        // and once it names a type or closes a parameter list, a comma belongs to a base list or a constraint.
+        var angles = 0;
+        var commasEnd = true;
         for (; index < tokens.Count; index++)
         {
             var token = tokens[index];
+            if (header && depth == 0)
+            {
+                if (token.Is('<')) angles++;
+                else if (token.Is('>') && angles > 0) angles--;
+                else if (token.Is('=')) header = false;
+            }
             if (header && depth == 0 && token.Kind == CSharpTokenKind.Identifier && TypeKeywords.Contains(token.Text) && typeName is null)
             {
                 var name = index + 1 < tokens.Count ? tokens[index + 1] : default;
                 if (token.Text == "record" && name.Kind == CSharpTokenKind.Identifier && name.Text is "struct" or "class")
                     name = index + 2 < tokens.Count ? tokens[index + 2] : default;
-                if (name.Kind == CSharpTokenKind.Identifier && !NotTypeNames.Contains(name.Text)) typeName = Qualified(prefixes[index], name.Text);
+                if (name.Kind == CSharpTokenKind.Identifier && !NotTypeNames.Contains(name.Text))
+                {
+                    typeName = Qualified(prefixes[index], name.Text);
+                    commasEnd = false;
+                }
             }
             if (token.Is('(') || token.Is('[') || token.Is('{'))
             {
@@ -404,6 +443,7 @@ public static partial class SourceSuppressions
             {
                 if (depth == 0) return (tokens[Math.Max(start, index - 1)].Line, typeName);
                 depth--;
+                if (depth == 0 && token.Is(')') && header) commasEnd = false;
                 if (depth == 0 && token.Is('}'))
                 {
                     var next = index + 1 < tokens.Count ? tokens[index + 1] : default;
@@ -413,7 +453,7 @@ public static partial class SourceSuppressions
                 continue;
             }
             if (depth == 0 && token.Is(';')) return (token.Line, typeName);
-            if (depth == 0 && token.Is(',')) return (tokens[Math.Max(start, index - 1)].Line, typeName);
+            if (depth == 0 && angles == 0 && commasEnd && token.Is(',')) return (tokens[Math.Max(start, index - 1)].Line, typeName);
         }
         return (int.MaxValue, typeName);
     }
@@ -434,6 +474,12 @@ public static partial class SourceSuppressions
         if (Annotation.Find(block) is not null) return block;
         return trailing.Length != 0 ? trailing : above.Count != 0 ? block : null;
     }
+
+    [GeneratedRegex(@"^[A-Za-z]+\d+$", RegexOptions.CultureInvariant)]
+    private static partial Regex DiagnosticId();
+
+    [GeneratedRegex(@"^#\s*(?<kind>if|elif|else|endif)\b", RegexOptions.CultureInvariant)]
+    private static partial Regex ConditionDirective();
 
     [GeneratedRegex(@"^#\s*pragma\s+warning\s+(?<action>disable|restore)\b(?<list>.*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PragmaWarning();
