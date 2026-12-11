@@ -79,6 +79,9 @@ apply the failing `input` and the valid `candidates` to choose from. The
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;
 a partial one is returned with exit code 2.
 
+An argument that starts with `-` and is no option of the command is refused before anything runs, with
+`invalid-argument` and exit code 2. A path or name that starts with `-` goes after `--`: `ref packages -- -odd.csproj`.
+
 What a result establishes:
 
 - `packages`, `why`, `assets` and `check` describe the last restore of that project. A passed `check` is a statement

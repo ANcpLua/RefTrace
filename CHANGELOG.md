@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* An argument that starts with `-` and is no option of the command is refused with `invalid-argument` and exit
+  code 2 before anything runs, in every command. Up to 0.19.0 System.CommandLine took it as the command's input
+  when that was left out, or as a further value of `warnings --files`: `ref packages --nope` looked for a file
+  named `--nope`, `ref api --nope` asked nuget.org for a package of that name, and `ref why --nope <project>`
+  answered with exit code 1 that no path leads to `--nope`. A value right after an option's name may still start
+  with `-` (`--forbid-package -foo`), and so may a path or name after `--` (`ref packages -- -odd.csproj`).
+
 ## 0.19.0
 
 * `ref warnings` names the projects that only one engine judges, or neither. A project that the solution lists
