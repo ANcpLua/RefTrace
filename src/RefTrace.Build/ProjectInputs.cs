@@ -118,7 +118,8 @@ public static class ProjectInputs
         if (document.Root?.Name != "Solution")
             throw new InspectionException("invalid-solution", "Expected a <Solution> root element without an XML namespace in the .slnx file.", path);
         var directory = Path.GetDirectoryName(path)!;
-        HashSet<string> projects = [with(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
+        HashSet<string> seen = [with(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)];
+        var projects = new List<string>();
         var entries = document.Root.Elements("Project")
             .Concat(document.Root.Elements("Folder").SelectMany(folder => folder.Elements("Project")));
         foreach (var entry in entries)
@@ -139,13 +140,15 @@ public static class ProjectInputs
             }
             if (!File.Exists(project))
                 throw new InspectionException("file-not-found", $"Solution '{path}' references missing project '{relativePath}'. Restore the file or update its Path in the solution.", project);
-            projects.Add(project);
+            if (seen.Add(PathSpelling.RealPath(project)))
+                projects.Add(project);
         }
         return projects.Order(StringComparer.Ordinal).ToArray();
     }
 
     private static bool IsSolution(string path) => string.Equals(Path.GetExtension(path), ".slnx", StringComparison.OrdinalIgnoreCase);
     private static bool IsProject(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
-    private static bool SamePath(string first, string second) => string.Equals(first, second,
+    private static bool SamePath(string first, string second) => string.Equals(
+        PathSpelling.RealPath(first), PathSpelling.RealPath(second),
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 }

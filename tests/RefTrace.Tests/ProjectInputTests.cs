@@ -234,6 +234,117 @@ public sealed class ProjectInputTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task Resolve_ComparesLetterCaseAsTheFileSystemDoes()
+    {
+        await File.WriteAllTextAsync(Path.Combine(Root, "Directory.Build.props"), "<Project/>", context.CancellationToken);
+        var folder = Directory.CreateDirectory(Path.Combine(Root, "CaseDemo")).FullName;
+        var project = Path.Combine(folder, "CaseDemo.csproj");
+        var assets = Path.Combine(folder, "obj", "project.assets.json");
+        await File.WriteAllTextAsync(project,
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ProjectAssetsFile>obj/project.assets.json</ProjectAssetsFile></PropertyGroup></Project>",
+            context.CancellationToken);
+        Directory.CreateDirectory(Path.GetDirectoryName(assets)!);
+        await WriteAssetsAsync(assets, project);
+
+        var otherCase = Path.Combine(Root, "casedemo", "CaseDemo.csproj");
+        if (File.Exists(otherCase))
+        {
+            var viaOtherCase = await ProjectInputs.ResolveAsync(otherCase, context.CancellationToken);
+            Assert.AreEqual(otherCase, viaOtherCase.ProjectPath);
+
+            await WriteAssetsAsync(assets, otherCase);
+            var viaRealCase = await ProjectInputs.ResolveAsync(project, context.CancellationToken);
+            Assert.AreEqual(project, viaRealCase.ProjectPath);
+            return;
+        }
+
+        // Case-sensitive file system: a differently cased folder is a separate project and stays mismatched.
+        var separateFolder = Directory.CreateDirectory(Path.Combine(Root, "casedemo")).FullName;
+        var separateProject = Path.Combine(separateFolder, "CaseDemo.csproj");
+        await File.WriteAllTextAsync(separateProject,
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ProjectAssetsFile>" +
+            System.Security.SecurityElement.Escape(assets) + "</ProjectAssetsFile></PropertyGroup></Project>",
+            context.CancellationToken);
+        var mismatch = await Assert.ThrowsExactlyAsync<InspectionException>(() => ProjectInputs.ResolveAsync(separateProject, context.CancellationToken));
+        Assert.AreEqual("mismatched-assets", mismatch.Code);
+    }
+
+    [TestMethod]
+    public async Task Resolve_AcceptsSymlinkedProjectPath()
+    {
+        await File.WriteAllTextAsync(Path.Combine(Root, "Directory.Build.props"), "<Project/>", context.CancellationToken);
+        var folder = Directory.CreateDirectory(Path.Combine(Root, "CaseDemo")).FullName;
+        var project = Path.Combine(folder, "CaseDemo.csproj");
+        var assets = Path.Combine(folder, "obj", "project.assets.json");
+        await File.WriteAllTextAsync(project,
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework><ProjectAssetsFile>obj/project.assets.json</ProjectAssetsFile></PropertyGroup></Project>",
+            context.CancellationToken);
+        Directory.CreateDirectory(Path.GetDirectoryName(assets)!);
+        await WriteAssetsAsync(assets, project);
+
+        var linkFolder = Path.Combine(Root, "LinkDemo");
+        if (!TryCreateDirectoryLink(linkFolder, folder)) return;
+        var linkProject = Path.Combine(linkFolder, "CaseDemo.csproj");
+
+        var viaLink = await ProjectInputs.ResolveAsync(linkProject, context.CancellationToken);
+        Assert.AreEqual(linkProject, viaLink.ProjectPath);
+
+        await WriteAssetsAsync(assets, linkProject);
+        var viaReal = await ProjectInputs.ResolveAsync(project, context.CancellationToken);
+        Assert.AreEqual(project, viaReal.ProjectPath);
+    }
+
+    [TestMethod]
+    public void FindProjects_SolutionDeduplicatesByRealPath()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Root, "CaseDemo")).FullName;
+        var project = Path.Combine(folder, "CaseDemo.csproj");
+        File.WriteAllText(project, "<Project/>");
+
+        var linkFolder = Path.Combine(Root, "LinkDemo");
+        if (TryCreateDirectoryLink(linkFolder, folder))
+        {
+            var linkSolution = Path.Combine(Root, "Link.slnx");
+            File.WriteAllText(linkSolution,
+                "<Solution><Project Path=\"CaseDemo/CaseDemo.csproj\" /><Project Path=\"LinkDemo/CaseDemo.csproj\" /></Solution>");
+            CollectionAssert.AreEqual(new[] { project }, ProjectInputs.FindProjects(linkSolution).ToArray());
+        }
+
+        var otherCase = Path.Combine(Root, "casedemo", "CaseDemo.csproj");
+        var caseSolution = Path.Combine(Root, "Case.slnx");
+        File.WriteAllText(caseSolution,
+            "<Solution><Project Path=\"CaseDemo/CaseDemo.csproj\" /><Project Path=\"casedemo/CaseDemo.csproj\" /></Solution>");
+        if (File.Exists(otherCase))
+        {
+            CollectionAssert.AreEqual(new[] { project }, ProjectInputs.FindProjects(caseSolution).ToArray());
+            return;
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(otherCase)!);
+        File.WriteAllText(otherCase, "<Project/>");
+        CollectionAssert.AreEqual(new[] { project, otherCase }, ProjectInputs.FindProjects(caseSolution).ToArray());
+    }
+
+    private Task WriteAssetsAsync(string assets, string recordedProjectPath) =>
+        File.WriteAllTextAsync(assets, Fixtures.Modify(root => root["project"] = new JsonObject
+        {
+            ["restore"] = new JsonObject { ["projectPath"] = recordedProjectPath }
+        }), context.CancellationToken);
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch (Exception error) when (OperatingSystem.IsWindows() && error is UnauthorizedAccessException or IOException)
+        {
+            return false;
+        }
+    }
+
+    [TestMethod]
     public async Task ResolveSdk_UsesSelectedSdkAndAcceptsExplicitSdkDirectory()
     {
         var result = await ProjectInputs.ResolveSdkAsync(Root, context.CancellationToken);
