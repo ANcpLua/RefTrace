@@ -4,7 +4,7 @@
 
 ## 0.20.0
 
-* `ref suppressions` lists every suppression of a solution, what it hides, and whether it can go: `#pragma
+* `ref suppressions`, experimental, lists every suppression of a solution, what it hides, and whether it can go: `#pragma
   warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` (also as assembly attributes),
   `// ReSharper disable` comments, `NoWarn` entries, keys of the repository's `.editorconfig` and
   `.globalconfig` that set a rule lower than the shared rule set, and the entries of an
@@ -23,6 +23,8 @@
   `Justification` strings and XML comments: `unavoidable until <trigger> [or <trigger>]: <reason>` or
   `refactor: <change>`. A trigger is a package, local tool or SDK version (checked against the restore and the
   tool manifest), `no <target framework>`, or a GitHub or YouTrack issue, which only `--online` asks about.
+* `ref help` marks `suppressions` experimental: its output and JSON can change until its owner has tried it on
+  real repositories. The `debug-trace` skill routes to it after that.
 
 ## 0.19.0
 

@@ -272,8 +272,10 @@ What has shipped, with the release that carries it and the date. `status` above 
   one would need a first upload where no sync exists. After that merge, on the same day, `why`'s install, its
   skill and the links to it were removed from the developer machine's setup, and `ANcpLua/why` was archived;
   its history stays readable there.
-- **R14**, `ref suppressions`: RefTrace 0.20.0 (2026-12-11, pull request 31), with G6 and R14 added to this
-  document the same day. The measurement rests on the compiler: with an ErrorLog, SDK 11.0.101 writes each
+- **R14**, `ref suppressions`: pull request 31 (2026-12-11), for RefTrace 0.20.0, with G6 and R14 added to this
+  document the same day. The owner decided that day that a new command is merged, and reaches the `debug-trace`
+  skill and the developer machine's tools, only after the owner has tried it; until then `ref help` calls it
+  experimental. The measurement rests on the compiler: with an ErrorLog, SDK 11.0.101 writes each
   diagnostic that a `#pragma` or an attribute hides into its SARIF log with a `suppressions` entry, so one build
   measures those and, with each project's `NoWarn` emptied, what `NoWarn` hid. jb 2026.3.1 reports nothing of
   what a ReSharper comment hides, so `--measure` removes the comments in a copy. Measured with `--measure` on

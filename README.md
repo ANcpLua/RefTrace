@@ -373,7 +373,8 @@ ref suppressions --measure --json
 ref suppressions --online
 ```
 
-`suppressions` takes the same input as `warnings` and reads every suppression the repository writes:
+`suppressions` is experimental: its output and JSON can change until it has been tried on real repositories. It
+takes the same input as `warnings` and reads every suppression the repository writes:
 `#pragma warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` (also as assembly attributes,
 as in `GlobalSuppressions.cs`), `// ReSharper disable` comments, IDs in a `NoWarn` property, keys of the
 repository's own `.editorconfig` and `.globalconfig` that set a rule lower than the shared rule set does (the

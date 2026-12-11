@@ -11,7 +11,9 @@ public static partial class CliApplication
     {
         // The first line is the overview's; `ref help suppressions` prints all of it.
         var command = new Command("suppressions", """
-            List every suppression of a solution, what it hides, and whether it can go.
+            Experimental: list every suppression of a solution, what it hides, and whether it can go.
+
+            Experimental until its owner has tried it on real repositories: its output and its JSON can still change.
 
             The forms: #pragma warning disable, [SuppressMessage] and [UnconditionalSuppressMessage] (also as assembly attributes), // ReSharper disable comments, IDs in a NoWarn property, keys of the repository's .editorconfig and .globalconfig that set a rule lower than the shared rule set (the rule files that reach the build from outside the repository), and the entries of an accepted-warnings.json.
 
@@ -148,7 +150,7 @@ internal static class SuppressionsText
         {
             SuppressionsInspector.Dead => "hides no warning or error",
             SuppressionsInspector.Fixable => $"hides {string.Join(", ", (row.Hidden ?? []).Select(finding => $"{finding.Code} at {Place(finding.Path, finding.Line)}"))}",
-            SuppressionsInspector.Unannotated => row.Problem ?? "not measured, and no annotation",
+            SuppressionsInspector.Unannotated => row.Problem ?? $"no annotation, and not measured: {row.Unmeasured}",
             SuppressionsInspector.Ready => "met: " + string.Join("; ", (row.Triggers ?? []).Where(trigger => trigger.State == "met").Select(trigger => $"{trigger.Text} ({trigger.Detail})")),
             SuppressionsInspector.Refactor => "refactor: " + row.Reason,
             _ => "until " + string.Join(" or ", (row.Triggers ?? []).Select(trigger => $"{trigger.Text} ({trigger.State})")) + ": " + row.Reason
