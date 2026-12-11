@@ -1,0 +1,333 @@
+{
+  "$schema": "https://schemastore.azurewebsites.net/schemas/json/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "results": [
+        {
+          "ruleId": "CA1822",
+          "ruleIndex": 0,
+          "level": "warning",
+          "message": {
+            "text": "Member 'Instance' does not access instance data and can be marked as static"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Lib/Lowered.cs",
+                  "uriBaseId": "solutionDir",
+                  "index": 0
+                },
+                "region": {
+                  "startLine": 5,
+                  "startColumn": 16,
+                  "endLine": 5,
+                  "endColumn": 24,
+                  "charOffset": 54,
+                  "charLength": 8
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "contextRegionHash/v1": "EEF5A48DDE82511125A11CEB729931DA028D9E8C0A176B70FE05207331AEB25D",
+            "primaryLocationLineHash": "213c885c2f41b13f:1"
+          },
+          "properties": {
+            "tags": ["C#",".NET 10.0",".NET 11.0"]
+          }
+        },
+        {
+          "ruleId": "PartialTypeWithSinglePart",
+          "ruleIndex": 1,
+          "level": "warning",
+          "message": {
+            "text": "Partial class with single part"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Lib/Worker.cs",
+                  "uriBaseId": "solutionDir",
+                  "index": 1
+                },
+                "region": {
+                  "startLine": 5,
+                  "startColumn": 8,
+                  "endLine": 5,
+                  "endColumn": 15,
+                  "charOffset": 63,
+                  "charLength": 7
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "contextRegionHash/v1": "7E0E6A6AD6636EFD64F5353473C4D168283F5D09F59FBC51F15E149EE36D185F",
+            "primaryLocationLineHash": "720a402b5a14ea3d:1"
+          },
+          "properties": {
+            "tags": ["C#",".NET 10.0",".NET 11.0"]
+          }
+        },
+        {
+          "ruleId": "RedundantCast",
+          "ruleIndex": 2,
+          "level": "warning",
+          "message": {
+            "text": "Type cast is redundant"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Lib/Lowered.cs",
+                  "uriBaseId": "solutionDir",
+                  "index": 0
+                },
+                "region": {
+                  "startLine": 5,
+                  "startColumn": 30,
+                  "endLine": 5,
+                  "endColumn": 35,
+                  "charOffset": 68,
+                  "charLength": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "contextRegionHash/v1": "EEF5A48DDE82511125A11CEB729931DA028D9E8C0A176B70FE05207331AEB25D",
+            "primaryLocationLineHash": "213c885c2f41b13f:1"
+          },
+          "properties": {
+            "tags": ["C#",".NET 10.0",".NET 11.0"]
+          }
+        },
+        {
+          "ruleId": "RedundantCast",
+          "ruleIndex": 2,
+          "level": "warning",
+          "message": {
+            "text": "Type cast is redundant"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "Lib/Worker.cs",
+                  "uriBaseId": "solutionDir",
+                  "index": 1
+                },
+                "region": {
+                  "startLine": 35,
+                  "startColumn": 17,
+                  "endLine": 35,
+                  "endColumn": 22,
+                  "charOffset": 1028,
+                  "charLength": 5
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "contextRegionHash/v1": "D41D9C85BC4642787D5537DCEFE6EED8238C61CFC10AC2902399D181D64A82FD",
+            "primaryLocationLineHash": "a277588166e1b9db:1"
+          },
+          "properties": {
+            "tags": ["C#",".NET 10.0",".NET 11.0"]
+          }
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "InspectCode",
+          "organization": "JetBrains, Inc",
+          "fullName": "JetBrains Inspect Code 2026.3.1",
+          "semanticVersion": "263.0.20261202.121937",
+          "informationUri": "http://www.jetbrains.com/resharper/features/command-line.html",
+          "rules": [
+            {
+              "id": "CA1822",
+              "fullDescription": {
+                "text": "Members that do not access instance data or call instance methods can be marked as static. After you mark the methods as static, the compiler will emit nonvirtual call sites to these members. This can give you a measurable performance gain for performance-sensitive code."
+              },
+              "shortDescription": {
+                "text": "RoslynAnalyzers Mark members as static"
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            },
+            {
+              "id": "PartialTypeWithSinglePart",
+              "fullDescription": {
+                "text": "Class is declared as 'partial', but has only one part"
+              },
+              "help": {
+                "text": "https://www.jetbrains.com/help/resharper/PartialTypeWithSinglePart.html"
+              },
+              "shortDescription": {
+                "text": "Redundant 'partial' modifier on type declaration"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "helpUri": "https://www.jetbrains.com/help/resharper/PartialTypeWithSinglePart.html",
+              "relationships": [
+                {
+                  "target": {
+                    "id": "CSHARP.DeclarationRedundancy",
+                    "toolComponent": {
+                      "name": "InspectCode"
+                    }
+                  },
+                  "kinds": [
+                    "superset"
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "RedundantCast",
+              "fullDescription": {
+                "text": "Type cast can be safely removed"
+              },
+              "help": {
+                "text": "https://www.jetbrains.com/help/resharper/RedundantCast.html"
+              },
+              "shortDescription": {
+                "text": "Redundant cast"
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "helpUri": "https://www.jetbrains.com/help/resharper/RedundantCast.html",
+              "relationships": [
+                {
+                  "target": {
+                    "id": "CSHARP.CodeRedundancy",
+                    "toolComponent": {
+                      "name": "InspectCode"
+                    }
+                  },
+                  "kinds": [
+                    "superset"
+                  ]
+                },
+                {
+                  "target": {
+                    "id": "VBASIC.CodeRedundancy",
+                    "toolComponent": {
+                      "name": "InspectCode"
+                    }
+                  },
+                  "kinds": [
+                    "superset"
+                  ]
+                }
+              ]
+            }
+          ],
+          "taxa": [
+            {
+              "id": "CSHARP",
+              "name": "C#"
+            },
+            {
+              "id": "CSHARP.CodeRedundancy",
+              "name": "Redundancies in Code",
+              "relationships": [
+                {
+                  "target": {
+                    "id": "CSHARP",
+                    "toolComponent": {
+                      "name": "InspectCode"
+                    }
+                  },
+                  "kinds": [
+                    "superset"
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "CSHARP.DeclarationRedundancy",
+              "name": "Redundancies in Symbol Declarations",
+              "relationships": [
+                {
+                  "target": {
+                    "id": "CSHARP",
+                    "toolComponent": {
+                      "name": "InspectCode"
+                    }
+                  },
+                  "kinds": [
+                    "superset"
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "VBASIC",
+              "name": "VB.NET"
+            },
+            {
+              "id": "VBASIC.CodeRedundancy",
+              "name": "Redundancies in Code",
+              "relationships": [
+                {
+                  "target": {
+                    "id": "VBASIC",
+                    "toolComponent": {
+                      "name": "InspectCode"
+                    }
+                  },
+                  "kinds": [
+                    "superset"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "originalUriBaseIds": {
+        "solutionDir": {
+          "uri": "file:///repo/",
+          "description": {
+            "text": "Solution Directory"
+          }
+        }
+      },
+      "artifacts": [
+        {
+          "location": {
+            "uri": "Lib/Lowered.cs",
+            "uriBaseId": "solutionDir"
+          },
+          "hashes": {
+            "sha-256": "4EB27A8D1B364C9BF3B877A9F079E93629452EEDFE1A966C200728665FD974EB"
+          }
+        },
+        {
+          "location": {
+            "uri": "Lib/Worker.cs",
+            "uriBaseId": "solutionDir"
+          },
+          "hashes": {
+            "sha-256": "EE08F96FC36D5FABC8AD7AA45D182D4EFBFD887365BCAE8B4F56E0B114F34B33"
+          }
+        }
+      ],
+      "columnKind": "utf16CodeUnits"
+    }
+  ]
+}

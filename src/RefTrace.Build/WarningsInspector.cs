@@ -424,7 +424,7 @@ public static partial class WarningsInspector
     private static string LoggerAssembly => Path.Combine(AppContext.BaseDirectory, DiagnosticLog.AssemblyFile);
 
     // RefTrace's logger writing to file. Both paths are quoted, since MSBuild splits the switch at commas and semicolons.
-    private static string LoggerSwitch(string file) => $"-logger:{DiagnosticLog.LoggerType},\"{LoggerAssembly}\";\"{file}\"";
+    internal static string LoggerSwitch(string file) => $"-logger:{DiagnosticLog.LoggerType},\"{LoggerAssembly}\";\"{file}\"";
 
     // Every build is a full rebuild: an incremental build that compiles nothing raises no warnings.
     // EnforceCodeStyleInBuild runs the SDK's code-style analyzers (IDE rules) in the build, too. NuGetAudit asks

@@ -28,6 +28,9 @@ jobs:
       - name: Build and judge warnings
         if: runner.os == 'Linux'
         run: make warnings
+      - name: Judge suppressions
+        if: runner.os == 'Linux'
+        run: make suppressions
       - name: Build
         if: runner.os != 'Linux'
         run: dotnet build RefTrace.slnx --configuration Release "-bl:artifacts/build-{}.binlog"

@@ -5,15 +5,16 @@ technical reference and the source layout. `docs/prd/agent-diagnostics.md` (agre
 `ref warnings`, `ref outdated` and `ref cleanup`, which took over the standalone `why` command: its
 parity lists are the behaviour they keep, and its "State of the work" says what is done.
 `ref warnings` is in since 0.16.0 (requirements R1 to R5 and R13), `ref outdated` and `ref cleanup`
-since 0.17.0 (R6, R7 and R9; 2026-12-10).
+since 0.17.0 (R6, R7 and R9; 2026-12-10), `ref suppressions` since 0.20.0 (R14; 2026-12-11).
 
 - Try your changes with the working tree: `dotnet run --project src/RefTrace.Cli -- <command> …`, or
   `make audit` to run `review` on this repository's packages. An installed `ref` is a published release,
   not your changes, so the debug-trace skill's advice to use the installed or pinned `ref` doesn't apply here.
 - `dotnet-tools.json` pins only InspectCode (`jb`). Don't add RefTrace to it: every release would need a
   manual commit to raise the pin, and `dotnet tool run ref` would start that release instead of your changes.
-- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and `make warnings`: `ref warnings
-  --gate -c Release` of the working tree on this solution, run from a copy in `artifacts/warnings-tool`. A test run
+- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests, `make warnings`: `ref warnings
+  --gate -c Release` of the working tree on this solution, run from a copy in `artifacts/warnings-tool`, and `make
+  suppressions`: `ref suppressions --gate -c Release`, from a copy in `artifacts/suppressions-tool`. A test run
   that makes no progress for five minutes names the tests still running and ends (`tests/RefTrace.Tests/testconfig.json`).
 - `main` takes changes only through a pull request; a GitHub ruleset refuses a direct push. This
   repository is the claude.ai marketplace of the debug-trace plugin, and claude.ai syncs it when a pull

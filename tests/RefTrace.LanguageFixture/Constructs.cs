@@ -15,7 +15,6 @@ public readonly struct HandWrittenOutcome
     public HandWrittenOutcome(Approved value) => Value = value;
     public HandWrittenOutcome(Declined value) => Value = value;
     // The metadata tests inspect this union getter without loading the fixture.
-    // ReSharper disable once UnusedAutoPropertyAccessor.Global
     public object? Value { get; }
 }
 
@@ -71,7 +70,6 @@ public readonly struct Measurement
     public Measurement(in int count) => Value = count;
     public Measurement(string label) => Value = label;
     // The metadata tests inspect this union getter without loading the fixture.
-    // ReSharper disable once UnusedAutoPropertyAccessor.Global
     public object? Value { get; }
 }
 

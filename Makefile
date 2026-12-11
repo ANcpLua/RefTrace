@@ -1,7 +1,7 @@
 DOTNET ?= dotnet
 UV ?= uv
 
-.PHONY: check restore build test audit audit-catalog audit-test tools warnings pack
+.PHONY: check restore build test audit audit-catalog audit-test tools warnings suppressions pack
 build: restore
 	$(DOTNET) build RefTrace.slnx -c Release --no-restore "-bl:artifacts/build-{}.binlog"
 restore:
@@ -22,6 +22,11 @@ tools:
 warnings: build tools
 	@set -eu; rm -rf artifacts/warnings-tool; cp -R artifacts/bin/RefTrace.Cli/release artifacts/warnings-tool; \
 	$(DOTNET) artifacts/warnings-tool/RefTrace.Cli.dll warnings RefTrace.slnx --gate -c Release
-check: test audit-test warnings
+# Every suppression of this solution hides something and says why it stays: `ref suppressions --gate` of the working
+# tree, from a copy for the same reason as `warnings`.
+suppressions: build
+	@set -eu; rm -rf artifacts/suppressions-tool; cp -R artifacts/bin/RefTrace.Cli/release artifacts/suppressions-tool; \
+	$(DOTNET) artifacts/suppressions-tool/RefTrace.Cli.dll suppressions RefTrace.slnx --gate -c Release
+check: test audit-test warnings suppressions
 pack:
 	$(DOTNET) pack src/RefTrace.Cli -c Release -o artifacts/packages "-bl:artifacts/pack-{}.binlog"

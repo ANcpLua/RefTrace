@@ -68,6 +68,12 @@ The owner set these on 2026-12-09.
   outdated pin of the .NET SDK, jb and RefTrace, and the jb update it prints, applied by a scheduled
   job, keeps jb at Rider's version (the job itself lives in the developer machine's setup).
 
+- **G6** A gate's "zero warnings" means zero: every suppression that stays says why, and when it can go
+  (owner, 2026-12-11). Some suppressions are unavoidable while an upstream issue exists, others go with a
+  refactor, and planning predicts when each can go. Reached when `ref suppressions --gate` passes on a
+  repository only when each suppression it measures hides a warning or an error and each one carries an
+  annotation, and fails on one whose trigger is met.
+
 ## Non-goals
 
 - A human interface. The users are coding agents; a human interface comes once agents use it without
@@ -106,6 +112,7 @@ The owner set these on 2026-12-09.
 | R11 | Each repository's gate runs `ref warnings --gate`: in RefTrace and ancplua-fprog in place of their own InspectCode step, in nami, whose gate has none (its lane `./eng/inspect.sh` runs by hand), as a new step. It is switched on in the same change that fixes the repository's last finding, so the gate is never red on `main`, and after the gate time with it has been measured. | G1, G2 | none |
 | R12 | Once R1 to R7 pass the parity lists, the standalone `why` is removed: its install, its agent skill and the links to it. | G4 | none |
 | R13 | Every `ref` command passes or fails with the exit codes of R3, with no pass that carries diagnostics; each finding or stale result it mentions is printed in its own output, a stale result with its age. On 2026-12-09 nami's gate printed `PASS WITH DIAGNOSTICS ... (7 diagnostic lines)`, and the agent reading it reported a pass. The seven lines were the gate's own build output, which it counts in its log: IL2104 and IL3053 for DuckDB.NET.Data, and five lines of Apple's toolchain at the NativeAOT link (found on 2026-12-10; CI on Linux counts 2). They were not the records of its inspection lanes, as this requirement first said. Lines from outside a repository's code count like any other. A toolchain line is fixed at its cause, in the build's configuration. A dependency's line that no change to the repository removes is accepted by assembly and version in one place the gate reads, is printed as accepted, and counts again when the version changes. Every other line fails the gate. | G1, G2 | none |
+| R14 | `ref suppressions [SOLUTION]` lists every suppression of the solution (`#pragma warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` also as assembly attributes, `// ReSharper disable` comments, `NoWarn` entries, keys of the repository's rule files that set a rule lower than the shared rule set, and the entries of an `accepted-warnings.json`) with what each hides: the compiler's suppressed diagnostics and what `NoWarn` hid in one build, ReSharper comments and lowered keys by removal in a copy with `--measure`. Each is dead, fixable, unannotated, ready, refactor or unavoidable; refactor and unavoidable come from an annotation next to it in one grammar for every form, and an unavoidable one names triggers checked offline (package, tool and SDK versions, target frameworks) or with `--online` (issues). `--gate` fails on the first four, with the exit codes of R3. | G6 | none: `docs/REFERENCE.md` has the details |
 
 ### Parity
 

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.20.0
+
+* `ref suppressions` lists every suppression of a solution, what it hides, and whether it can go: `#pragma
+  warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` (also as assembly attributes),
+  `// ReSharper disable` comments, `NoWarn` entries, keys of the repository's `.editorconfig` and
+  `.globalconfig` that set a rule lower than the shared rule set, and the entries of an
+  `accepted-warnings.json`. Each is `dead` (it hides no warning or error), `fixable` (it hides some and names no
+  reason to stay), `unannotated` (not measured, no reason), `ready` (unavoidable, and a trigger is met),
+  `refactor` or `unavoidable`; the first four fail `--gate`. Generated code and files no build compiles are
+  listed apart and never fail.
+* One build measures the `#pragma`, attribute and `NoWarn` suppressions. With an ErrorLog, the C# compiler of
+  SDK 11.0.101 writes each diagnostic that a `#pragma` or an attribute hides into its SARIF log with a
+  `suppressions` entry, and the same build, with each project's `NoWarn` emptied down to the SDK's own IDs,
+  reports what `NoWarn` hid. `--measure` also measures ReSharper comments and lowered rule keys, which leave no
+  trace in a build, by commenting them out in a copy of the solution's folder and running the build and
+  `jb inspectcode` there: on dotcov it found that 35 of 36 `// ReSharper disable once` comments hide nothing,
+  as a hand measurement had.
+* An annotation next to a suppression says why it stays and when it can go, in one grammar for comments,
+  `Justification` strings and XML comments: `unavoidable until <trigger> [or <trigger>]: <reason>` or
+  `refactor: <change>`. A trigger is a package, local tool or SDK version (checked against the restore and the
+  tool manifest), `no <target framework>`, or a GitHub or YouTrack issue, which only `--online` asks about.
+
 ## 0.19.0
 
 * `ref warnings` names the projects that only one engine judges, or neither. A project that the solution lists
