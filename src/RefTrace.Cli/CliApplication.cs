@@ -250,6 +250,8 @@ public static partial class CliApplication
         AddUpdateCommand(root, json, plain, output, error);
         CliHelp.Configure(root, output, error);
         var parsed = root.Parse(args.Length == 0 ? ["--help"] : args);
+        if (parsed.Errors.Count != 0 && ApiVersionAsOption(args) is { } versionHint)
+            return Error(versionHint, parsed.GetValue(json), output, error, parsed.GetValue(plain));
         if (parsed.Errors.Count != 0)
             return Error(string.Join(Environment.NewLine, parsed.Errors.Select(e => e.Message)),
                 parsed.GetValue(json), output, error, parsed.GetValue(plain));
@@ -273,6 +275,18 @@ public static partial class CliApplication
     // became a path lookup or, in `ref why --nope <project>`, a valid-looking "no path" answer with exit 1. Before
     // `--`, a token that starts with `-` is taken as a value only right after an option's name; after `--` it is
     // literal. Tokens are compared by reference, because the same text can stand on both sides of `--`.
+    // `ref api <id> --version <v>`: --version is ref's own option, so the version became a stray argument and the
+    // message said only "Unrecognized command or argument '<v>'" (an agent wrote it that way on 2026-12-12).
+    private static string? ApiVersionAsOption(string[] args)
+    {
+        if (args is not ["api", ..]) return null;
+        var index = Array.IndexOf(args, "--version");
+        if (index < 0 || index + 1 >= args.Length || args[index + 1].StartsWith('-')) return null;
+        var package = args.Skip(1).Where((arg, i) => i != index && !arg.StartsWith('-')).FirstOrDefault();
+        return $"The version is the second argument, not an option: ref api {package ?? "<PackageId>"} {args[index + 1]}. "
+               + "--version prints ref's own version.";
+    }
+
     private static List<string> UnrecognizedOptions(ParseResult parsed)
     {
         var tokens = parsed.Tokens.TakeWhile(t => t.Type != TokenType.DoubleDash).ToList();

@@ -140,6 +140,18 @@ public sealed class CliTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task Api_WithTheVersionAsAnOption_NamesThePositionalForm()
+    {
+        // --version is ref's own option; the generic message named only the stray version (2026-12-12).
+        var result = await RunAsync("api", "Meziantou.Framework", "--version", "5.0.15", "--json");
+        Assert.AreEqual(2, result.Exit, result.Output);
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreEqual("The version is the second argument, not an option: ref api Meziantou.Framework 5.0.15. "
+                        + "--version prints ref's own version.",
+            json.RootElement.GetProperty("data").GetProperty("message").GetString());
+    }
+
+    [TestMethod]
     public async Task UnknownOption_AfterAValueOfAnOptionWithSeveralValues_IsRejected()
     {
         // --files takes several values per name; a mistyped --gate after its first file was taken as a second file.
