@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.19.2
+
+* `ref api <id> --version <v>` names the form that works: "The version is the second argument, not an option:
+  ref api <id> <v>". `--version` is ref's own option, so up to 0.19.1 the version became a stray argument and the
+  error said only "Unrecognized command or argument '<v>'" (an agent wrote it that way on 2026-12-12).
+
 ## 0.19.1
 
 * `ref packages` and the other commands that read a project's `project.assets.json` compare project paths by
