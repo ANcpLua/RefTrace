@@ -18,9 +18,11 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
 - `main` takes changes only through a pull request; a GitHub ruleset refuses a direct push. This
   repository is the claude.ai marketplace of the debug-trace plugin, and claude.ai syncs it when a pull
   request merges (3 s on 2026-12-01), not on a push (`e212ccf` was not synced 15 minutes later).
-- Whoever merges tells Alexander at once, because open sessions keep the old plugin until they
-  restart; new sessions load the new version. `/reload-plugins` did not switch a running session to
-  a new synced version on 2026-11-28 nor on 2026-12-07 (Claude Code 2.1.337). Then run `git pull --ff-only` in `~/RiderProjects/RefTrace`:
+- A merge that changes only the skill needs no word to Alexander: the plugin holds only the
+  `debug-trace` skill (2026-12-13), new sessions load the new version, and in a running session the
+  Mac's agent-aspects names the live `SKILL.md` when it was loaded from an older generation. A merge
+  that adds commands, agents, hooks or MCP servers, which load at start, is told to Alexander with a
+  restart of the open sessions (dotfiles `docs/mac/skills.md`, After a merge). Then run `git pull --ff-only` in `~/RiderProjects/RefTrace`:
   agy reads the debug-trace skill from that clone's files through `~/.gemini/config/skills.json`
   (read 2026-12-08). For the same reason, work on a branch in a worktree and leave that clone on a
   clean `main`. When `debug-trace` changed, sync Gemini Web through the Mac skill
