@@ -17,7 +17,7 @@ public static class DiagnosticLog
 // lines cannot be told from two diagnostics there (NETSDK1212 and NuGet's NU1605 have such messages). The
 // event has the message in one piece. Each project file the build starts is written once, as
 // `{"started":"<path>"}`, so that `ref warnings` knows which projects the build judged.
-public sealed class DiagnosticLogger : ILogger
+public sealed class DiagnosticLogger : ILogger, IDisposable
 {
     private readonly object _gate = new();
     private readonly HashSet<string> _started = new(StringComparer.Ordinal);
@@ -58,6 +58,9 @@ public sealed class DiagnosticLogger : ILogger
             _file = null;
         }
     }
+
+    // MSBuild ends a logger with Shutdown; Dispose closes the file the same way for code that owns the logger itself.
+    public void Dispose() => Shutdown();
 
     private void Write(string level, string? code, string? file, int line, string? message, string? project)
     {

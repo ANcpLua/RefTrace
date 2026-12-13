@@ -39,7 +39,7 @@ public static class RuntimeInspector
         var processName = process.ProcessName;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
-        var started = DateTimeOffset.UtcNow;
+        var started = TimeProvider.System.GetUtcNow();
         var builder = new RuntimeObservationBuilder();
         try
         {
@@ -76,7 +76,7 @@ public static class RuntimeInspector
                 await Task.Delay(duration, deadline.Token).ConfigureAwait(false);
                 await session.StopAsync(deadline.Token).ConfigureAwait(false);
                 await reading.WaitAsync(deadline.Token).ConfigureAwait(false);
-                return builder.Build(processId, processName, Environment.ProcessId, started, DateTimeOffset.UtcNow, source.EventsLost);
+                return builder.Build(processId, processName, Environment.ProcessId, started, TimeProvider.System.GetUtcNow(), source.EventsLost);
             }
             finally
             {

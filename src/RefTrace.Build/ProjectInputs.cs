@@ -89,7 +89,7 @@ public static class ProjectInputs
     public static async Task<string> ResolveSdkAsync(string input, CancellationToken cancellationToken = default)
     {
         var path = Path.GetFullPath(input);
-        var directory = File.Exists(path) ? Path.GetDirectoryName(path)! : path;
+        var directory = File.Exists(path) ? Path.GetDirectoryName(path) : path;
         if (!Directory.Exists(directory)) throw new InspectionException("directory-not-found", "SDK selection directory does not exist.", directory);
         if (File.Exists(Path.Combine(directory, "dotnet.dll")) && Directory.Exists(Path.Combine(directory, "Sdks"))) return directory;
         var version = await ProcessCapture.RunAsync("dotnet", ["--version"], directory, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);

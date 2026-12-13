@@ -471,7 +471,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         }
     }
 
-    private ApiMember Member(string name, string kind, IEnumerable<MethodAttributes> attributes, string type,
+    private static ApiMember Member(string name, string kind, IEnumerable<MethodAttributes> attributes, string type,
         IReadOnlyList<DeclaredParameter> parameters, IReadOnlyList<ApiGenericParameter> generics, IReadOnlyList<string> accessors,
         bool? requiresUnsafe, Extension? extension, Stability stability)
     {

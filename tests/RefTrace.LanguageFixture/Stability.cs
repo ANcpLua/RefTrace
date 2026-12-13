@@ -6,18 +6,18 @@ namespace RefTrace.LanguageFixture;
 [Experimental("FIX001")]
 public sealed class Preview
 {
-    public void Member() { }
+    public static void Member() { }
 
     public sealed class Nested
     {
-        public void Inner() { }
+        public static void Inner() { }
     }
 }
 
 public sealed class Stable
 {
     [Experimental("FIX002", UrlFormat = "https://example.invalid/{0}")]
-    public void Trial() { }
+    public static void Trial() { }
 
     [Obsolete("Use Current instead.")]
     public void Old() { }
@@ -25,10 +25,12 @@ public sealed class Stable
     [Obsolete("Removed.\nSee the notes.", true)]
     public int Gone { get; set; }
 
+#pragma warning disable CA1041 // [Obsolete] without a message is the case the tests read: "[obsolete] public System.Int32 Plain".
     [Obsolete]
     public int Plain;
+#pragma warning restore CA1041
 
-    public void Current() { }
+    public static void Current() { }
 
     // The compiler marks this type's constructor [Obsolete(error: true)] for older compilers. That is no API statement.
     public required string Name { get; init; }

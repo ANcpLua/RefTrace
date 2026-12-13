@@ -32,11 +32,13 @@ public sealed class PackageFeed : IDisposable
         ["RegistrationsBaseUrl/3.6.0", "RegistrationsBaseUrl/Versioned", "RegistrationsBaseUrl/3.4.0", "RegistrationsBaseUrl"];
 
     private readonly HttpClient _client;
+    // The handler this feed creates when the caller passes none; a handler the caller passes stays the caller's.
+    private readonly SocketsHttpHandler? _ownHandler;
 
     public PackageFeed(HttpMessageHandler? handler = null)
     {
-        _client = new HttpClient(handler ?? new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All },
-            disposeHandler: handler is null)
+        _client = new HttpClient(handler ?? (_ownHandler = new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All }),
+            disposeHandler: false)
         {
             Timeout = TimeSpan.FromSeconds(100),
             MaxResponseContentBufferSize = MaxBytes
@@ -44,7 +46,11 @@ public sealed class PackageFeed : IDisposable
         _client.DefaultRequestHeaders.UserAgent.ParseAdd("RefTrace");
     }
 
-    public void Dispose() => _client.Dispose();
+    public void Dispose()
+    {
+        _client.Dispose();
+        _ownHandler?.Dispose();
+    }
 
     public async Task<IReadOnlyList<PackageRelease>> ReleasesAsync(string source, string id, CancellationToken token)
     {

@@ -8,13 +8,13 @@ public interface IByReference
 public abstract class ByReference
 {
     public virtual void Inspect(in int input, ref readonly int location) { }
-    public void Read(ref readonly int location) { }
+    public static void Read(ref readonly int location) { }
 
     public virtual unsafe void Suppressed(in delegate* unmanaged[Cdecl, SuppressGCTransition]<ref int> callback) { }
 
-    public void Callback(delegate*<ref int> callback) { }
-    public void Callback(ref delegate*<int> callback) { }
-    public void Callback(ref delegate*<ref int> callback) { }
+    public static void Callback(delegate*<ref int> callback) { }
+    public static void Callback(ref delegate*<int> callback) { }
+    public static void Callback(ref delegate*<ref int> callback) { }
 }
 
 public static class ByReferenceExtensions

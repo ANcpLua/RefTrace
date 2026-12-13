@@ -41,7 +41,9 @@ public static partial class IssueTrackers
     // GitHub answers without a token, 60 times an hour for one address; GITHUB_TOKEN or GH_TOKEN, when set, raises that.
     public static async Task<string> DownloadAsync(Uri api, CancellationToken token)
     {
-        using var client = new HttpClient(new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All });
+        using var handler = new SocketsHttpHandler();
+        handler.AutomaticDecompression = DecompressionMethods.All;
+        using var client = new HttpClient(handler, disposeHandler: false);
         client.Timeout = TimeSpan.FromSeconds(30);
         client.DefaultRequestHeaders.UserAgent.ParseAdd("RefTrace");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");

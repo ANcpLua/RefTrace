@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -43,12 +44,12 @@ public static class ReflectionInspector
                 var target = names.Method(MetadataTokens.EntityHandle(call.Token));
                 var classification = Classify(target.Assembly, target.Type, target.Member);
                 if (classification is null) continue;
-                findings.Add(new(location, "0x" + MetadataTokens.GetToken(handle).ToString("x8"),
+                findings.Add(new(location, "0x" + MetadataTokens.GetToken(handle).ToString("x8", CultureInfo.InvariantCulture),
                     call.Offset, call.Instruction.ToString(), target.Assembly, target.Type, target.Member,
                     classification.Value.Category, classification.Value.Reason)
                 {
                     DeclaredMethod = declared?.QualifiedMethod,
-                    DeclaredMethodToken = declared is null ? null : "0x" + MetadataTokens.GetToken(declared.Handle).ToString("x8")
+                    DeclaredMethodToken = declared is null ? null : "0x" + MetadataTokens.GetToken(declared.Handle).ToString("x8", CultureInfo.InvariantCulture)
                 });
             }
         }

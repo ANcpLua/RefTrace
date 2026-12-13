@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -140,7 +141,7 @@ internal static class CallGraphBuilder
                     var isAsyncVoid = sig.ReturnType == "Void" && (hasAsyncStateMachine || isRuntimeAsync);
                     _ = collector.CollectFromMethodSignature(methodDef);
                     var hasPointerSig = collector.SawPointerType;
-                    var tokenText = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8");
+                    var tokenText = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8", CultureInfo.InvariantCulture);
 
                     var node = new CallGraphMethod(id, tokenText, methodDef.Attributes, methodDef.ImplAttributes,
                         sig.ReturnType, isGen, isAsyncVoid, hasPointerSig, attrs);
@@ -174,7 +175,7 @@ internal static class CallGraphBuilder
                     var hasPointerLocals = collector.SawPointerType;
                     var instructions = IlReader.Read(body.GetILContent().AsSpan());
                     var callerLocation = typeName + "." + methodName;
-                    var callerToken = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8");
+                    var callerToken = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8", CultureInfo.InvariantCulture);
                     ownerNode.Bodies.Add(new(methodHandle, callerLocation, callerToken, isStateMachineBody, hasPointerLocals, instructions));
 
                     List<string>? strings = captureUserStrings ? [] : null;

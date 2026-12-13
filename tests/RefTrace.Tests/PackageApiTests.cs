@@ -103,7 +103,7 @@ public sealed class PackageApiTests(TestContext context)
     [TestMethod]
     public async Task Api_WithoutVersion_TakesTheNewestListedStableRelease()
     {
-        var source = DemoSource();
+        using var source = DemoSource();
         var result = await RunAsync(source, "api", "Demo", "--source", Source, "--json");
         Assert.AreEqual(0, result.Exit, result.Output);
         var package = Data(result.Output, "api").GetProperty("package");
@@ -121,10 +121,11 @@ public sealed class PackageApiTests(TestContext context)
     [TestMethod]
     public async Task Api_PrereleaseAndExplicitVersion_ReachWhatTheDefaultSkips()
     {
-        var prerelease = await RunAsync(DemoSource(), "api", "demo", "--prerelease", "--source", Source, "--json");
+        using var source = DemoSource();
+        var prerelease = await RunAsync(source, "api", "demo", "--prerelease", "--source", Source, "--json");
         Assert.AreEqual("3.0.0-rc.1", Data(prerelease.Output, "api").GetProperty("package").GetProperty("version").GetString());
 
-        var unlisted = await RunAsync(DemoSource(), "api", "Demo", "2.1.0", "--source", Source);
+        var unlisted = await RunAsync(source, "api", "Demo", "2.1.0", "--source", Source);
         Assert.AreEqual(0, unlisted.Exit, unlisted.Error);
         Assert.StartsWith("# Demo 2.1.0\n\n- Package: Demo 2.1.0, published 1900-01-01T00:00:00Z, unlisted, framework folder net10.0, SHA-256 ", unlisted.Output);
     }
@@ -132,7 +133,8 @@ public sealed class PackageApiTests(TestContext context)
     [TestMethod]
     public async Task Api_UnknownVersionPackageAndSource_AreTypedErrors()
     {
-        var version = await RunAsync(DemoSource(), "api", "Demo", "9.9.9", "--source", Source, "--json");
+        using var source = DemoSource();
+        var version = await RunAsync(source, "api", "Demo", "9.9.9", "--source", Source, "--json");
         Assert.AreEqual(2, version.Exit);
         var error = Data(version.Output, "error");
         Assert.AreEqual("version-not-found", error.GetProperty("code").GetString());
@@ -140,17 +142,18 @@ public sealed class PackageApiTests(TestContext context)
         CollectionAssert.AreEqual(new[] { "3.0.0-rc.1", "2.0.0", "1.0.0" },
             error.GetProperty("candidates").EnumerateArray().Select(item => item.GetString()).ToArray());
 
-        var package = await RunAsync(DemoSource(), "api", "Absent", "--source", Source, "--json");
+        var package = await RunAsync(source, "api", "Absent", "--source", Source, "--json");
         Assert.AreEqual("package-not-found", Data(package.Output, "error").GetProperty("code").GetString());
 
-        var broken = await RunAsync(new MemorySource().Add(Source, [], HttpStatusCode.InternalServerError), "api", "Demo", "--source", Source, "--json");
+        using var failing = new MemorySource();
+        var broken = await RunAsync(failing.Add(Source, [], HttpStatusCode.InternalServerError), "api", "Demo", "--source", Source, "--json");
         Assert.AreEqual("feed-unavailable", Data(broken.Output, "error").GetProperty("code").GetString());
 
-        var insecure = await RunAsync(DemoSource(), "api", "Demo", "--source", "http://feed.example/v3/index.json", "--json");
+        var insecure = await RunAsync(source, "api", "Demo", "--source", "http://feed.example/v3/index.json", "--json");
         Assert.AreEqual("invalid-argument", Data(insecure.Output, "error").GetProperty("code").GetString());
 
-        var noStable = new MemorySource()
-            .Add(Source, $$"""{"resources":[{"@type":"RegistrationsBaseUrl","@id":"{{Registration}}"}]}""")
+        using var noStable = new MemorySource();
+        noStable.Add(Source, $$"""{"resources":[{"@type":"RegistrationsBaseUrl","@id":"{{Registration}}"}]}""")
             .Add(Registration + "demo/index.json", $$"""{"items":[{"items":[{{Leaf("1.0.0-beta.1", "2026-01-01T00:00:00Z")}}]}]}""");
         var stable = await RunAsync(noStable, "api", "Demo", "--source", Source, "--json");
         Assert.AreEqual("version-not-found", Data(stable.Output, "error").GetProperty("code").GetString());
@@ -240,7 +243,7 @@ public sealed class PackageApiTests(TestContext context)
         Assert.StartsWith("sealed class RefTrace.LanguageFixture.Outcomes`1+Result`1<TOuter, TInner> : ", lines[heading + 3]);
         // Stability markers stand in front of the declaration and of every member the type contains.
         Assert.Contains("[experimental FIX001] sealed class RefTrace.LanguageFixture.Preview", lines);
-        Assert.Contains("[experimental FIX001] public System.Void Member()", lines);
+        Assert.Contains("[experimental FIX001] public static System.Void Member()", lines);
         Assert.Contains("[obsolete: Use Current instead.] public System.Void Old()", lines);
         // Types appear in ordinal order.
         var types = lines.Where(line => line.StartsWith("### ", StringComparison.Ordinal)).ToArray();
@@ -284,7 +287,7 @@ public sealed class PackageApiTests(TestContext context)
     [TestMethod]
     public async Task Api_Since_ComparesTwoVersionsFromTheSourceWithOneVersionList()
     {
-        var source = DemoSource();
+        using var source = DemoSource();
         var result = await RunAsync(source, "api", "Demo", "2.0.0", "--since", "1.0.0", "--source", Source);
         Assert.AreEqual(0, result.Exit, result.Error);
         Assert.StartsWith("# Demo 1.0.0 to 2.0.0\n\n- Before: Demo 1.0.0, published 2025-01-02T03:04:05Z, ", result.Output);
@@ -340,7 +343,7 @@ public sealed class PackageApiTests(TestContext context)
     [TestMethod]
     public void Compare_StabilityChangesShowOnceWhereTheyWereDeclared()
     {
-        ApiType Marked(string? ofType, string? ofMember) => new("N.T", "class", [], null, [],
+        static ApiType Marked(string? ofType, string? ofMember) => new("N.T", "class", [], null, [],
             [new ApiMember("M", "method", "public", false, "System.Void", [], [], [], "public System.Void M()") { Experimental = ofMember ?? ofType },
              new ApiMember("Keep", "method", "public", false, "System.Void", [], [], [], "public System.Void Keep()") { Experimental = ofType }])
         {

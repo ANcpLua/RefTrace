@@ -101,7 +101,7 @@ public sealed class LanguageMetadataTests
         var lowered = findings.Single(f => f.DeclaredMethod == Namespace + "Lookups.StateMachine");
         Assert.StartsWith(Namespace + "Lookups+<StateMachine>", lowered.Caller);
         Assert.EndsWith(".MoveNext", lowered.Caller);
-        Assert.StartsWith("0x06", lowered.DeclaredMethodToken!);
+        Assert.StartsWith("0x06", lowered.DeclaredMethodToken);
         Assert.AreNotEqual(lowered.CallerToken, lowered.DeclaredMethodToken);
         Assert.AreEqual("GetType", lowered.TargetMember);
     }
@@ -152,18 +152,18 @@ public sealed class LanguageMetadataTests
         Assert.AreEqual("FIX001", preview.Experimental);
         Assert.AreEqual("[experimental FIX001] sealed class RefTrace.LanguageFixture.Preview", ApiText.Declaration(preview));
         // A member and a nested type carry what the containing type says.
-        Assert.AreEqual("[experimental FIX001] public System.Void Member()", ApiText.Line(preview.Members.Single(m => m.Name == "Member")));
+        Assert.AreEqual("[experimental FIX001] public static System.Void Member()", ApiText.Line(preview.Members.Single(m => m.Name == "Member")));
         Assert.AreEqual("FIX001", Type(report, "Preview+Nested").Experimental);
 
         var stable = Type(report, "Stable");
         Assert.IsNull(stable.Experimental);
         Assert.IsNull(stable.Obsolete);
         string Line(string name) => ApiText.Line(stable.Members.Single(m => m.Name == name));
-        Assert.AreEqual("[experimental FIX002] public System.Void Trial()", Line("Trial"));
+        Assert.AreEqual("[experimental FIX002] public static System.Void Trial()", Line("Trial"));
         Assert.AreEqual("[obsolete: Use Current instead.] public System.Void Old()", Line("Old"));
         Assert.AreEqual("[obsolete error: Removed. See the notes.] public System.Int32 Gone { get:public; set:public; }", Line("Gone"));
         Assert.AreEqual("[obsolete] public System.Int32 Plain", Line("Plain"));
-        Assert.AreEqual("public System.Void Current()", Line("Current"));
+        Assert.AreEqual("public static System.Void Current()", Line("Current"));
         Assert.IsTrue(stable.Members.Single(m => m.Name == "Gone").ObsoleteIsError);
         Assert.IsNull(stable.Members.Single(m => m.Name == "Old").ObsoleteIsError);
     }

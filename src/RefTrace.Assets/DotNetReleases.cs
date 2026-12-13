@@ -13,7 +13,9 @@ public static class DotNetReleases
 
     public static async Task<string> DownloadIndexAsync(CancellationToken token)
     {
-        using var client = new HttpClient(new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All });
+        using var handler = new SocketsHttpHandler();
+        handler.AutomaticDecompression = DecompressionMethods.All;
+        using var client = new HttpClient(handler, disposeHandler: false);
         client.Timeout = TimeSpan.FromSeconds(30);
         client.DefaultRequestHeaders.UserAgent.ParseAdd("RefTrace");
         try

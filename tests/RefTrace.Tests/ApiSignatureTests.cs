@@ -62,7 +62,7 @@ public sealed class ApiSignatureTests
     {
         var method = ReadByReferenceFixture("ByReference").Members.Single(m => m.Name == "Read");
         Assert.AreEqual(new ApiParameter("location", "System.Int32&", "ref readonly", false, null), method.Parameters.Single());
-        Assert.AreEqual("public System.Void Read(ref readonly System.Int32 location)", method.Signature);
+        Assert.AreEqual("public static System.Void Read(ref readonly System.Int32 location)", method.Signature);
     }
 
     [TestMethod]
@@ -73,9 +73,9 @@ public sealed class ApiSignatureTests
         foreach (var overload in overloads) Assert.IsFalse(overload.RequiresUnsafe, overload.Signature);
         CollectionAssert.AreEquivalent(new[]
         {
-            (pointer + "&", "value", $"public System.Void Callback({pointer}& callback)"),
-            ("(" + pointer + ")&", "ref", $"public System.Void Callback(ref {pointer} callback)"),
-            ("(" + pointer + "&)&", "ref", $"public System.Void Callback(ref {pointer}& callback)")
+            (pointer + "&", "value", $"public static System.Void Callback({pointer}& callback)"),
+            ("(" + pointer + ")&", "ref", $"public static System.Void Callback(ref {pointer} callback)"),
+            ("(" + pointer + "&)&", "ref", $"public static System.Void Callback(ref {pointer}& callback)")
         }, overloads.Select(m => (m.Parameters.Single().Type, m.Parameters.Single().Passing, m.Signature)).ToArray());
     }
 

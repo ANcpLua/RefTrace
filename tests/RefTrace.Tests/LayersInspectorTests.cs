@@ -158,7 +158,7 @@ namespace RefTrace.LayerFixtures.Pure
 {
     public sealed class Calculator
     {
-        public int Add(int a, int b) => a + b;
+        public static int Add(int a, int b) => a + b;
     }
 }
 
@@ -184,7 +184,7 @@ namespace RefTrace.LayerFixtures.Domain
     [SqlMarker]
     public sealed class LeakyService
     {
-        public Type Run()
+        public static Type Run()
         {
             SqlGateway.Execute();
             _ = SqlGateway.Resolve<SqlToken>();
@@ -194,7 +194,7 @@ namespace RefTrace.LayerFixtures.Domain
 
     public sealed class AsyncAndClosureLeak
     {
-        public async Task ExecuteAsync()
+        public static async Task ExecuteAsync()
         {
             await Task.Yield();
             Action action = static () => SqlGateway.Execute();
