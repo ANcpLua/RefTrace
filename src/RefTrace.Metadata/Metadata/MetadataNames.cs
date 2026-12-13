@@ -17,8 +17,6 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
         _ => handle.Kind.ToString()
     };
 
-    public (string Assembly, string Type) TypeWithScope(EntityHandle handle) => (Scope(handle), Type(handle));
-
     public (string Assembly, string Type, string Member) Method(EntityHandle handle)
     {
         if (handle.Kind == HandleKind.MethodSpecification)

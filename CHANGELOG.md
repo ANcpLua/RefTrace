@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.23.0
+
+* `ref shapes` inspects four provable structural and wiring facts across one or more managed DLL/EXE files
+  without loading them:
+  * **Unreachable methods:** private/internal methods with IL bodies not reachable from entry points,
+    externally accessible APIs, DI-registered constructors, test/initializer attributes, or `--entry` globs.
+  * **DI wiring & lifetime traps:** extracts `Add*`/`TryAdd*` singleton/scoped/transient registrations
+    (generic and `typeof`), detects singleton-to-scoped/transient captive dependencies with shortest
+    constructor chains, and finds circular constructor dependencies via Tarjan SCCs.
+  * **Decorator & composite shapes:** concrete types implementing a service interface/base, holding it (or a
+    collection of it) in an instance field, accepting it in a constructor, and delegating to it in IL.
+  * **String-keyed gates:** extracts `ldstr` literals loaded into built-in feature-flag, configuration,
+    `AppContext.TryGetSwitch`, and `Environment.GetEnvironmentVariable` calls or custom `--gate-call` globs.
+* Repeatable `--fail-on` (`captive-dependency`, `ctor-cycle`, `unreachable`) turns matching hazards into exit `1`.
+* Updated the `debug-trace` skill with `ref layers`, `ref effects`, and `ref shapes`.
+
 ## 0.22.0
 
 * `ref effects` traces direct and transitive side effects across one or more managed DLL/EXE files from a

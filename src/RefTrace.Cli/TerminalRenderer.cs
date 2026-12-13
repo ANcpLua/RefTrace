@@ -167,6 +167,9 @@ internal static class TerminalRenderer
             case EffectsReport effects:
                 Effects(console, effects);
                 break;
+            case ShapesReport shapes:
+                Shapes(console, shapes);
+                break;
             case AotInspectionReport assessment:
                 Evidence(console, assessment.SourcePath, "static AOT evidence");
                 console.Write(new Panel(Text("Compatibility not established · publish validation required")).BorderColor(Color.Yellow));
@@ -351,6 +354,58 @@ internal static class TerminalRenderer
             console.Write(table);
             if (rows.Length > 50)
                 Note(console, "Showing the first 50 effect findings; use --json for all.");
+        }
+        foreach (var limit in report.Limitations) Note(console, limit);
+    }
+
+    private static void Shapes(IAnsiConsole console, ShapesReport report)
+    {
+        Evidence(console, string.Join(", ", report.SourcePaths),
+            $"Static metadata & IL · {report.TypesScanned} types · {report.MethodBodiesScanned} bodies");
+        console.Write(new Panel(Text(
+                $"{(report.Passed ? "PASS" : "FAIL")} · {report.CaptiveDependencies.Count} captive dependencies · {report.ConstructorCycles.Count} ctor cycles · {report.UnreachableMethods.Count} unreachable · {report.Decorators.Count} decorators · {report.Gates.Count} gates"))
+            .BorderColor(report.Passed ? Color.Green : Color.Red));
+        if (report.CaptiveDependencies.Count != 0)
+        {
+            var table = Table("Singleton", "Captured service", "Lifetime", "Chain");
+            foreach (var cap in report.CaptiveDependencies.Take(40))
+                table.AddRow(Text(cap.SingletonImplementation), Text(cap.CapturedService),
+                    Text(cap.CapturedLifetime), Text(string.Join(" -> ", cap.Chain)));
+            console.Write(table);
+        }
+        if (report.ConstructorCycles.Count != 0)
+        {
+            var table = Table("Scope", "Constructor cycle");
+            foreach (var cycle in report.ConstructorCycles.Take(40))
+                table.AddRow(Text(cycle.Scope), Text(string.Join(" <-> ", cycle.Nodes)));
+            console.Write(table);
+        }
+        if (report.UnreachableMethods.Count != 0)
+        {
+            var table = Table("Visibility", "Unreachable method", "Token");
+            foreach (var dead in report.UnreachableMethods.Take(40))
+                table.AddRow(Text(dead.Visibility), Text(dead.Signature), Text(dead.Token));
+            console.Write(table);
+            if (report.UnreachableMethods.Count > 40)
+                Note(console, "Showing the first 40 unreachable methods; use --json for all.");
+        }
+        if (report.Decorators.Count != 0)
+        {
+            var table = Table("Kind", "Type", "Service", "Field", "Delegated methods");
+            foreach (var dec in report.Decorators.Take(40))
+                table.AddRow(Text(dec.Kind), Text(dec.Type), Text(dec.ServiceType), Text(dec.FieldName),
+                    Text(string.Join(", ", dec.DelegatedMethods)));
+            console.Write(table);
+        }
+        if (report.Gates.Count != 0)
+        {
+            var table = Table("Caller / IL", "Gate", "Key");
+            foreach (var gate in report.Gates.Take(40))
+                table.AddRow(Text($"{gate.Caller}\nIL_{gate.IlOffset:x4}"),
+                    Text($"{gate.GateType}.{gate.GateMethod}"), Text(gate.Key));
+            console.Write(table);
+            if (report.Gates.Count > 40)
+                Note(console, "Showing the first 40 gate calls; use --json for all.");
         }
         foreach (var limit in report.Limitations) Note(console, limit);
     }

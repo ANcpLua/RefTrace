@@ -65,6 +65,7 @@ public sealed class JsonEnvelopeTests
             typeof(ReportEnvelope<RuntimeReport>), typeof(ReportEnvelope<SdkReport>),
             typeof(ReportEnvelope<PackageReport>), typeof(ReportEnvelope<ReflectionReport>),
             typeof(ReportEnvelope<LayersReport>), typeof(ReportEnvelope<EffectsReport>),
+            typeof(ReportEnvelope<ShapesReport>),
             typeof(ReportEnvelope<AotInspectionReport>), typeof(ReportEnvelope<AotPublishReport>),
             typeof(ReportEnvelope<PackageReleaseReport>), typeof(ReportEnvelope<ReviewReport>),
             typeof(ReportEnvelope<ToolUpdateReport>), typeof(ReportEnvelope<WarningsReport>)
