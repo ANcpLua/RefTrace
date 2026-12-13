@@ -40,6 +40,7 @@ ref reflection path/to/library.dll --json
 ref reflection path/to/library.dll --fail-on-findings
 ref layers path/to/library.dll --forbid 'MyApp.Domain.*=>MyApp.Infrastructure.*' --cycles
 ref layers path/to/a.dll path/to/b.dll --types --json
+ref effects path/to/library.dll --type 'MyApp.Domain.*' --forbid filesystem --forbid network --forbid sync-over-async
 ref aot inspect path/to/library.dll
 ref aot publish path/to/App.csproj --rid osx-arm64 --framework net10.0 --output ./artifacts/aot-audit
 ref warnings path/to/App.slnx
@@ -137,6 +138,16 @@ matched against both namespace and metadata type name. Namespace cycles (and typ
 `--types`) are computed via iterative Tarjan strongly connected components; `--cycles` turns any
 detected cycle into an exit-1 policy failure. Reflection, dynamic loading, and string-based DI
 lookups are outside static metadata and IL evidence.
+
+`effects` builds a static call graph across one or more managed DLL/EXE files, folds compiler-generated
+async/iterator state machines back onto their declaring methods, and classifies catalogued IL effects
+(`async-void`, `environment`, `filesystem`, `locking`, `mutable-static`, `network`, `non-determinism`,
+`process`, `reflection`, `sync-over-async`, `unsafe`). Effects propagate backwards across the static
+call graph via reverse BFS so each method receives the shortest witness call path to each reachable
+effect category; `--direct-only` restricts output to direct IL sites. `--forbid <category>` returns
+exit 1 when any matching method reaches a forbidden category. Compiler-generated awaiter `GetResult()`
+calls inside state-machine `MoveNext` bodies are excluded from `sync-over-async`. Absence of findings
+is scoped strictly to the scanned assemblies and static call graph.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
@@ -684,7 +695,7 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, or no suppression that fails |
-| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` forbidden categories, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
 | 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup` or `suppressions` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
@@ -836,7 +847,7 @@ Every structured report has an envelope:
 ```
 
 Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
-`versions`, `update`, `review`, `reflection`, `layers`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
+`versions`, `update`, `review`, `reflection`, `layers`, `effects`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
 a stable machine-readable identifier. Optional `input` identifies the input that failed;

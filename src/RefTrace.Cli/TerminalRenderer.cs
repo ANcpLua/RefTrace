@@ -164,6 +164,9 @@ internal static class TerminalRenderer
             case LayersReport layers:
                 Layers(console, layers);
                 break;
+            case EffectsReport effects:
+                Effects(console, effects);
+                break;
             case AotInspectionReport assessment:
                 Evidence(console, assessment.SourcePath, "static AOT evidence");
                 console.Write(new Panel(Text("Compatibility not established · publish validation required")).BorderColor(Color.Yellow));
@@ -320,6 +323,34 @@ internal static class TerminalRenderer
             console.Write(violationTable);
             if (report.Violations.Count > 40)
                 Note(console, "Showing the first 40 violations; use --json for all.");
+        }
+        foreach (var limit in report.Limitations) Note(console, limit);
+    }
+
+    private static void Effects(IAnsiConsole console, EffectsReport report)
+    {
+        var impure = report.Methods.Count(m => !m.PureInScannedAssemblies);
+        Evidence(console, string.Join(", ", report.SourcePaths),
+            $"Static IL call graph · {report.MethodsScanned} methods ({impure} with effects) · {report.MethodBodiesScanned} bodies");
+        console.Write(new Panel(Text(report.Passed
+                ? $"PASS · {impure} methods with catalogued effects · 0 forbidden violations"
+                : $"FAIL · {report.Violations.Count} forbidden effect violations"))
+            .BorderColor(report.Passed ? Color.Green : Color.Red));
+        var rows = report.Methods.SelectMany(m => m.Findings.Select(f => (Method: m, Finding: f))).ToArray();
+        if (rows.Length != 0)
+        {
+            var table = Table("Method", "Category", "Scope", "Witness / Target");
+            foreach (var (method, finding) in rows.Take(50))
+            {
+                var detail = finding.IsDirect
+                    ? $"{finding.Evidence.TargetType}.{finding.Evidence.TargetMember} (IL_{finding.Evidence.IlOffset:x4})"
+                    : $"{string.Join(" -> ", finding.WitnessPath)}\n  leaf: {finding.Evidence.TargetType}.{finding.Evidence.TargetMember}";
+                table.AddRow(Text(method.Signature), Text(finding.Category),
+                    Text(finding.IsDirect ? "direct" : "transitive"), Text(detail));
+            }
+            console.Write(table);
+            if (rows.Length > 50)
+                Note(console, "Showing the first 50 effect findings; use --json for all.");
         }
         foreach (var limit in report.Limitations) Note(console, limit);
     }
