@@ -56,6 +56,12 @@ the judged solution, where it writes each warning and error, and each project th
 of JSON. The build's findings come
 from those events and not from the console text, which prints a message of several lines as several
 diagnostics. It has no dependency of its own, and the tool never loads it.
+`SuppressionsInspector` runs one measuring build whose compiler logs name what each `#pragma` and attribute hides,
+and with `--measure` the build and jb in a copy without ReSharper comments and lowered rule keys. `CSharpText` tells
+code from comments, directives and literals without parsing C#; `SourceSuppressions` and `ProjectSuppressions`
+read the suppressions a repository writes, `Attribution` decides which one silenced each finding, `Annotation`
+reads the grammar that says why one stays and when it can go, `SuppressionScope` names where each belongs, and
+`SuppressionBaseline` asks Git which ones the branch added since its merge base with the default branch.
 `OutdatedInspector` asks `dotnet list package`, `dotnet package search` and Microsoft's release index
 (`DotNetReleases`) and compares versions through `ReleaseCatalog`. `CleanupInspector` hands `jb cleanupcode`
 the named files and asks Git which other files changed. `MachineHost` is what the three commands take from
