@@ -47,6 +47,7 @@ dotnet tool install RefTrace
 | Does this DLL call reflection or dynamic code? | `ref reflection <file> [--fail-on-findings]` | method references in IL |
 | Do namespaces or types cross layer boundaries or form cycles? | `ref layers <file>... [--forbid 'From=>To'] [--cycles] [--types] [--namespace 'glob']` | metadata signatures, attributes, fields and IL references; exit 1 on a violation or cycle |
 | Which side effects does a method or type reach directly or transitively? | `ref effects <file>... [--type 'glob'] [--method 'glob'] [--forbid <category>] [--direct-only]` | static IL call graph and effect catalog with shortest witness call paths; exit 1 on a forbidden effect |
+| What mechanical shapes, dead methods, DI lifetime traps or gate keys are in these DLLs? | `ref shapes <file>... [--type 'glob'] [--entry 'glob'] [--gate-call 'glob'] [--fail-on <kind>]` | static reachability, constructor/registration graph, decorator delegation and `ldstr` gate calls; exit 1 on a `--fail-on` hazard |
 | What points for or against Native AOT, and does a publish succeed? | `ref aot inspect <file>` and `ref aot publish <project> --rid <rid> --output <dir>` | declarations and annotations; a real publish |
 | Which assemblies did this process load? | `ref processes`, then `ref runtime --pid <pid> [--seconds <n>] [--modules]` | the process's diagnostics endpoint, for that time window |
 | Which SDK and compiler does this project select? | `ref sdk [input]` | the `global.json` context of the input directory |
@@ -77,7 +78,7 @@ apply the failing `input` and the valid `candidates` to choose from. The
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The inspection completed, the dependency path exists, or the policy passed |
-| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, `layers` found a boundary violation or cycle under `--cycles`, `effects` found a forbidden effect, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, another file changed while `cleanup` ran, or `suppressions` lists one that fails |
+| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, `layers` found a boundary violation or cycle under `--cycles`, `effects` found a forbidden effect, `shapes` matched a `--fail-on` hazard, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, another file changed while `cleanup` ran, or `suppressions` lists one that fails |
 | `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, and for `suppressions --online` when an issue could not be checked, with what the others found in the report |
 
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;

@@ -41,6 +41,8 @@ ref reflection path/to/library.dll --fail-on-findings
 ref layers path/to/library.dll --forbid 'MyApp.Domain.*=>MyApp.Infrastructure.*' --cycles
 ref layers path/to/a.dll path/to/b.dll --types --json
 ref effects path/to/library.dll --type 'MyApp.Domain.*' --forbid filesystem --forbid network --forbid sync-over-async
+ref shapes path/to/App.dll --fail-on captive-dependency --fail-on ctor-cycle
+ref shapes path/to/App.dll --gate-call 'MyApp.FeatureFlags.IsEnabled' --json
 ref aot inspect path/to/library.dll
 ref aot publish path/to/App.csproj --rid osx-arm64 --framework net10.0 --output ./artifacts/aot-audit
 ref warnings path/to/App.slnx
@@ -148,6 +150,16 @@ effect category; `--direct-only` restricts output to direct IL sites. `--forbid 
 exit 1 when any matching method reaches a forbidden category. Compiler-generated awaiter `GetResult()`
 calls inside state-machine `MoveNext` bodies are excluded from `sync-over-async`. Absence of findings
 is scoped strictly to the scanned assemblies and static call graph.
+
+`shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
+unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
+constructors, test/initializer attributes and `--entry` globs; DI constructor cycles and captive
+dependencies (`Singleton` depending directly or transitively on `Scoped` or `Transient` services
+registered via `Add*`/`TryAdd*`); decorator and composite wrapper shapes (implements `T`, stores
+`T` or a collection of `T`, accepts it in a constructor, and delegates to `T` in IL); and string
+literals (`ldstr`) passed to built-in feature-flag/configuration/`AppContext`/environment gates
+or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-cycle`,
+`unreachable`) enforces an exit-1 policy.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
@@ -695,7 +707,7 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, or no suppression that fails |
-| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` forbidden categories, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` forbidden categories, `shapes` hazards matching `--fail-on`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
 | 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup` or `suppressions` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
@@ -847,7 +859,7 @@ Every structured report has an envelope:
 ```
 
 Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
-`versions`, `update`, `review`, `reflection`, `layers`, `effects`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
+`versions`, `update`, `review`, `reflection`, `layers`, `effects`, `shapes`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
 a stable machine-readable identifier. Optional `input` identifies the input that failed;

@@ -244,6 +244,7 @@ public static partial class CliApplication
 
         AddLayersCommand(root, json, plain, output, error);
         AddEffectsCommand(root, json, plain, output, error);
+        AddShapesCommand(root, json, plain, output, error);
         AddApiCommand(root, json, plain, output, error, packageSource);
         AddReviewCommand(root, json, plain, output, error);
         AddWarningsCommand(root, json, output, error, machine);
