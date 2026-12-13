@@ -24,6 +24,7 @@ public static partial class CliApplication
               ready        a trigger of its annotation is met: remove it, run the gate.
               refactor     kept until the change its issue or pull request tracks.
               unavoidable  kept until a trigger is met.
+              fixture      kept for good: the construct it keeps is input the tests read on purpose.
               new          added, or given a new reason, on this branch: listed first.
             The first four fail; a new one fails only by its class. New is what the working tree adds since its merge base with the default branch (origin/HEAD, else origin/main, origin/master, main or master).
 
@@ -39,7 +40,8 @@ public static partial class CliApplication
             The annotation, next to the suppression (a trailing comment, the comment lines directly above it, its Justification, the XML comment directly above a NoWarn, or the reason of an accepted line):
               unavoidable until <trigger> [or <trigger>]...: <reason>
               refactor until <issue or pull request URL>: <the change that removes it>
-            A trigger is `<package, local tool or sdk> > <version>` (or >=), checked against the versions that the suppression's own projects restored, the tool manifest and the selected SDK; `no <target framework>`, met when no build of the file targets it; or a GitHub issue or pull request URL or a YouTrack issue URL. A refactor names its issue or pull request; without one it counts as no annotation. --online asks the tracker about each: a closed one meets its trigger, and one it does not know makes the annotation none.
+              fixture: <what the tests read in the construct it keeps>
+            A trigger is `<package, local tool or sdk> > <version>` (or >=), checked against the versions that the suppression's own projects restored, the tool manifest and the selected SDK; `no <target framework>`, met when no build of the file targets it; or a GitHub issue or pull request URL or a YouTrack issue URL. A refactor names its issue or pull request; without one it counts as no annotation. --online asks the tracker about each: a closed one meets its trigger, and one it does not know makes the annotation none. A fixture takes no trigger: it marks test input that has to keep the construct the suppression silences, such as a message-less [Obsolete] the tests read, and is no way to keep a warning in code that ships.
             """);
         var solution = new Argument<string>("solution") { Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => ".", Description = ".slnx, .sln or project file, or a folder with one (default: current directory)." };
         var gate = new Option<bool>("--gate") { Description = "Print one line per suppression that fails, then the kept ones, new ones first, in a fixed order." };
@@ -82,10 +84,11 @@ internal static class SuppressionsText
         [SuppressionsInspector.Unannotated] = "not measured (a note above says why), and gives no reason to stay: annotate it, or remove it and run the gate",
         [SuppressionsInspector.Ready] = "a trigger of its annotation is met: remove it and run the gate",
         [SuppressionsInspector.Refactor] = "kept until the change that its issue or pull request tracks",
-        [SuppressionsInspector.Unavoidable] = "kept until a trigger is met"
+        [SuppressionsInspector.Unavoidable] = "kept until a trigger is met",
+        [SuppressionsInspector.Fixture] = "kept for good: the construct it keeps is input the tests read on purpose"
     };
 
-    private const string Grammar = "unavoidable until <trigger>: <reason>   or   refactor until <issue or pull request URL>: <change>";
+    private const string Grammar = "unavoidable until <trigger>: <reason>   or   refactor until <issue or pull request URL>: <change>   or   fixture: <what the tests read>";
 
     // The findings a line names before it says how many more there are; --json lists all of them.
     private const int Listed = 10;
@@ -176,7 +179,7 @@ internal static class SuppressionsText
     {
         if (row.Kind is null) return "";
         var triggers = string.Join(" or ", (row.Triggers ?? []).Select(trigger => $"{trigger.Text} ({trigger.State}: {trigger.Detail})"));
-        return $"  {row.Kind} until {triggers}: {row.Reason}";
+        return $"  {AnnotationText(row.Kind, triggers, row.Reason)}";
     }
 
     // The findings a suppression silences, by ID and place.
@@ -197,7 +200,7 @@ internal static class SuppressionsText
             SuppressionsInspector.Fixable => Silenced(row) + (row.Problem is null ? "" : "; " + row.Problem),
             SuppressionsInspector.Unannotated => row.Problem ?? $"no annotation, and not measured: {row.Unmeasured}",
             SuppressionsInspector.Ready => "met: " + string.Join("; ", (row.Triggers ?? []).Where(trigger => trigger.State == "met").Select(trigger => $"{trigger.Text} ({trigger.Detail})")),
-            _ => $"{row.Kind} until {triggers}: {row.Reason}" + (row.Silences is > 0 ? "; " + Silenced(row) : "")
+            _ => AnnotationText(row.Kind, triggers, row.Reason) + (row.Silences is > 0 ? "; " + Silenced(row) : "")
         };
         if (row.Narrower is not null) why += "; narrower: " + row.Narrower;
         if (row.Generated) why += "; " + GeneratedNote;
@@ -205,6 +208,9 @@ internal static class SuppressionsText
     }
 
     private static string Place(SuppressionRow row) => Place(row.Path, row.Line);
+
+    // A fixture has no triggers: `fixture: <reason>`.
+    private static string AnnotationText(string? kind, string triggers, string? reason) => triggers.Length == 0 ? $"{kind}: {reason}" : $"{kind} until {triggers}: {reason}";
 
     // Generated code is marked: a regeneration can write its suppression again.
     private const string GeneratedNote = "generated code: a regeneration can write it again";

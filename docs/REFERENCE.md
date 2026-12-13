@@ -641,8 +641,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   the keys are not measured. On dotcov at `ec6c07f` it found that 35 of its 36 `disable once` comments
   silence nothing and one silences `UnusedMethodReturnValue.Local`, as a hand measurement had found, in 49 s.
 * **Annotations and triggers.** `Annotation` reads the grammar of the README's section: `unavoidable until
-  <trigger> [or <trigger>]...: <reason>` or `refactor until <issue or pull request URL>: <change>`, keywords in
-  any case, at the start of the comment or of one of its lines and running on to its end. The triggers end at
+  <trigger> [or <trigger>]...: <reason>`, `refactor until <issue or pull request URL>: <change>` or `fixture:
+  <what the tests read>`, keywords in any case, at the start of the comment or of one of its lines and running on to its end. The triggers end at
   the first colon that a space or the end follows, so the colon of `https://` belongs to a trigger. A version
   trigger compares, by NuGet's rules (`ReleaseCatalog.Compare`), the selected SDK for `sdk`, else the local tool
   whose package ID or command it names, else the lowest version that the assets files of the suppression's own
@@ -661,6 +661,13 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   asks about every issue and pull request an annotation names: a closed one meets its trigger, so the
   suppression is `ready`, and one that the tracker does not know (`missing`) makes the annotation none. The gate
   stays offline by default, as `warnings` does; a note counts the issues it did not ask about.
+* **A fixture is kept for good** (0.23.2, 2026-12-13). RefTrace's own `ref suppressions` listed a `#pragma` around
+  the message-less `[Obsolete]` of `tests/RefTrace.LanguageFixture/Stability.cs` as `fixable` after 0.23.1: the
+  tests read that construct, so no event ever removes the suppression, and neither `unavoidable` nor `refactor`
+  could say so. `fixture: <reason>` takes a reason and no trigger (`fixture until ...` is no annotation) and makes
+  the class `fixture`, which does not fail. A fixture that silences nothing is still `dead`. RefTrace checks no
+  more than the grammar: whether the construct is test input is the reviewer's call, and a new or changed one is
+  listed first as `new`.
 * **New since the default branch.** In a Git repository, `SuppressionBaseline` asks Git for the default branch
   (the target of `origin/HEAD`, else the first of `origin/main`, `origin/master`, `main` and `master`), the merge
   base of `HEAD` with it, the files that differ from the merge base with rename detection, and the files Git does
@@ -674,7 +681,7 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   defaults for these calls. Without Git, without a default branch or without a merge base, as in a shallow clone
   that `actions/checkout` makes by default, the header says that nothing was compared, and the rest of the report
   is as it would be.
-* **Scope.** For a `fixable`, `refactor` or `unavoidable` suppression that silences something, `SuppressionScope`
+* **Scope.** For a `fixable`, `refactor`, `unavoidable` or `fixture` suppression that silences something, `SuppressionScope`
   compares how far it reaches with what it silences. Reach: a `#pragma` or a ReSharper region with an end, a
   `disable once`, an attribute on a declaration and an assembly attribute with a `Target` reach one place; a
   `#pragma` or region that nothing ends reaches the rest of its file; a rule key in a section that names one path
@@ -697,7 +704,7 @@ there is none), `counts` (one per category and `new`), `seconds` (`total`, `buil
 and `rider`) and `suppressions`. Each has `category`, `form` (`pragma`, `attribute`, `resharper`, `nowarn`,
 `msbuild`, `editorconfig`, `accepted` or `unmatched`), `path`, `line`, `id`, `text`, `fails`, and where they
 apply `generated`, `silences` and `silenced` (`code`, `path`, `line`, `level`, `message`, `engine`),
-`unmeasured` (why it was not measured), `kind` and `reason` of its annotation, `triggers` (`text`, `kind`,
+`unmeasured` (why it was not measured), `kind` (`unavoidable`, `refactor` or `fixture`) and `reason` of its annotation, `triggers` (`text`, `kind`,
 `state` of `met`, `not-met`, `unchecked`, `missing` or `failed`, and `detail`), `problem`, which says why the
 text next to it is no annotation, `scope` (`place`, `file`, `files` or `project`) and `narrower`, and `new`
 (`added` or `reason`).

@@ -14,7 +14,7 @@ public sealed record TriggerCheck(string Text, string Kind, string State, string
 
 // One suppression and its category: dead (it silences no warning or error), fixable (it silences some and gives no
 // reason to stay), unannotated (not measured, and it gives no reason to stay), ready (annotated, and a trigger is
-// met), refactor or unavoidable (annotated and kept). Fails is true for the first four, wherever the suppression is:
+// met), refactor, unavoidable or fixture (annotated and kept). Fails is true for the first four, wherever the suppression is:
 // in generated code and in files no build compiles too (fail closed, owner, 2026-12-11). Form unmatched is a finding
 // that the compiler names as suppressed by a #pragma or an attribute that RefTrace did not read; it fails as fixable.
 public sealed record SuppressionRow(string Category, string Form, string Path, int Line, string Id, string Text, bool Fails)
@@ -66,8 +66,9 @@ public static partial class SuppressionsInspector
     public const string Ready = "ready";
     public const string Refactor = "refactor";
     public const string Unavoidable = "unavoidable";
+    public const string Fixture = "fixture";
     public const string Unmatched = "unmatched";
-    public static readonly IReadOnlyList<string> Categories = [Dead, Fixable, Unannotated, Ready, Refactor, Unavoidable];
+    public static readonly IReadOnlyList<string> Categories = [Dead, Fixable, Unannotated, Ready, Refactor, Unavoidable, Fixture];
     private static readonly HashSet<string> Failing = [with(StringComparer.Ordinal), Dead, Fixable, Unannotated, Ready];
 
     private static readonly HashSet<string> SkippedFolders =
@@ -674,7 +675,7 @@ public static partial class SuppressionsInspector
             annotation = new(Annotation.Unavoidable, [new("accepted", $"{package} other than {version}") { Name = package, Version = version }],
                 suppression.Annotation ?? "accepted");
         if (found is null && suppression.Annotation is { Length: not 0 } && annotation is null)
-            problem = "the text next to it starts with neither `unavoidable until` nor `refactor until`";
+            problem = "the text next to it starts with none of `unavoidable until`, `refactor until` and `fixture:`";
         List<TriggerCheck>? checks = null;
         if (annotation is not null)
         {
@@ -687,9 +688,10 @@ public static partial class SuppressionsInspector
         var category = silenced is { Count: 0 } ? Dead
             : annotation is not null && checks!.Any(check => check.State == "met") ? Ready
             : annotation is { Kind: Annotation.Refactor } ? Refactor
+            : annotation is { Kind: Annotation.Fixture } ? Fixture
             : annotation is not null ? Unavoidable
             : silenced is not null ? Fixable : Unannotated;
-        var (scope, narrower) = silenced is { Count: not 0 } && category is Fixable or Refactor or Unavoidable ? SuppressionScope.Of(suppression, silenced) : (null, null);
+        var (scope, narrower) = silenced is { Count: not 0 } && category is Fixable or Refactor or Unavoidable or Fixture ? SuppressionScope.Of(suppression, silenced) : (null, null);
         return new(category, suppression.Form, suppression.Path, suppression.Line, suppression.Id, suppression.Text, Failing.Contains(category))
         {
             Generated = suppression.Generated, Unmeasured = unmeasured, Silences = silenced?.Count, Silenced = silenced is { Count: not 0 } ? silenced : null,

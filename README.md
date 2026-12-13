@@ -399,6 +399,7 @@ do next; `ref help suppressions` has the rest.
 | `ready` | A trigger of its annotation is met: remove it and run the gate. | yes |
 | `refactor` | Its annotation names the change that removes it and the issue or pull request that tracks that change. | no |
 | `unavoidable` | Its annotation names what it waits for, and nothing of that has happened. | no |
+| `fixture` | Its annotation says that the construct it keeps is input the tests read on purpose, such as a fixture's message-less `[Obsolete]`. | no |
 
 The gate fails closed: no suppression of these forms passes it unexamined.
 - Every suppression counts, also in generated code (marked, because a regeneration can write it again) and in
@@ -440,6 +441,7 @@ The gate fails closed: no suppression of these forms passes it unexamined.
   ```text
   unavoidable until <trigger> [or <trigger>]...: <reason>
   refactor until <issue or pull request URL>: <the change that removes it>
+  fixture: <what the tests read in the construct it keeps>
   ```
 
   A trigger is `<package, local tool or sdk> > <version>` (or `>=`), compared with the versions that the
@@ -447,7 +449,9 @@ The gate fails closed: no suppression of these forms passes it unexamined.
   met when no build of the file targets it any more; or the URL of a GitHub issue or pull request or of a
   YouTrack issue. A package that those projects do not resolve meets its trigger, which also catches a misspelt
   name. A `refactor` names the issue or pull request that tracks its change; without one it is no annotation,
-  and the suppression is `fixable` or `unannotated`. `--online` asks GitHub and YouTrack about every issue and
+  and the suppression is `fixable` or `unannotated`. A `fixture` waits for nothing: it marks test input that has to
+  keep the construct the suppression silences, and takes a reason and no trigger. It says so to the reviewer, who reads a
+  new or changed one first; it is no way to keep a warning in code that ships. `--online` asks GitHub and YouTrack about every issue and
   pull request an annotation names: a closed one meets its trigger, and one the tracker does not know makes the
   annotation none (GitHub tells a missing issue from a private one only with `GITHUB_TOKEN` or `GH_TOKEN`). Without `--online` the gate stays offline and a note counts what it did not ask. An entry of
   `accepted-warnings.json` with a `package` and a `version` and no annotation of its own waits for that package
@@ -457,6 +461,7 @@ The gate fails closed: no suppression of these forms passes it unexamined.
   #pragma warning disable CS0618 // unavoidable until no net10.0: the net10.0 build calls the obsolete overload
   [SuppressMessage("Reliability", "CA2000", Justification = "refactor until https://github.com/example/lib/issues/31: the builder becomes IAsyncDisposable")]
   // ReSharper disable once UnusedMethodReturnValue.Local // unavoidable until https://github.com/example/lib/issues/12: P/Invoke result
+  #pragma warning disable CA1041 // fixture: [Obsolete] without a message is the case the tests read
   ```
 
   ```xml
@@ -470,7 +475,7 @@ The gate fails closed: no suppression of these forms passes it unexamined.
   reviewer reads them before the rest. A new one fails only by its class. Without a default branch to compare
   with, as in a shallow clone, the header says so.
 - **`--gate`** prints one line per suppression that fails, `path:line: [new ]class ID: suppression  [why]`,
-  sorted by path, line and ID, then the kept ones, new ones first, as `kept refactor` or `kept unavoidable`, one
+  sorted by path, line and ID, then the kept ones, new ones first, as `kept refactor`, `kept unavoidable` or `kept fixture`, one
   line for each class it named, and `PASS` or `FAIL`. Exit code 1 means one fails, 2 that the build failed or,
   with `--online`, an issue could not be checked.
 

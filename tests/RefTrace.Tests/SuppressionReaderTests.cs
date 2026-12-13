@@ -207,6 +207,12 @@ public sealed class SuppressionReaderTests(TestContext context)
         var refactor = Annotation.Find("Owned by the fixture.\nrefactor until https://github.com/example/lib/pull/40: the builder\nbecomes IAsyncDisposable")!.Value.Annotation!;
         Assert.AreEqual(("refactor", "the builder becomes IAsyncDisposable"), (refactor.Kind, refactor.Reason));
         Assert.AreEqual("issue https://github.com/example/lib/pull/40", Describe(refactor.Triggers.Single()));
+
+        // A fixture keeps the construct the tests read for good: no trigger, and the reason may hold colons.
+        var fixture = Annotation.Find("Fixture: [Obsolete] without a message is the case the tests read: \"[obsolete] Plain\"")!.Value;
+        Assert.IsNull(fixture.Problem);
+        Assert.AreEqual(("fixture", "[Obsolete] without a message is the case the tests read: \"[obsolete] Plain\""), (fixture.Annotation!.Kind, fixture.Annotation.Reason));
+        Assert.IsEmpty(fixture.Annotation.Triggers);
     }
 
     private static string Describe(Trigger trigger) => trigger.Kind switch
@@ -228,7 +234,10 @@ public sealed class SuppressionReaderTests(TestContext context)
         Assert.Contains("names the issue or pull request", Annotation.Find("refactor until the next release: later")!.Value.Problem!);
         Assert.Contains("\"Package ~ 2\" is no trigger", Annotation.Find("unavoidable until Package ~ 2: reason")!.Value.Problem!);
         Assert.Contains("needs a reason", Annotation.Find("refactor:")!.Value.Problem!);
-        Assert.Contains("does not read as `unavoidable until <trigger>: <reason>` or `refactor until <issue or pull request URL>: <change>`",
+        // A fixture waits for nothing, so a trigger makes it none, and it needs the reason the tests read the construct.
+        Assert.Contains("fixture takes no trigger", Annotation.Find("fixture until jb > 1.0: the tests read it")!.Value.Problem!);
+        Assert.Contains("fixture needs a reason", Annotation.Find("fixture:")!.Value.Problem!);
+        Assert.Contains("does not read as `unavoidable until <trigger>: <reason>`, `refactor until <issue or pull request URL>: <change>` or `fixture: <what the tests read>`",
             Annotation.Find("unavoidable because the upstream API is wrong")!.Value.Problem!);
     }
 
