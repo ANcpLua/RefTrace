@@ -161,6 +161,9 @@ internal static class TerminalRenderer
             case ReflectionReport reflection:
                 Reflection(console, reflection);
                 break;
+            case LayersReport layers:
+                Layers(console, layers);
+                break;
             case AotInspectionReport assessment:
                 Evidence(console, assessment.SourcePath, "static AOT evidence");
                 console.Write(new Panel(Text("Compatibility not established · publish validation required")).BorderColor(Color.Yellow));
@@ -274,6 +277,50 @@ internal static class TerminalRenderer
                 Text($"{finding.TargetType}.{finding.TargetMember}"), Text(finding.Category));
         if (report.Findings.Count != 0) console.Write(findings);
         if (report.Findings.Count > 40) Note(console, "Showing the first 40 findings; use --json for all findings.");
+        foreach (var limit in report.Limitations) Note(console, limit);
+    }
+
+    private static void Layers(IAnsiConsole console, LayersReport report)
+    {
+        Evidence(console, string.Join(", ", report.SourcePaths),
+            $"Static metadata & IL · {report.TypesScanned} types · {report.MethodBodiesScanned} method bodies");
+        console.Write(new Panel(Text(report.Passed
+                ? $"PASS · {report.NamespaceDependencies.Count} namespace dependencies · {report.Cycles.Count} cycles"
+                : $"FAIL · {report.Violations.Count} boundary violations · {report.Cycles.Count} cycles"))
+            .BorderColor(report.Passed ? Color.Green : Color.Red));
+        if (report.NamespaceDependencies.Count != 0)
+        {
+            var table = Table("Source namespace", "Target namespace", "Edges", "Kinds");
+            foreach (var dep in report.NamespaceDependencies.Take(50))
+                table.AddRow(Text(CliApplication.DisplayNamespace(dep.SourceNamespace)),
+                    Text(CliApplication.DisplayNamespace(dep.TargetNamespace)),
+                    Text(dep.EdgeCount.ToString(CultureInfo.InvariantCulture)),
+                    Text(string.Join(", ", dep.Kinds)));
+            console.Write(table);
+            if (report.NamespaceDependencies.Count > 50)
+                Note(console, "Showing the first 50 namespace dependencies; use --json for all.");
+        }
+        if (report.Cycles.Count != 0)
+        {
+            var cycleTable = Table("Scope", "Cycle");
+            foreach (var cycle in report.Cycles.Take(40))
+                cycleTable.AddRow(Text(cycle.Scope), Text(string.Join(" <-> ", cycle.Nodes.Select(CliApplication.DisplayNamespace))));
+            console.Write(cycleTable);
+        }
+        if (report.Violations.Count != 0)
+        {
+            var violationTable = Table("Rule", "Source", "Target", "Kind");
+            foreach (var violation in report.Violations.Take(40))
+            {
+                var source = violation.SourceMember is null
+                    ? violation.SourceType
+                    : $"{violation.SourceType}.{violation.SourceMember}";
+                violationTable.AddRow(Text(violation.Rule), Text(source), Text(violation.TargetType), Text(violation.Kind));
+            }
+            console.Write(violationTable);
+            if (report.Violations.Count > 40)
+                Note(console, "Showing the first 40 violations; use --json for all.");
+        }
         foreach (var limit in report.Limitations) Note(console, limit);
     }
 }

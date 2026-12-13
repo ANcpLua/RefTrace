@@ -1,17 +1,23 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 
 namespace RefTrace.Metadata;
 
 internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvider<string, object?>
 {
-    private string Type(EntityHandle handle) => handle.Kind switch
+    public string AssemblyName { get; } = reader.GetString(reader.GetAssemblyDefinition().Name);
+
+    public string Type(EntityHandle handle) => handle.Kind switch
     {
         HandleKind.TypeDefinition => GetTypeFromDefinition(reader, (TypeDefinitionHandle)handle, 0),
         HandleKind.TypeReference => GetTypeFromReference(reader, (TypeReferenceHandle)handle, 0),
         HandleKind.TypeSpecification => GetTypeFromSpecification(reader, null, (TypeSpecificationHandle)handle, 0),
         _ => handle.Kind.ToString()
     };
+
+    public (string Assembly, string Type) TypeWithScope(EntityHandle handle) => (Scope(handle), Type(handle));
 
     public (string Assembly, string Type, string Member) Method(EntityHandle handle)
     {
@@ -20,7 +26,7 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
         if (handle.Kind == HandleKind.MethodDefinition)
         {
             var method = reader.GetMethodDefinition((MethodDefinitionHandle)handle);
-            return (reader.GetString(reader.GetAssemblyDefinition().Name), Type(method.GetDeclaringType()), reader.GetString(method.Name));
+            return (AssemblyName, Type(method.GetDeclaringType()), reader.GetString(method.Name));
         }
         if (handle.Kind == HandleKind.MemberReference)
         {
@@ -30,7 +36,23 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
         throw new BadImageFormatException("A method instruction has an invalid metadata token.");
     }
 
-    private string Scope(EntityHandle handle)
+    public (string Assembly, string Type, string Name, bool IsStatic, bool IsInitOnly) Field(EntityHandle handle)
+    {
+        if (handle.Kind == HandleKind.FieldDefinition)
+        {
+            var field = reader.GetFieldDefinition((FieldDefinitionHandle)handle);
+            return (AssemblyName, Type(field.GetDeclaringType()), reader.GetString(field.Name),
+                field.Attributes.HasFlag(FieldAttributes.Static), field.Attributes.HasFlag(FieldAttributes.InitOnly));
+        }
+        if (handle.Kind == HandleKind.MemberReference)
+        {
+            var member = reader.GetMemberReference((MemberReferenceHandle)handle);
+            return (Scope(member.Parent), Type(member.Parent), reader.GetString(member.Name), false, false);
+        }
+        throw new BadImageFormatException("A field instruction has an invalid metadata token.");
+    }
+
+    public string Scope(EntityHandle handle)
     {
         if (handle.Kind == HandleKind.TypeReference)
         {
@@ -39,7 +61,7 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
             {
                 HandleKind.AssemblyReference => reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name),
                 HandleKind.TypeReference => Scope(scope),
-                _ => reader.GetString(reader.GetAssemblyDefinition().Name)
+                _ => AssemblyName
             };
         }
         if (handle.Kind == HandleKind.TypeSpecification)
@@ -50,16 +72,24 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
             if (code == SignatureTypeCode.TypeHandle) return Scope(blob.ReadTypeHandle());
             return "unknown";
         }
-        return reader.GetString(reader.GetAssemblyDefinition().Name);
+        return AssemblyName;
     }
 
     public string Owner(EntityHandle handle) => handle.Kind switch
     {
-        HandleKind.AssemblyDefinition => reader.GetString(reader.GetAssemblyDefinition().Name),
+        HandleKind.AssemblyDefinition => AssemblyName,
         HandleKind.TypeDefinition => Type(handle),
         HandleKind.MethodDefinition => Method(handle).Type + "." + Method(handle).Member,
-        _ => handle.Kind + "#" + System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken(handle).ToString("x8")
+        _ => handle.Kind + "#" + MetadataTokens.GetToken(handle).ToString("x8")
     };
+
+    public static string NamespaceOf(string metadataTypeName)
+    {
+        var plus = metadataTypeName.IndexOf('+');
+        var outer = plus >= 0 ? metadataTypeName[..plus] : metadataTypeName;
+        var dot = outer.LastIndexOf('.');
+        return dot > 0 ? outer[..dot] : "";
+    }
 
     public string GetTypeFromDefinition(MetadataReader metadata, TypeDefinitionHandle handle, byte rawTypeKind)
     {
@@ -68,12 +98,14 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
         if (!declaring.IsNil) return Type(declaring) + "+" + metadata.GetString(type.Name);
         return PeMetadata.Qualified(metadata.GetString(type.Namespace), metadata.GetString(type.Name));
     }
+
     public string GetTypeFromReference(MetadataReader metadata, TypeReferenceHandle handle, byte rawTypeKind)
     {
         var type = metadata.GetTypeReference(handle);
         if (type.ResolutionScope.Kind == HandleKind.TypeReference) return Type(type.ResolutionScope) + "+" + metadata.GetString(type.Name);
         return PeMetadata.Qualified(metadata.GetString(type.Namespace), metadata.GetString(type.Name));
     }
+
     public string GetTypeFromSpecification(MetadataReader metadata, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
         => metadata.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
     public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
