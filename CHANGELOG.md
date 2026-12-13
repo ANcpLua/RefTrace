@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.22.0
+
+* `ref effects` traces direct and transitive side effects across one or more managed DLL/EXE files from a
+  shared static IL call graph (`CallGraphBuilder`) without loading target assemblies. Its versioned catalog
+  classifies `async-void`, `environment`, `filesystem`, `locking`, `mutable-static`, `network`,
+  `non-determinism`, `process`, `reflection`, `sync-over-async` (excluding Roslyn's compiler-emitted
+  `MoveNext` awaiter glue), and `unsafe` (unmanaged opcodes, pointer signatures/locals, `Unsafe`/`Marshal`,
+  and P/Invoke).
+* Reverse-BFS propagation reports the shortest witness call path from each method down to the exact leaf IL
+  instruction (`--direct-only` limits output to direct sites). `--type` and `--method` filter reported
+  methods; repeatable `--forbid <category>` enforces purity policies with exit code `1` on violations.
+
 ## 0.21.0
 
 * `ref layers` inspects namespace and type dependencies across one or more managed DLL/EXE files from metadata
