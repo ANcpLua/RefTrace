@@ -52,7 +52,9 @@ public sealed class SymlinkEditorConfigControlTests
             Assert.Contains("CS0168", linked,
                 $"The build through a symlinked folder honours .editorconfig now (dotnet/msbuild#15801, dotnet/roslyn#85538), SDK " +
                 $"{await SdkVersionAsync(real)}. Remove the workaround: check PathSpelling.RealPath, whose reason in the comment no longer " +
-                "holds; keep it only where it makes spellings equal for a comparison. Then delete this test.\n" + linked);
+                "holds; keep it only where it makes spellings equal for a comparison. The ANcpLua dotfiles' workarounds go too: " +
+                "the MSBUILDDISABLEFEATURESFROMVERSION export and Ancplua.ProjectPathSpelling.targets (docs/mac/dotnet.md and " +
+                "test_upstream_canaries there). Then delete this test.\n" + linked);
         }
         finally
         {
