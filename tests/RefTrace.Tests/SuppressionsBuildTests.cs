@@ -94,7 +94,7 @@ public sealed class SuppressionsBuildTests(TestContext context)
 
                     public static int Casts()
                     {
-                        // ReSharper disable once RedundantCast
+                        // ReSharper disable once RedundantCast // fixture: the cast is the input the tests read
                         var a = (int)3;
                         // ReSharper disable once RedundantCast
                         var b = 4;
@@ -228,8 +228,8 @@ public sealed class SuppressionsBuildTests(TestContext context)
             ["Lib/Worker.cs:23 CA1822"] = "dead 0",
             // The trim analyzer runs, so the IL suppression is measured; nothing resolves Some.Package.
             ["Lib/Worker.cs:26 IL2026"] = "ready 1",
-            // Not measured without --measure.
-            ["Lib/Worker.cs:34 RedundantCast"] = "unannotated - not measured: --measure removes them in a copy and runs the build and Rider there",
+            // Not measured without --measure; a fixture is kept all the same.
+            ["Lib/Worker.cs:34 RedundantCast"] = "fixture - not measured: --measure removes them in a copy and runs the build and Rider there",
             ["Lib/Worker.cs:36 RedundantCast"] = "unannotated - not measured: --measure removes them in a copy and runs the build and Rider there",
             // An attribute on one part of a partial type silences what the other part reports.
             ["Lib/Worker.cs:42 CA1822"] = "unavoidable 1",
@@ -279,7 +279,10 @@ public sealed class SuppressionsBuildTests(TestContext context)
 
         Assert.AreEqual(1, exit, output);
         var rows = Rows(output);
-        Assert.AreEqual("fixable 1", Summary(rows["Lib/Worker.cs:34 RedundantCast"]));
+        Assert.AreEqual("fixture 1", Summary(rows["Lib/Worker.cs:34 RedundantCast"]));
+        Assert.AreEqual(("fixture", "the cast is the input the tests read", 0),
+            (rows["Lib/Worker.cs:34 RedundantCast"].GetProperty("kind").GetString(), rows["Lib/Worker.cs:34 RedundantCast"].GetProperty("reason").GetString(),
+                rows["Lib/Worker.cs:34 RedundantCast"].GetProperty("triggers").GetArrayLength()));
         Assert.AreEqual("dead 0", Summary(rows["Lib/Worker.cs:36 RedundantCast"]));
         // The copy's build reports CA1822 in the file the key lowers it for, and jb the cast.
         Assert.AreEqual("fixable 1", Summary(rows[".editorconfig:4 CA1822"]));
@@ -328,19 +331,21 @@ public sealed class SuppressionsBuildTests(TestContext context)
             "Lib/GlobalSuppressions.cs:3: fixable CA1822:", "Lib/Lib.csproj:7: fixable CS0169:", "Lib/Lib.csproj:8: dead CS0649:", "Lib/Lib.csproj:9: unannotated CA1050:",
             "Lib/Lib.csproj:10: unannotated NU1903:", "Lib/NotCompiled/Sample.cs:1: unannotated CS0168:",
             "Lib/Worker.cs:14: dead CS0219:", "Lib/Worker.cs:23: dead CA1822:", "Lib/Worker.cs:26: ready IL2026:",
-            "Lib/Worker.cs:34: unannotated RedundantCast:", "Lib/Worker.cs:36: unannotated RedundantCast:",
+            "Lib/Worker.cs:36: unannotated RedundantCast:",
             // The issue does not exist, so the annotation is none.
             "Lib/Worker.cs:42: fixable CA1822:", "eng/accepted-warnings.json:3: ready IL2104:",
-            "Lib/Worker.cs:11: kept unavoidable CS0168:", "Lib/Worker.cs:20: kept refactor CA1822:"
+            "Lib/Worker.cs:11: kept unavoidable CS0168:", "Lib/Worker.cs:20: kept refactor CA1822:", "Lib/Worker.cs:34: kept fixture RedundantCast:"
         }, gate.Select(line => line[..(line.IndexOf(": ", line.IndexOf(": ", StringComparison.Ordinal) + 2, StringComparison.Ordinal) + 1)]).ToArray(), output);
+        Assert.Contains("[fixture: the cast is the input the tests read]", output);
+        Assert.Contains("fixture      kept for good: the construct it keeps is input the tests read on purpose", lines);
         Assert.Contains("[met: https://github.com/example/lib/pull/42 (closed)]", output);
         Assert.Contains("[silences 1: CA1822 at Lib/Parts.cs:5; https://github.com/example/lib/issues/12 names no issue or pull request: the tracker knows no such issue (HTTP 404)]", output);
         Assert.Contains("[refactor until https://github.com/example/lib/issues/40 (not-met): Run becomes static with its callers; silences 1: CA1822 at Lib/Worker.cs:21]", output);
         // One line for each class the lines name: what it means and what to do next.
         Assert.Contains("dead         silences nothing: remove it", lines);
-        Assert.Contains("annotate     " + "unavoidable until <trigger>: <reason>   or   refactor until <issue or pull request URL>: <change>", lines);
+        Assert.Contains("annotate     " + "unavoidable until <trigger>: <reason>   or   refactor until <issue or pull request URL>: <change>   or   fixture: <what the tests read>", lines);
         Assert.Contains("[silences nothing; generated code: a regeneration can write it again]", output);
-        Assert.AreEqual("FAIL  16 suppressions to remove, fix or annotate: 4 dead, 3 fixable, 6 unannotated, 3 ready", lines.Last(line => line.Length != 0));
+        Assert.AreEqual("FAIL  15 suppressions to remove, fix or annotate: 4 dead, 3 fixable, 5 unannotated, 3 ready", lines.Last(line => line.Length != 0));
     }
 
     [TestMethod]

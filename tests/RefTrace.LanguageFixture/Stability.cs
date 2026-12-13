@@ -25,7 +25,7 @@ public sealed class Stable
     [Obsolete("Removed.\nSee the notes.", true)]
     public int Gone { get; set; }
 
-#pragma warning disable CA1041 // [Obsolete] without a message is the case the tests read: "[obsolete] public System.Int32 Plain".
+#pragma warning disable CA1041 // fixture: [Obsolete] without a message is the case the tests read: "[obsolete] public System.Int32 Plain".
     [Obsolete]
     public int Plain;
 #pragma warning restore CA1041

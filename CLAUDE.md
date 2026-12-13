@@ -19,8 +19,9 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
   `global.json` pins its version under `msbuild-sdks`. It brings the build defaults, the shared rule set, ANcpLua.Ward
   and the banned-API list (RS0030); `.editorconfig` holds RefTrace's own Meziantou.Analyzer rules
   (`docs/ASYNC-THREADING.md`), and warnings are errors in every configuration. Fix a finding where it is reported. A
-  fixture shape that the tests read on purpose keeps a `#pragma` around its line with that reason, as the message-less
-  `[Obsolete]` in `tests/RefTrace.LanguageFixture/Stability.cs` does.
+  fixture shape that the tests read on purpose keeps a `#pragma` around its line, annotated `fixture: <that reason>`, as
+  the message-less `[Obsolete]` in `tests/RefTrace.LanguageFixture/Stability.cs` does; since 0.23.2 `ref suppressions`
+  keeps it as `fixture`.
 - `main` takes changes only through a pull request; a GitHub ruleset refuses a direct push. This
   repository is the claude.ai marketplace of the debug-trace plugin, and claude.ai syncs it when a pull
   request merges (3 s on 2026-12-01), not on a push (`e212ccf` was not synced 15 minutes later).

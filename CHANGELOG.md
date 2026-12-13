@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.2
+
+* `ref suppressions` reads a third annotation, `fixture: <what the tests read>`, for test input that has to keep the
+  construct a suppression silences. It takes a reason and no trigger, and its class `fixture` is kept and does not
+  fail; one that silences nothing is still `dead`. Until now such a suppression could not be annotated, so it always
+  failed: RefTrace's own run after 0.23.1 listed the `#pragma` around the fixture's message-less `[Obsolete]`, which
+  the tests read on purpose, as `fixable`. `--gate` prints it as `kept fixture`, and JSON gives it `kind` `fixture`,
+  an empty `triggers` and a `fixture` count.
+* RefTrace's own suppressions: that `#pragma` is annotated `fixture:`, and the three `// ReSharper disable once`
+  comments of the language fixture (`UnusedAutoPropertyAccessor.Global` twice, `CheckNamespace`) are gone. They
+  silenced nothing, because ANcpLua.NET.Sdk 6.2.2's rule set turns both inspections off; `ref suppressions --measure`
+  on RefTrace now passes with one kept `fixture`.
+
 ## 0.23.1
 
 * The build takes the shared rule set from ANcpLua.NET.Sdk 6.2.2: `Directory.Build.props` names it once and
