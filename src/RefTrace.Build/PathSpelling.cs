@@ -3,9 +3,10 @@ namespace RefTrace.Build;
 public static class PathSpelling
 {
     // The path as the disk spells it: links resolved, and each name in its stored upper and lower case.
-    // A build started under another spelling of its folder can ignore .editorconfig sections (dotnet/msbuild
-    // issue 15801, measured with SDK 11.0.101 on 2026-12-09), so a gate could pass on one machine and fail on
-    // another. Names that do not exist are kept as given.
+    // A build started under another spelling of its folder can ignore .editorconfig sections (one bug, filed as
+    // dotnet/msbuild#15801 and dotnet/roslyn#85538; measured with SDK 11.0.101 on 2026-12-09), so a gate could pass
+    // on one machine and fail on another. SymlinkEditorConfigControlTests turns red when the SDK that global.json
+    // pins no longer has the bug. Names that do not exist are kept as given.
     public static string RealPath(string path)
     {
         var full = Path.GetFullPath(path);
