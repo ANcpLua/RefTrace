@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -78,7 +79,7 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
         HandleKind.AssemblyDefinition => AssemblyName,
         HandleKind.TypeDefinition => Type(handle),
         HandleKind.MethodDefinition => Method(handle).Type + "." + Method(handle).Member,
-        _ => handle.Kind + "#" + MetadataTokens.GetToken(handle).ToString("x8")
+        _ => handle.Kind + "#" + MetadataTokens.GetToken(handle).ToString("x8", CultureInfo.InvariantCulture)
     };
 
     public static string NamespaceOf(string metadataTypeName)

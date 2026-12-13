@@ -12,6 +12,10 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/ANcpLua/RefTrace</PackageProjectUrl>
     <Copyright>Copyright (c) 2026 Alexander Nachtmann and RefTrace contributors</Copyright>
+    <!-- ANcpLua.NET.Sdk turns GenerateDocumentationFile on, so the compiler checks XML comments. A tool package has no
+         API for anyone to read, so the XML files stay out of the publish output and so out of the package (a pack without
+         this line added seven, 2026-12-13). -->
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
   </PropertyGroup>
 
   <ItemGroup>

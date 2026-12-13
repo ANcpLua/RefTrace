@@ -3,7 +3,6 @@
     <!-- MSBuild loads this assembly into the build of the solution that `ref warnings` judges, with the SDK
          that solution pins and on that SDK's runtime, so it targets what each of them can load. -->
     <TargetFramework>netstandard2.0</TargetFramework>
-    <LangVersion>latest</LangVersion>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.IO.Enumeration;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -201,7 +202,7 @@ public static class ShapesInspector
                     var callerLocation = rawMethodName == "MoveNext" && stateMachines.TryGetValue(rawName, out var sm)
                         ? sm.QualifiedMethod
                         : rawName + "." + rawMethodName;
-                    var callerToken = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8");
+                    var callerToken = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8", CultureInfo.InvariantCulture);
 
                     var body = pe.GetMethodBody(method.RelativeVirtualAddress);
                     var instructions = IlReader.Read(body.GetILContent().AsSpan());

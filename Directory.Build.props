@@ -1,23 +1,22 @@
 <Project>
+  <!-- ANcpLua.NET.Sdk: the build and restore defaults (Nullable, ImplicitUsings, LangVersion, CI detection,
+       RestoreEnableAnalyzerAssets), the shared rule set, ANcpLua.Ward and the banned-API list. global.json pins its
+       version under msbuild-sdks. MSBuild imports its Sdk.props here, before everything below. -->
+  <Sdk Name="ANcpLua.NET.Sdk" />
+
   <PropertyGroup>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Warnings fail every build here, also a local Debug build; the SDK does so for Release and CI builds only. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- Enable the reviewed async/threading rules explicitly in .editorconfig. -->
     <MeziantouAnalysisMode>None</MeziantouAnalysisMode>
     <!-- C# 15 runtime async: async methods compile without state machines. See docs/ASYNC-THREADING.md. -->
     <Features>$(Features);runtime-async=on</Features>
-    <Version>0.23.0</Version>
+    <Version>0.23.1</Version>
     <Authors>Alexander Nachtmann</Authors>
     <RepositoryUrl>https://github.com/ANcpLua/RefTrace</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <UseArtifactsOutput>true</UseArtifactsOutput>
     <ArtifactsPath>$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
-    <!-- NuGet 8.0 (SDK 11) records each package's analyzer files in project.assets.json, so ref packages with its
-         assets option lists this repository's analyzers without a forced restore. RefTrace builds on Microsoft.NET.Sdk,
-         not ANcpLua.NET.Sdk, so that SDK's default does not reach it. -->
-    <RestoreEnableAnalyzerAssets>true</RestoreEnableAnalyzerAssets>
   </PropertyGroup>
 </Project>

@@ -85,7 +85,7 @@ internal static class OutdatedText
                 "same" => $"    {name} is Rider's version",
                 "newer" => $"    {name} is newer than Rider: update Rider in JetBrains Toolbox",
                 _ when tool.Update is null => $"    {name} is older than Rider",
-                _ => $"    {name} is older than Rider: {string.Join(' ', tool.Update!)}"
+                _ => $"    {name} is older than Rider: {string.Join(' ', tool.Update)}"
             };
         }
     }

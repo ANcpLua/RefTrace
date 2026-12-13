@@ -15,6 +15,12 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
 - Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and `make warnings`: `ref warnings
   --gate -c Release` of the working tree on this solution, run from a copy in `artifacts/warnings-tool`. A test run
   that makes no progress for five minutes names the tests still running and ends (`tests/RefTrace.Tests/testconfig.json`).
+- Warnings: since 2026-12-13 (0.23.1) `Directory.Build.props` names `<Sdk Name="ANcpLua.NET.Sdk" />` once and
+  `global.json` pins its version under `msbuild-sdks`. It brings the build defaults, the shared rule set, ANcpLua.Ward
+  and the banned-API list (RS0030); `.editorconfig` holds RefTrace's own Meziantou.Analyzer rules
+  (`docs/ASYNC-THREADING.md`), and warnings are errors in every configuration. Fix a finding where it is reported. A
+  fixture shape that the tests read on purpose keeps a `#pragma` around its line with that reason, as the message-less
+  `[Obsolete]` in `tests/RefTrace.LanguageFixture/Stability.cs` does.
 - `main` takes changes only through a pull request; a GitHub ruleset refuses a direct push. This
   repository is the claude.ai marketplace of the debug-trace plugin, and claude.ai syncs it when a pull
   request merges (3 s on 2026-12-01), not on a push (`e212ccf` was not synced 15 minutes later).

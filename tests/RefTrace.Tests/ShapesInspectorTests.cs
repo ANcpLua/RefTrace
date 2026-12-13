@@ -203,7 +203,7 @@ namespace RefTrace.ShapeFixtures
 {
     public sealed class ReachabilitySample
     {
-        public int Entry(int x)
+        public static int Entry(int x)
         {
             Func<int, int> fn = DelegateTarget;
             return LiveHelper(x) + fn(x);

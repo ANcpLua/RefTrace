@@ -55,7 +55,7 @@ public sealed class OutdatedCommandTests(TestContext context)
 
         public void InstallRider(string version)
             => RiderApp = Path.GetDirectoryName(Path.GetDirectoryName(Write("Applications/Rider.app/Contents/Info.plist",
-                $"<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>")))!;
+                $"<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>")));
 
         public MachineHost Host => new()
         {

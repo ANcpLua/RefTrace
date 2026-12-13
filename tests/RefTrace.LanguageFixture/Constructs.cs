@@ -7,7 +7,7 @@ public sealed class Approved;
 public sealed class Declined;
 
 // A union declaration and a hand-written union type with the same cases.
-public union Outcome(Approved, Declined);
+public readonly union Outcome(Approved, Declined);
 
 [Union]
 public readonly struct HandWrittenOutcome

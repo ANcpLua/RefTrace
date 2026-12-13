@@ -933,7 +933,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.IsFalse(findings[0].TryGetProperty("note", out _));
         Assert.AreEqual(("InconsistentNaming", "Rider only", 2, "ConstraintViolation"),
             (findings[1].GetProperty("code").GetString(), findings[1].GetProperty("where").GetString(), findings[1].GetProperty("count").GetInt32(), findings[1].GetProperty("riderCategory").GetString()));
-        Assert.EndsWith("/InconsistentNaming.html", findings[1].GetProperty("help").GetString()!);
+        Assert.EndsWith("/InconsistentNaming.html", findings[1].GetProperty("help").GetString());
         // What NoWarn hides, and the times: nothing is hidden here, and the test's clock stands still. The
         // project of the named file was built, but this solution does not list it, so its NoWarn was not read.
         Assert.AreEqual(0, data.GetProperty("noWarn").GetArrayLength());

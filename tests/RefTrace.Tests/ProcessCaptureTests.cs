@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using RefTrace.Build;
 using RefTrace.Core;
 
@@ -36,7 +37,7 @@ public sealed class ProcessCaptureTests(TestContext context)
             using var ready = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
             ready.CancelAfter(TimeSpan.FromSeconds(8));
             while (!File.Exists(pidFile)) await Task.Delay(20, ready.Token);
-            using var process = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(pidFile, context.CancellationToken)));
+            using var process = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(pidFile, context.CancellationToken), CultureInfo.InvariantCulture));
             if (cancelCaller)
             {
                 await cancellation.CancelAsync();

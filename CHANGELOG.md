@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.23.1
+
+* The build takes the shared rule set from ANcpLua.NET.Sdk 6.2.2: `Directory.Build.props` names it once and
+  `global.json` pins it under `msbuild-sdks`. It brings ANcpLua.Ward 0.1.3 and the banned-API list (RS0030) and the
+  defaults `Directory.Build.props` and `RefTrace.BuildLogger.csproj` set themselves until now (Nullable,
+  ImplicitUsings, LangVersion, CI detection, `RestoreEnableAnalyzerAssets`). The commands behave as in 0.23.0, and
+  the package holds the same files: the XML documentation files the SDK's `GenerateDocumentationFile` writes stay
+  out of it (`PublishDocumentationFiles` in `RefTrace.Cli.csproj`).
+  The 52 findings of the first build were fixed where they were reported:
+  * CA1305 (13): token hex text, process IDs and PID files are formatted and parsed with the invariant culture.
+  * CA1822 (13): `ApiSurface.Member` and fixture members that read no instance data are static; the metadata tests
+    read `public static` in their signatures now.
+  * CA2000 (12): the HTTP handlers of `ref api`, `ref outdated` and `ref suppressions` are disposed by whoever
+    creates them, as before, now in a form the analyzer can follow; the tests dispose their in-memory package
+    sources.
+  * IDE0370 (6): `!` where the value cannot be null is gone.
+  * WD3001 (4): `ref aot publish` and `ref runtime` read their start and end times from `TimeProvider.System`.
+  * CA1001, CA1041, IDE0062, IDE0250 (1 each): the build logger is `IDisposable`; the fixture's message-less
+    `[Obsolete]`, which the tests read on purpose, keeps a `#pragma` with that reason; a local function is static;
+    the fixture's union declaration is `readonly union`.
+
 ## 0.23.0
 
 * `ref shapes` inspects four provable structural and wiring facts across one or more managed DLL/EXE files

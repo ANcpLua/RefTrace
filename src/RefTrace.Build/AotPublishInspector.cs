@@ -31,7 +31,7 @@ public static partial class AotPublishInspector
         var workingDirectory = Path.GetDirectoryName(project)!;
         if (string.Equals(requestedOutput, workingDirectory, StringComparison.Ordinal))
             throw new InspectionException("invalid-argument", "Use a separate output directory, not the project's source directory.");
-        var started = DateTimeOffset.UtcNow;
+        var started = TimeProvider.System.GetUtcNow();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
         var sdkVersion = await SdkVersionAsync(dotnet, workingDirectory, deadline.Token).ConfigureAwait(false);
@@ -92,7 +92,7 @@ public static partial class AotPublishInspector
              "Success applies to this specific invocation, not every RID, SDK or runtime input.",
              "Project-supplied warning suppressions and build customizations remain in effect.",
              "Recorded properties come from evaluation before publish; targets may change values later."],
-            sdkVersion, started, DateTimeOffset.UtcNow, evaluation,
+            sdkVersion, started, TimeProvider.System.GetUtcNow(), evaluation,
             File.Exists(binlog) && new FileInfo(binlog).Length != 0 ? binlog : null, "inherited");
     }
 

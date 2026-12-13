@@ -382,7 +382,7 @@ public sealed class CliTests(TestContext context)
     public async Task Runtime_InvalidPidAndDuration_ProduceJsonErrors()
     {
         Assert.AreEqual(2, (await RunAsync("runtime", "--pid", "0", "--json")).Exit);
-        var result = await RunAsync("runtime", "--pid", Environment.ProcessId.ToString(), "--seconds", "0", "--json");
+        var result = await RunAsync("runtime", "--pid", Environment.ProcessId.ToString(CultureInfo.InvariantCulture), "--seconds", "0", "--json");
         Assert.AreEqual(2, result.Exit);
         using var json = JsonDocument.Parse(result.Output);
         Assert.Contains("--seconds", json.RootElement.GetProperty("data").GetProperty("message").GetString()!);

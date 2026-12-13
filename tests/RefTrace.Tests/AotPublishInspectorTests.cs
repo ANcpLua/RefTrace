@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using RefTrace.Build;
 using RefTrace.Core;
 
@@ -89,7 +90,7 @@ public sealed class AotPublishInspectorTests(TestContext context)
             readyTimeout.CancelAfter(TimeSpan.FromSeconds(8));
             while (!File.Exists(childPidFile))
                 await Task.Delay(20, readyTimeout.Token);
-            var childId = int.Parse(await File.ReadAllTextAsync(childPidFile, context.CancellationToken));
+            var childId = int.Parse(await File.ReadAllTextAsync(childPidFile, context.CancellationToken), CultureInfo.InvariantCulture);
             using var child = Process.GetProcessById(childId);
 
             if (cancelCaller) await cancellation.CancelAsync();
@@ -126,7 +127,7 @@ public sealed class AotPublishInspectorTests(TestContext context)
             using var ready = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
             ready.CancelAfter(TimeSpan.FromSeconds(10));
             while (!File.Exists(Path.Combine(directory, "child.pid"))) await Task.Delay(20, ready.Token);
-            var parentId = int.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "parent.pid"), ready.Token));
+            var parentId = int.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "parent.pid"), ready.Token), CultureInfo.InvariantCulture);
             try
             {
                 using var parent = Process.GetProcessById(parentId);
@@ -174,7 +175,7 @@ public sealed class AotPublishInspectorTests(TestContext context)
         if (!File.Exists(pidFile)) return;
         try
         {
-            using var process = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile)));
+            using var process = Process.GetProcessById(int.Parse(File.ReadAllText(pidFile), CultureInfo.InvariantCulture));
             if (!process.HasExited) process.Kill(entireProcessTree: true);
         }
         catch (ArgumentException) { /* The fixture already exited. */ }
