@@ -3,13 +3,38 @@ using System.Reflection.Metadata;
 
 namespace RefTrace.Metadata;
 
+internal enum IlOperandKind
+{
+    None,
+    Method,
+    Field,
+    Type,
+    Token,
+    String,
+    Unsafe
+}
+
+internal sealed record IlInstruction(int Offset, ILOpCode Instruction, IlOperandKind Kind, int Token);
+
 internal sealed record IlCall(int Offset, ILOpCode Instruction, int Token);
 
 internal static class IlReader
 {
     public static IReadOnlyList<IlCall> Calls(ReadOnlySpan<byte> bytes)
     {
+        var instructions = Read(bytes);
         var calls = new List<IlCall>();
+        foreach (var item in instructions)
+        {
+            if (item.Kind == IlOperandKind.Method)
+                calls.Add(new(item.Offset, item.Instruction, item.Token));
+        }
+        return calls;
+    }
+
+    public static IReadOnlyList<IlInstruction> Read(ReadOnlySpan<byte> bytes)
+    {
+        var instructions = new List<IlInstruction>();
         var position = 0;
         while (position < bytes.Length)
         {
@@ -34,12 +59,28 @@ internal static class IlReader
             }
             var size = OperandSize(code);
             Require(bytes, position, size);
-            if (code is 0x27 or 0x28 or 0x6f or 0x73 or 0xfe06 or 0xfe07)
-                calls.Add(new(offset, instruction, BinaryPrimitives.ReadInt32LittleEndian(bytes[position..])));
+            var kind = ClassifyOperand(code);
+            if (kind != IlOperandKind.None)
+            {
+                var token = size == 4 ? BinaryPrimitives.ReadInt32LittleEndian(bytes[position..]) : 0;
+                instructions.Add(new(offset, instruction, kind, token));
+            }
             position += size;
         }
-        return calls;
+        return instructions;
     }
+
+    private static IlOperandKind ClassifyOperand(int code) => code switch
+    {
+        0x27 or 0x28 or 0x6f or 0x73 or 0xfe06 or 0xfe07 => IlOperandKind.Method,
+        >= 0x7b and <= 0x80 => IlOperandKind.Field,
+        0x70 or 0x71 or 0x74 or 0x75 or 0x79 or 0x81 or 0x8c or 0x8d or 0x8f
+            or 0xa3 or 0xa4 or 0xa5 or 0xc2 or 0xc6 or 0xfe15 or 0xfe16 or 0xfe1c => IlOperandKind.Type,
+        0xd0 => IlOperandKind.Token,
+        0x72 => IlOperandKind.String,
+        0xfe0f or 0xfe17 or 0xfe18 => IlOperandKind.Unsafe,
+        _ => IlOperandKind.None
+    };
 
     private static int OperandSize(int code) => code switch
     {

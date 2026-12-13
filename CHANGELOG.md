@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.21.0
+
+* `ref layers` inspects namespace and type dependencies across one or more managed DLL/EXE files from metadata
+  and IL without loading them. Every edge records its declaring type, member, target type, target assembly, and
+  evidence kind (`inheritance`, `interface`, `field`, `signature`, `attribute`, `local`, `il-call`, `il-field`,
+  `il-type`), including generic arguments in `TypeSpecification` and `MethodSpecification` signatures.
+  Compiler-generated state machines and closure display classes are attributed to their enclosing declared types.
+* `--forbid 'From=>To'` checks repeatable case-sensitive layer boundary globs against both namespace and full
+  metadata type name and exits `1` on violations. Iterative Tarjan strongly connected components detect namespace
+  cycles by default (and type cycles with `--types`), failing with exit `1` when `--cycles` is set.
+* Shared IL and metadata decoding in `RefTrace.Metadata` (`IlReader`, `MetadataNames`, `MetadataOwners`,
+  `TypeCollector`) now handles method, field, type, `ldtoken`, `ldstr`, and unsafe opcodes plus signature type
+  collection and shared state-machine owner mapping.
+
 ## 0.20.0
 
 * `ref suppressions` lists every suppression of a solution, what it silences by ID and place, and whether it

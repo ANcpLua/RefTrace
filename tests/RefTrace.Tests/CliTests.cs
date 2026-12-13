@@ -103,6 +103,7 @@ public sealed class CliTests(TestContext context)
     [DataRow("review", "--nope")]
     [DataRow("assembly", "--nope")]
     [DataRow("reflection", "--nope")]
+    [DataRow("layers", "--nope")]
     public async Task UnknownOptionInPositionalSlot_IsRejectedAsInvalidArgument(string command, string flag)
     {
         var result = await RunAsync(command, flag, "--json");
@@ -236,7 +237,7 @@ public sealed class CliTests(TestContext context)
         Assert.Contains("Usage: ref <command>", result.Output);
         Assert.Contains("Details: ref help <command>", result.Output);
         Assert.DoesNotContain("RefTrace.Cli", result.Output);
-        Assert.IsLessThanOrEqualTo(27, result.Output.Split('\n').Length);
+        Assert.IsLessThanOrEqualTo(28, result.Output.Split('\n').Length);
     }
 
     [TestMethod]

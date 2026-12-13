@@ -38,6 +38,8 @@ ref processes
 ref runtime --pid 12345 --seconds 1 --timeout 30 --modules
 ref reflection path/to/library.dll --json
 ref reflection path/to/library.dll --fail-on-findings
+ref layers path/to/library.dll --forbid 'MyApp.Domain.*=>MyApp.Infrastructure.*' --cycles
+ref layers path/to/a.dll path/to/b.dll --types --json
 ref aot inspect path/to/library.dll
 ref aot publish path/to/App.csproj --rid osx-arm64 --framework net10.0 --output ./artifacts/aot-audit
 ref warnings path/to/App.slnx
@@ -122,6 +124,19 @@ is the generated `MoveNext` of an async or iterator state machine, `declaredMeth
 method (C# 15, `runtime-async=on`) has no state machine: its calls have the method itself as
 `caller` and no `declaredMethod`. Lambdas and local functions are reported under their
 compiler-generated names only.
+
+`layers` reads managed metadata and IL across one or more DLL/EXE files without loading them
+to build the static type and namespace dependency graph. Every edge records its source type,
+member, target type, target assembly, and evidence kind (`inheritance`, `interface`, `field`,
+`signature`, `attribute`, `local`, `il-call`, `il-field`, `il-type`), including generic type
+arguments in `TypeSpecification` and `MethodSpecification` blobs. Compiler-generated state
+machines and closure display classes are attributed to their enclosing declared types; implicit
+CLR root base types (`Object`, `ValueType`, `Enum`, `Delegate`) and compiler-infrastructure
+attributes are omitted. `--forbid 'From=>To'` enforces repeatable case-sensitive glob rules
+matched against both namespace and metadata type name. Namespace cycles (and type cycles with
+`--types`) are computed via iterative Tarjan strongly connected components; `--cycles` turns any
+detected cycle into an exit-1 policy failure. Reflection, dynamic loading, and string-based DI
+lookups are outside static metadata and IL evidence.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
@@ -669,7 +684,7 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, or no suppression that fails |
-| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
 | 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup` or `suppressions` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
@@ -821,7 +836,7 @@ Every structured report has an envelope:
 ```
 
 Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
-`versions`, `update`, `review`, `reflection`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
+`versions`, `update`, `review`, `reflection`, `layers`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
 a stable machine-readable identifier. Optional `input` identifies the input that failed;

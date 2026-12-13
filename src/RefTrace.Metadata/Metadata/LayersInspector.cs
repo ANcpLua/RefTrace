@@ -1,0 +1,515 @@
+using System.IO.Enumeration;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using RefTrace.Core;
+
+namespace RefTrace.Metadata;
+
+public static class LayersInspector
+{
+    private static readonly HashSet<string> ImplicitBaseTypes = new(StringComparer.Ordinal)
+    {
+        "System.Object",
+        "System.ValueType",
+        "System.Enum",
+        "System.Delegate",
+        "System.MulticastDelegate"
+    };
+
+    private static readonly HashSet<string> CompilerAttributes = new(StringComparer.Ordinal)
+    {
+        "Microsoft.CodeAnalysis.EmbeddedAttribute",
+        "System.Diagnostics.DebuggerBrowsableAttribute",
+        "System.Diagnostics.DebuggerDisplayAttribute",
+        "System.Diagnostics.DebuggerHiddenAttribute",
+        "System.Diagnostics.DebuggerNonUserCodeAttribute",
+        "System.Diagnostics.DebuggerStepThroughAttribute",
+        "System.ParamArrayAttribute",
+        "System.Runtime.CompilerServices.AsyncIteratorStateMachineAttribute",
+        "System.Runtime.CompilerServices.AsyncStateMachineAttribute",
+        "System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute",
+        "System.Runtime.CompilerServices.CompilerGeneratedAttribute",
+        "System.Runtime.CompilerServices.DynamicAttribute",
+        "System.Runtime.CompilerServices.ExtensionAttribute",
+        "System.Runtime.CompilerServices.IsByRefLikeAttribute",
+        "System.Runtime.CompilerServices.IsReadOnlyAttribute",
+        "System.Runtime.CompilerServices.IteratorStateMachineAttribute",
+        "System.Runtime.CompilerServices.MemorySafetyRulesAttribute",
+        "System.Runtime.CompilerServices.NativeIntegerAttribute",
+        "System.Runtime.CompilerServices.NullableAttribute",
+        "System.Runtime.CompilerServices.NullableContextAttribute",
+        "System.Runtime.CompilerServices.RefSafetyRulesAttribute",
+        "System.Runtime.CompilerServices.RequiredMemberAttribute",
+        "System.Runtime.CompilerServices.RuntimeAsyncMethodGenerationAttribute",
+        "System.Runtime.CompilerServices.RuntimeCompatibilityAttribute",
+        "System.Runtime.CompilerServices.ScopedRefAttribute",
+        "System.Runtime.CompilerServices.TupleElementNamesAttribute"
+    };
+
+    public static LayerRule ParseRule(string pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern))
+            throw new InspectionException("invalid-argument", "Layer rule cannot be empty. Use 'From=>To'.");
+        var separator = pattern.IndexOf("=>", StringComparison.Ordinal);
+        if (separator <= 0 || separator + 2 >= pattern.Length || pattern.IndexOf("=>", separator + 2, StringComparison.Ordinal) >= 0)
+            throw new InspectionException("invalid-argument", $"Invalid layer rule '{pattern}'. Use 'From=>To', for example 'MyApp.Domain.*=>MyApp.Infrastructure.*'.");
+        var from = pattern[..separator].Trim();
+        var to = pattern[(separator + 2)..].Trim();
+        if (from.Length == 0 || to.Length == 0)
+            throw new InspectionException("invalid-argument", $"Invalid layer rule '{pattern}'. Both sides of '=>' must be non-empty.");
+        return new(pattern.Trim(), from, to);
+    }
+
+    public static LayersReport Read(
+        IReadOnlyList<string> paths,
+        IReadOnlyList<string>? forbidRules = null,
+        bool failOnCycles = false,
+        bool includeTypeCycles = false,
+        string? namespaceFilter = null)
+    {
+        if (paths.Count == 0)
+            throw new InspectionException("invalid-argument", "Specify at least one managed DLL or EXE.");
+        var rules = ParseRules(forbidRules);
+        var opened = new List<(FileStream Stream, string Path)>(paths.Count);
+        try
+        {
+            foreach (var path in paths)
+            {
+                var fullPath = Path.GetFullPath(path);
+                opened.Add((File.OpenRead(fullPath), fullPath));
+            }
+            return ReadCore(opened.Select(item => ((Stream)item.Stream, item.Path)).ToArray(), rules, failOnCycles, includeTypeCycles, namespaceFilter);
+        }
+        finally
+        {
+            foreach (var item in opened) item.Stream.Dispose();
+        }
+    }
+
+    public static LayersReport Read(
+        IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
+        IReadOnlyList<string>? forbidRules = null,
+        bool failOnCycles = false,
+        bool includeTypeCycles = false,
+        string? namespaceFilter = null)
+    {
+        if (inputs.Count == 0)
+            throw new InspectionException("invalid-argument", "Specify at least one managed DLL or EXE.");
+        return ReadCore(inputs, ParseRules(forbidRules), failOnCycles, includeTypeCycles, namespaceFilter);
+    }
+
+    private static IReadOnlyList<LayerRule> ParseRules(IReadOnlyList<string>? forbidRules)
+        => forbidRules is null ? [] : forbidRules.Select(ParseRule).ToArray();
+
+    private static LayersReport ReadCore(
+        IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
+        IReadOnlyList<LayerRule> rules,
+        bool failOnCycles,
+        bool includeTypeCycles,
+        string? namespaceFilter)
+    {
+        var sourcePaths = new List<string>(inputs.Count);
+        var assemblies = new List<string>(inputs.Count);
+        var edgeSet = new HashSet<LayerEdge>();
+        var definedNamespaces = new HashSet<string>(StringComparer.Ordinal);
+        var definedTypes = new HashSet<string>(StringComparer.Ordinal);
+        var typesScanned = 0;
+        var methodsScanned = 0;
+
+        foreach (var (stream, sourcePath) in inputs)
+        {
+            sourcePaths.Add(sourcePath);
+            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            if (!pe.HasMetadata)
+                throw new InspectionException("unsupported-artifact", $"Layer inspection requires a managed PE with metadata: {sourcePath}");
+            var reader = pe.GetMetadataReader();
+            if (!reader.IsAssembly)
+                throw new InspectionException("unsupported-artifact", $"Expected an assembly manifest: {sourcePath}");
+
+            var names = new MetadataNames(reader);
+            assemblies.Add(names.AssemblyName);
+            var collector = new TypeCollector(reader, names);
+            var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
+
+            // Map every TypeDefinition in this assembly to its logical declared type (folding nested closures/state machines).
+            var logicalTypeByName = new Dictionary<string, string?>(StringComparer.Ordinal);
+            foreach (var typeHandle in reader.TypeDefinitions)
+            {
+                var rawName = names.Type(typeHandle);
+                var logical = MetadataOwners.LogicalDeclaredType(reader, names, typeHandle, stateMachines);
+                logicalTypeByName[rawName] = logical;
+                if (logical == rawName)
+                {
+                    var ns = MetadataNames.NamespaceOf(logical);
+                    if (MatchesNamespaceFilter(ns, namespaceFilter))
+                    {
+                        typesScanned++;
+                        definedNamespaces.Add(ns);
+                        definedTypes.Add(logical);
+                    }
+                }
+            }
+
+            void Record(string sourceType, string? sourceMember, string targetAssembly, string targetType, string kind)
+            {
+                var sourceNs = MetadataNames.NamespaceOf(sourceType);
+                if (!MatchesNamespaceFilter(sourceNs, namespaceFilter)) return;
+
+                var resolvedTarget = targetType;
+                if (targetAssembly == names.AssemblyName && logicalTypeByName.TryGetValue(targetType, out var logicalTarget))
+                {
+                    if (logicalTarget is null) return;
+                    resolvedTarget = logicalTarget;
+                }
+                if (resolvedTarget == sourceType) return;
+                if (resolvedTarget is "<Module>" or "<PrivateImplementationDetails>") return;
+                if (kind == "inheritance" && ImplicitBaseTypes.Contains(resolvedTarget)) return;
+                if (kind == "attribute" && CompilerAttributes.Contains(resolvedTarget)) return;
+
+                var targetNs = MetadataNames.NamespaceOf(resolvedTarget);
+                edgeSet.Add(new(names.AssemblyName, sourceNs, sourceType, sourceMember,
+                    targetAssembly, targetNs, resolvedTarget, kind));
+            }
+
+            foreach (var typeHandle in reader.TypeDefinitions)
+            {
+                var rawTypeName = names.Type(typeHandle);
+                var sourceType = logicalTypeByName[rawTypeName];
+                if (sourceType is null) continue;
+                var sourceNs = MetadataNames.NamespaceOf(sourceType);
+                if (!MatchesNamespaceFilter(sourceNs, namespaceFilter)) continue;
+
+                var isDeclaredType = sourceType == rawTypeName;
+                var typeDef = reader.GetTypeDefinition(typeHandle);
+
+                if (isDeclaredType)
+                {
+                    if (!typeDef.BaseType.IsNil)
+                    {
+                        foreach (var (asm, tgt) in collector.CollectFromHandle(typeDef.BaseType))
+                            Record(sourceType, null, asm, tgt, "inheritance");
+                    }
+
+                    foreach (var ifaceHandle in typeDef.GetInterfaceImplementations())
+                    {
+                        var iface = reader.GetInterfaceImplementation(ifaceHandle);
+                        foreach (var (asm, tgt) in collector.CollectFromHandle(iface.Interface))
+                            Record(sourceType, null, asm, tgt, "interface");
+                    }
+
+                    foreach (var gpHandle in typeDef.GetGenericParameters())
+                    {
+                        var gp = reader.GetGenericParameter(gpHandle);
+                        foreach (var constraintHandle in gp.GetConstraints())
+                        {
+                            var constraint = reader.GetGenericParameterConstraint(constraintHandle);
+                            foreach (var (asm, tgt) in collector.CollectFromHandle(constraint.Type))
+                                Record(sourceType, null, asm, tgt, "signature");
+                        }
+                    }
+
+                    RecordAttributes(reader, names, typeDef.GetCustomAttributes(), sourceType, null, Record);
+                }
+
+                foreach (var fieldHandle in typeDef.GetFields())
+                {
+                    var field = reader.GetFieldDefinition(fieldHandle);
+                    var fieldName = isDeclaredType ? reader.GetString(field.Name) : null;
+                    foreach (var (asm, tgt) in collector.CollectFromField(field))
+                        Record(sourceType, fieldName, asm, tgt, "field");
+                    if (isDeclaredType)
+                        RecordAttributes(reader, names, field.GetCustomAttributes(), sourceType, fieldName, Record);
+                }
+
+                if (isDeclaredType)
+                {
+                    foreach (var propHandle in typeDef.GetProperties())
+                    {
+                        var prop = reader.GetPropertyDefinition(propHandle);
+                        RecordAttributes(reader, names, prop.GetCustomAttributes(), sourceType, reader.GetString(prop.Name), Record);
+                    }
+                    foreach (var eventHandle in typeDef.GetEvents())
+                    {
+                        var evt = reader.GetEventDefinition(eventHandle);
+                        RecordAttributes(reader, names, evt.GetCustomAttributes(), sourceType, reader.GetString(evt.Name), Record);
+                    }
+                }
+
+                foreach (var methodHandle in typeDef.GetMethods())
+                {
+                    var method = reader.GetMethodDefinition(methodHandle);
+                    var rawMethodName = reader.GetString(method.Name);
+                    var memberName = rawMethodName == "MoveNext" && stateMachines.TryGetValue(rawTypeName, out var smOwner)
+                        ? smOwner.MethodName
+                        : isDeclaredType ? rawMethodName : rawTypeName[(rawTypeName.LastIndexOf('+') + 1)..] + "." + rawMethodName;
+
+                    if (isDeclaredType)
+                    {
+                        foreach (var (asm, tgt) in collector.CollectFromMethodSignature(method))
+                            Record(sourceType, memberName, asm, tgt, "signature");
+                        foreach (var gpHandle in method.GetGenericParameters())
+                        {
+                            foreach (var constraintHandle in reader.GetGenericParameter(gpHandle).GetConstraints())
+                            {
+                                var constraint = reader.GetGenericParameterConstraint(constraintHandle);
+                                foreach (var (asm, tgt) in collector.CollectFromHandle(constraint.Type))
+                                    Record(sourceType, memberName, asm, tgt, "signature");
+                            }
+                        }
+                        RecordAttributes(reader, names, method.GetCustomAttributes(), sourceType, memberName, Record);
+                    }
+
+                    if (method.RelativeVirtualAddress == 0) continue;
+                    methodsScanned++;
+                    var body = pe.GetMethodBody(method.RelativeVirtualAddress);
+
+                    foreach (var (asm, tgt) in collector.CollectFromLocalSignature(body.LocalSignature))
+                        Record(sourceType, memberName, asm, tgt, "local");
+
+                    foreach (var instruction in IlReader.Read(body.GetILContent().AsSpan()))
+                    {
+                        if (instruction.Kind is IlOperandKind.String or IlOperandKind.Unsafe or IlOperandKind.None)
+                            continue;
+                        var tokenHandle = MetadataTokens.EntityHandle(instruction.Token);
+                        if (tokenHandle.IsNil) continue;
+
+                        switch (instruction.Kind)
+                        {
+                            case IlOperandKind.Method:
+                                RecordMethodToken(reader, names, collector, tokenHandle, sourceType, memberName, "il-call", Record);
+                                break;
+                            case IlOperandKind.Field:
+                                RecordFieldToken(reader, collector, tokenHandle, sourceType, memberName, Record);
+                                break;
+                            case IlOperandKind.Type:
+                                foreach (var (asm, tgt) in collector.CollectFromHandle(tokenHandle))
+                                    Record(sourceType, memberName, asm, tgt, "il-type");
+                                break;
+                            case IlOperandKind.Token:
+                                if (tokenHandle.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)
+                                {
+                                    foreach (var (asm, tgt) in collector.CollectFromHandle(tokenHandle))
+                                        Record(sourceType, memberName, asm, tgt, "il-type");
+                                }
+                                else if (tokenHandle.Kind is HandleKind.MethodDefinition or HandleKind.MethodSpecification or HandleKind.MemberReference)
+                                {
+                                    RecordMethodToken(reader, names, collector, tokenHandle, sourceType, memberName, "il-call", Record);
+                                }
+                                else if (tokenHandle.Kind == HandleKind.FieldDefinition)
+                                {
+                                    RecordFieldToken(reader, collector, tokenHandle, sourceType, memberName, Record);
+                                }
+                                break;
+                        }
+                    }
+                }
+            }
+        }
+
+        var edges = edgeSet
+            .OrderBy(e => e.SourceAssembly, StringComparer.Ordinal)
+            .ThenBy(e => e.SourceType, StringComparer.Ordinal)
+            .ThenBy(e => e.SourceMember ?? "", StringComparer.Ordinal)
+            .ThenBy(e => e.TargetAssembly, StringComparer.Ordinal)
+            .ThenBy(e => e.TargetType, StringComparer.Ordinal)
+            .ThenBy(e => e.Kind, StringComparer.Ordinal)
+            .ToArray();
+
+        var namespaceDeps = edges
+            .Where(e => !string.Equals(e.SourceNamespace, e.TargetNamespace, StringComparison.Ordinal))
+            .GroupBy(e => (e.SourceNamespace, e.TargetNamespace))
+            .Select(g => new NamespaceDependency(
+                g.Key.SourceNamespace,
+                g.Key.TargetNamespace,
+                g.Count(),
+                g.Select(e => e.Kind).Distinct(StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal).ToArray()))
+            .OrderBy(d => d.SourceNamespace, StringComparer.Ordinal)
+            .ThenBy(d => d.TargetNamespace, StringComparer.Ordinal)
+            .ToArray();
+
+        var cycles = new List<DependencyCycle>();
+        cycles.AddRange(FindCycles("namespace", definedNamespaces,
+            namespaceDeps.Where(d => definedNamespaces.Contains(d.SourceNamespace) && definedNamespaces.Contains(d.TargetNamespace))
+                .Select(d => (d.SourceNamespace, d.TargetNamespace))));
+        if (includeTypeCycles)
+        {
+            cycles.AddRange(FindCycles("type", definedTypes,
+                edges.Where(e => definedTypes.Contains(e.SourceType) && definedTypes.Contains(e.TargetType)
+                        && !string.Equals(e.SourceType, e.TargetType, StringComparison.Ordinal))
+                    .Select(e => (e.SourceType, e.TargetType))));
+        }
+
+        var violations = new List<LayerViolation>();
+        foreach (var rule in rules)
+        {
+            foreach (var edge in edges)
+            {
+                if (MatchesLayerTarget(rule.FromPattern, edge.SourceNamespace, edge.SourceType)
+                    && MatchesLayerTarget(rule.ToPattern, edge.TargetNamespace, edge.TargetType))
+                {
+                    violations.Add(new(rule.Pattern, edge.SourceAssembly, edge.SourceNamespace, edge.SourceType,
+                        edge.SourceMember, edge.TargetAssembly, edge.TargetNamespace, edge.TargetType, edge.Kind));
+                }
+            }
+        }
+
+        var passed = violations.Count == 0 && (!failOnCycles || cycles.Count == 0);
+        return new(sourcePaths, assemblies, typesScanned, methodsScanned, passed, namespaceDeps, edges, cycles, violations,
+            ["Static metadata and IL references from the scanned assemblies only; reflection, dynamic loading, and string-based DI resolution are not tracked.",
+             "Compiler-generated state machines and closure classes are attributed to their enclosing declared types.",
+             "Implicit CLR root base types (Object, ValueType, Enum, Delegate) and compiler-infrastructure attributes are omitted."]);
+    }
+
+    private static void RecordAttributes(
+        MetadataReader reader,
+        MetadataNames names,
+        CustomAttributeHandleCollection attributes,
+        string sourceType,
+        string? sourceMember,
+        Action<string, string?, string, string, string> record)
+    {
+        foreach (var handle in attributes)
+        {
+            var attribute = reader.GetCustomAttribute(handle);
+            var ctor = names.Method(attribute.Constructor);
+            record(sourceType, sourceMember, ctor.Assembly, ctor.Type, "attribute");
+        }
+    }
+
+    private static void RecordMethodToken(
+        MetadataReader reader,
+        MetadataNames names,
+        TypeCollector collector,
+        EntityHandle handle,
+        string sourceType,
+        string? sourceMember,
+        string kind,
+        Action<string, string?, string, string, string> record)
+    {
+        if (handle.Kind is HandleKind.MethodDefinition or HandleKind.MemberReference or HandleKind.MethodSpecification)
+        {
+            var called = names.Method(handle);
+            if (called.Member == ".ctor" && ImplicitBaseTypes.Contains(called.Type))
+                return;
+        }
+        IReadOnlyList<(string Assembly, string Type)> targets = handle.Kind switch
+        {
+            HandleKind.MethodSpecification => collector.CollectFromMethodSpecification(reader.GetMethodSpecification((MethodSpecificationHandle)handle)),
+            HandleKind.MemberReference => collector.CollectFromMemberReference(reader.GetMemberReference((MemberReferenceHandle)handle)),
+            HandleKind.MethodDefinition => collector.CollectFromHandle(reader.GetMethodDefinition((MethodDefinitionHandle)handle).GetDeclaringType()),
+            _ => []
+        };
+        foreach (var (asm, tgt) in targets)
+            record(sourceType, sourceMember, asm, tgt, kind);
+    }
+
+    private static void RecordFieldToken(
+        MetadataReader reader,
+        TypeCollector collector,
+        EntityHandle handle,
+        string sourceType,
+        string? sourceMember,
+        Action<string, string?, string, string, string> record)
+    {
+        IReadOnlyList<(string Assembly, string Type)> targets = handle.Kind switch
+        {
+            HandleKind.FieldDefinition => collector.CollectFromHandle(reader.GetFieldDefinition((FieldDefinitionHandle)handle).GetDeclaringType()),
+            HandleKind.MemberReference => collector.CollectFromMemberReference(reader.GetMemberReference((MemberReferenceHandle)handle)),
+            _ => []
+        };
+        foreach (var (asm, tgt) in targets)
+            record(sourceType, sourceMember, asm, tgt, "il-field");
+    }
+
+    private static bool MatchesNamespaceFilter(string ns, string? filter)
+        => filter is null || FileSystemName.MatchesSimpleExpression(filter, ns, ignoreCase: false);
+
+    private static bool MatchesLayerTarget(string pattern, string ns, string type)
+        => FileSystemName.MatchesSimpleExpression(pattern, type, ignoreCase: false)
+           || (ns.Length > 0 && FileSystemName.MatchesSimpleExpression(pattern, ns, ignoreCase: false));
+
+    // Iterative Tarjan SCC so deep graphs never overflow the call stack.
+    internal static IReadOnlyList<DependencyCycle> FindCycles(
+        string scope,
+        IReadOnlyCollection<string> nodes,
+        IEnumerable<(string From, string To)> edges)
+    {
+        var adjacency = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var node in nodes) adjacency[node] = [];
+        foreach (var (from, to) in edges)
+        {
+            if (from == to) continue;
+            if (adjacency.TryGetValue(from, out var list) && adjacency.ContainsKey(to))
+                list.Add(to);
+        }
+        var sortedNodes = adjacency.Keys.OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        foreach (var node in sortedNodes)
+            adjacency[node] = adjacency[node].Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal).ToList();
+
+        var indexByNode = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lowlink = new Dictionary<string, int>(StringComparer.Ordinal);
+        var onStack = new HashSet<string>(StringComparer.Ordinal);
+        var tarjanStack = new Stack<string>();
+        var callStack = new Stack<(string Node, int EdgeIndex)>();
+        var nextIndex = 0;
+        var cycles = new List<DependencyCycle>();
+
+        foreach (var start in sortedNodes)
+        {
+            if (indexByNode.ContainsKey(start)) continue;
+            indexByNode[start] = lowlink[start] = nextIndex++;
+            tarjanStack.Push(start);
+            onStack.Add(start);
+            callStack.Push((start, 0));
+
+            while (callStack.Count > 0)
+            {
+                var (current, edgeIndex) = callStack.Pop();
+                var neighbors = adjacency[current];
+                if (edgeIndex < neighbors.Count)
+                {
+                    callStack.Push((current, edgeIndex + 1));
+                    var next = neighbors[edgeIndex];
+                    if (!indexByNode.ContainsKey(next))
+                    {
+                        indexByNode[next] = lowlink[next] = nextIndex++;
+                        tarjanStack.Push(next);
+                        onStack.Add(next);
+                        callStack.Push((next, 0));
+                    }
+                    else if (onStack.Contains(next))
+                    {
+                        lowlink[current] = Math.Min(lowlink[current], indexByNode[next]);
+                    }
+                }
+                else
+                {
+                    if (callStack.Count > 0)
+                    {
+                        var parent = callStack.Peek().Node;
+                        lowlink[parent] = Math.Min(lowlink[parent], lowlink[current]);
+                    }
+                    if (lowlink[current] == indexByNode[current])
+                    {
+                        var component = new List<string>();
+                        while (true)
+                        {
+                            var popped = tarjanStack.Pop();
+                            onStack.Remove(popped);
+                            component.Add(popped);
+                            if (popped == current) break;
+                        }
+                        if (component.Count >= 2)
+                        {
+                            component.Sort(StringComparer.Ordinal);
+                            cycles.Add(new(scope, component));
+                        }
+                    }
+                }
+            }
+        }
+
+        return cycles.OrderBy(c => c.Nodes[0], StringComparer.Ordinal).ToArray();
+    }
+}
