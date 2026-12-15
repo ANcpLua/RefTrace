@@ -32,7 +32,8 @@ public sealed class WarningsBuildTests(TestContext context)
         public string Root { get; }
         // A comma and a semicolon, which MSBuild takes for separators in the switches that name this folder.
         private string Cache => Path.Combine(Root, ".cache, of;tests");
-        // What jb was asked to do, and the variables a process started for it has.
+        // Every process the command started, what jb was asked to do, and the variables a process started for it has.
+        public ConcurrentQueue<ProcessRequest> Requests { get; } = [];
         public ConcurrentQueue<ProcessRequest> Inspections { get; } = [];
         public string? JbEnvironment { get; private set; }
 
@@ -69,6 +70,7 @@ public sealed class WarningsBuildTests(TestContext context)
 
         private async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken token)
         {
+            Requests.Enqueue(request);
             var arguments = request.Arguments;
             if (arguments is ["tool", "list", ..])
                 return new(0, JsonSerializer.Serialize(new
@@ -215,6 +217,51 @@ public sealed class WarningsBuildTests(TestContext context)
         // NoWarn is read for the one project that both engines judge.
         Assert.AreEqual(1, data.GetProperty("projects").GetInt32());
         Assert.AreEqual("""[{"path":"App/App.csproj"}]""", data.GetProperty("noWarn")[0].GetProperty("projects").GetRawText());
+    }
+
+    [TestMethod]
+    public async Task RiderOnly_BuildsInPlaceAsTheRepositoryDoesAndAFailureLeavesNothingUpToDate()
+    {
+        static bool LeavesWarnings(ProcessRequest request) => request.Arguments.Contains("-p:TreatWarningsAsErrors=false");
+        static string[] Builds(Solution solution) => [.. solution.Requests.Where(request => request.Arguments[0] is "restore" or "build" or "clean").Select(request => request.Arguments[0])];
+
+        // Warnings are errors here, and the solution's own build passes: it is restored and built in place once,
+        // nothing is rebuilt, and the outputs that build leaves stay.
+        var green = new Solution(context, "<TreatWarningsAsErrors>true</TreatWarningsAsErrors><NoWarn>$(NoWarn);CS0168;CA2200</NoWarn>");
+        var (exit, data) = await RunAsync(green, "--rider-only");
+
+        Assert.AreEqual(0, exit);
+        Assert.AreEqual("pass", data.GetProperty("verdict").GetString());
+        var build = data.GetProperty("build");
+        Assert.AreEqual("--rider-only", build.GetProperty("notRun").GetString());
+        foreach (var result in new[] { "succeeded", "errors", "warnings" }) Assert.IsFalse(build.TryGetProperty(result, out _), result);
+        Assert.IsFalse(data.GetProperty("seconds").TryGetProperty("build", out _));
+        CollectionAssert.AreEqual(new[] { "restore", "build" }, Builds(green));
+        Assert.IsFalse(green.Requests.Any(request => request.Arguments.Contains("--no-incremental") || LeavesWarnings(request)));
+        Assert.Contains("--no-build", green.Inspections.Single().Arguments.ToArray());
+        Assert.IsNotEmpty(green.Outputs());
+
+        // The same solution with its warnings: its own build stops at the first one, so the build this option
+        // relies on has not succeeded. No result, jb does not start, and nothing is compiled with the warning
+        // left a warning: the repository's next build fails as before.
+        var red = new Solution(context, "<TreatWarningsAsErrors>true</TreatWarningsAsErrors>");
+        await using var output = new StringWriter();
+        await using var error = new StringWriter();
+        var failed = await CliApplication.RunAsync(["warnings", "--rider-only"], output, error, packageSource: null, context.CancellationToken, red.Host);
+
+        Assert.AreEqual(2, failed);
+        Assert.AreEqual("", output.ToString());
+        Assert.Contains("error [build-failed]", error.ToString());
+        Assert.Contains("run `ref warnings` without --rider-only to list the build's findings.", error.ToString());
+        Assert.Contains("error CS0168", error.ToString());
+        CollectionAssert.AreEqual(new[] { "restore", "build" }, Builds(red));
+        Assert.IsFalse(red.Requests.Any(LeavesWarnings));
+        Assert.IsEmpty(red.Inspections);
+        Assert.IsEmpty(red.Outputs());
+        var next = await Solution.DotnetAsync(new("dotnet", ["build", Path.Combine(red.Root, "App.slnx"), "--no-restore", "-nologo", "-v:q", "-tl:off"],
+            red.Root, TimeSpan.FromMinutes(10), new Dictionary<string, string?> { ["DOTNET_CLI_UI_LANGUAGE"] = "en" }), context.CancellationToken);
+        Assert.AreNotEqual(0, next.ExitCode);
+        Assert.Contains("error CS0168", next.Output);
     }
 
     [TestMethod]

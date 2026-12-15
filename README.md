@@ -225,6 +225,7 @@ See every warning, of the build and of Rider:
 ref warnings
 ref warnings MyApp.slnx --files src/App/Program.cs src/App/Worker.cs
 ref warnings --gate -c Release
+ref warnings --gate -c Release --rider-only
 ref warnings --all --json
 ```
 
@@ -233,7 +234,7 @@ ref warnings --all --json
 inside Rider, on the solution as it is on disk. Each finding is marked `build only`, `Rider only` or `build + Rider` (the
 same rule at the same file and line) and carries its source: the compiler, an analyzer of the SDK, an analyzer
 package, or a Rider inspection. Exit code 1 means a warning or an error was listed, 2 that an engine could not
-run; a result is never a pass with findings left out.
+run. A pass has no findings left out; with `--rider-only` it says that the build was not run.
 
 The header names what ran and how long it took: the SDK, the jb version, the wall time of the build, of
 Rider and of the whole run, and the IDs that the projects' `NoWarn` hides. On a library with two broken
@@ -269,6 +270,31 @@ FAIL  0 errors, 3 warnings
   Without `--gate` and without that pin the global `jb` runs, and the report says so.
 - `--all` also lists Rider's suggestions, which never fail. Without it none is listed, and `--gate` does not
   take it. `-c Release` selects the configuration for both engines.
+- `--rider-only` runs Rider's inspections without the rebuild. It is for a gate whose own build treats
+  warnings as errors and has just succeeded on the same files: after such a build the rebuild can only report
+  `0 errors, 0 warnings` again. On nami, whose gate builds Release that way before it runs
+  `ref warnings --gate -c Release`, that run took 148.9 s with the rebuild at 57.8 s and Rider at 105.5 s
+  beside it, and `jb inspectcode` alone with the same arguments took 79 s directly after (measured on
+  2026-12-15; the technical reference has the other runs). The solution is still restored and built in place,
+  which finds nothing to do after the caller's build, and jb reads those outputs. The report does not stand
+  for the build; in a worktree of RefTrace itself, directly after its Release build (2026-12-15):
+
+  ```text
+  ref warnings --gate --rider-only  RefTrace-wt-rider-only/RefTrace.slnx
+    dotnet build       not run (--rider-only): this report has none of the build's warnings and errors  (SDK 11.0.101, pinned by global.json, Release, build in place succeeded)
+    Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 42.0 s)
+    settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: GlobalAll, GlobalPerProduct, SolutionPersonal, ProjectPersonal
+    time               43.2 s in all: restore 0.3 s, build in place 0.8 s, then Rider
+
+  PASS  no warnings or errors from Rider; the build was not run (--rider-only)
+  ```
+
+  Every finding is `Rider only`. In JSON, `build` has `notRun` in place of `succeeded`, `errors` and
+  `warnings`, and `seconds` has no `build`. A restore or a build in place that fails is exit code 2 and is not
+  tried again with warnings left as warnings: the build the option relies on has not succeeded, and the
+  message says to run without the option, which lists the build's findings. The command does not read
+  whether the solution treats warnings as errors; that is the caller's to know. `--rider-only` combines with
+  `--gate`, `--all`, `--files` and `-c` as they combine without it.
 - One finding is one row. A message of several lines, such as NETSDK1212's or NuGet's for a package downgrade
   (NU1605), is one finding: the build's findings come from a logger that `warnings` hands to MSBuild, which
   gets each message in one piece, where the console text prints every line as a diagnostic of its own. A
@@ -309,7 +335,8 @@ FAIL  0 errors, 3 warnings
 - Rider reads packages, source generators and generated code from the solution's own `bin` and `obj`. So
   `warnings` first restores the solution and builds it in place, as `dotnet build` does; with `--files` it
   builds the projects of the named files. A fresh clone's first run gives the result of every later one.
-  When that restore or build fails, it runs once more with warnings left as warnings. A project that
+  When that restore or build fails, it runs once more with warnings left as warnings, except with
+  `--rider-only`. A project that
   compiles only that way would be up to date for the repository's next build, which would skip it and pass.
   So `warnings` then removes those outputs with `dotnet clean` when it ends and says so. A restore that
   fails both times is exit code 2, and so is a build in place that fails both times while the rebuild

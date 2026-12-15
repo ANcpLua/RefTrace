@@ -177,7 +177,8 @@ The audit inherits the project's environment and does not rewrite its SDK/feed s
 It does not push a NuGet package. Project-supplied
 suppression/build settings remain in effect. Success applies to that configuration only.
 
-`warnings` runs two engines and joins what they report. It takes a `.slnx` or `.sln` solution, a project
+`warnings` runs two engines and joins what they report; with `--rider-only` it runs the second one alone (see
+there). It takes a `.slnx` or `.sln` solution, a project
 file, or a folder that holds exactly one of the first kind it has (`.slnx`, `.sln`, then project files); the
 path is resolved to its spelling on disk, links included, because a build started under another spelling of
 its folder can ignore `.editorconfig` sections.
@@ -288,7 +289,8 @@ its folder can ignore `.editorconfig` sections.
 
   A solution that treats warnings as errors fails this restore or this build at its first warning, and then
   Rider and the rebuild lack the outputs of that project and of the projects that reference it. So a restore
-  or a build in place that fails runs once more with the five properties of "Warnings stay warnings". A
+  or a build in place that fails runs once more with the five properties of "Warnings stay warnings"; with
+  `--rider-only` it does not, see there. A
   restore that fails both times is `restore-failed`, exit 2. A build in place that fails both times while the
   rebuild succeeds is `build-failed`, exit 2; when the rebuild fails as well, its errors are the report.
 
@@ -451,6 +453,64 @@ its folder can ignore `.editorconfig` sections.
 * **`--all`** runs jb with `--severity=SUGGESTION` and lists its suggestions as level `note`; they never fail.
   Without `--all` jb runs with `--severity=WARNING`, and no suggestion is listed or counted.
   **`--configuration`** passes `-c` to the build and `Configuration` to jb.
+* **`--rider-only`** (since 0.24.0) runs Rider's inspections and not the build engine: the rebuild of "The
+  build" does not start, and the run's folder below `<cache>/runs` holds jb's report and no build. It is for a
+  caller whose own build treats warnings as errors and has just succeeded on the same files. Measured on
+  2026-12-15 on nami, on one Mac: its gate first runs `Compile`, a Release build in which every warning is an
+  error (`TreatWarningsAsErrors=true` and `EnforceCodeStyleInBuild=true`, as MSBuild evaluates them), and only
+  then `ref warnings --gate -c Release`. After that green build the rebuild can only report
+  `0 errors, 0 warnings` again, and it costs: one such `ref warnings --gate` took 148.9 s, with the rebuild at
+  57.8 s and Rider at 105.5 s beside it, and `jb inspectcode` alone with the same arguments took 79 s directly
+  after (71, 80 and 79 s in three runs). In four gates that night Rider took 158.8, 174.7, 218.3 and 284.2 s
+  beside the rebuild. So a caller that has just built with warnings as errors loses about 27 s of wall time
+  to the rebuild on a calm machine, more on a busy one, and the CPU of a full solution build on every core.
+  On RefTrace itself, directly after its Release build, a run with the option took 43.2 s the same day (the
+  restore 0.3 s, the build in place 0.8 s and Rider 42.0 s), and the gate's run without it 44.4 s, with the
+  rebuild at 6.6 s beside Rider at 43.6 s: a solution whose rebuild is short gains about a second.
+
+  What stays as without the option: the restore; the build in place with RefTrace's logger, from which the
+  projects that one engine judges are read; the build in place of a project that the solution's build
+  compiles but the solution does not list, with its second try and its `dotnet clean` (see "Projects that one
+  engine judges"), because the caller's build of the solution says nothing about that project built on its
+  own; the rule inputs, jb's arguments and its cache; the `NoWarn` lines; and `--gate`, `--all`, `--files`
+  and `--configuration`, which combine as without it. After the caller's build the build in place finds
+  every project up to date.
+
+  A restore or a build in place of the solution's targets that fails says that the build the option relies
+  on has not succeeded. It is `restore-failed` or `build-failed`, exit 2, at the first failure, and the
+  message names running without the option, which lists the build's findings. Neither runs once more with
+  the five properties of "Warnings stay warnings": no rebuild would list what they let pass. So nothing is
+  compiled that the repository's own build refuses, and no `dotnet clean` follows. `WarningsBuildTests`
+  builds such a solution with the SDK: after the failure its `bin` and `obj` hold no assembly, and its own
+  build fails at the same warning as before.
+
+  The report holds no result of the build engine. The header's first line carries the option, its build
+  line has no counts, no `build succeeded` and no time of a rebuild, and the `time` line ends `then Rider`.
+  The verdict comes from Rider's findings alone, and the last line says so. The run on RefTrace named
+  above, in a worktree of it, printed:
+
+  ```text
+  ref warnings --gate --rider-only  RefTrace-wt-rider-only/RefTrace.slnx
+    dotnet build       not run (--rider-only): this report has none of the build's warnings and errors  (SDK 11.0.101, pinned by global.json, Release, build in place succeeded)
+    Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 42.0 s)
+    settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: GlobalAll, GlobalPerProduct, SolutionPersonal, ProjectPersonal
+    time               43.2 s in all: restore 0.3 s, build in place 0.8 s, then Rider
+
+  PASS  no warnings or errors from Rider; the build was not run (--rider-only)
+  ```
+
+  A run with findings ends with a line such as
+  `FAIL  0 errors, 2 warnings from Rider; the build was not run (--rider-only)`.
+  Each finding is `Rider only`, and none carries the note that compares it with the build's findings
+  (`the compiler does not report this here`, `the build does not show it`), since no rebuild gave any. The
+  note on compiler errors that only Rider reports stays: the build in place succeeded, or there would be no
+  report. In JSON `build.notRun` is `--rider-only`, and `build.succeeded`, `build.errors`, `build.warnings`
+  and `seconds.build` are absent; `build.targets` names what was built in place. Without the option
+  `notRun` is absent and the other four are present, as up to 0.23.2.
+
+  The command does not read whether the solution treats warnings as errors, nor what the caller's build
+  ran. The rebuild sets `EnforceCodeStyleInBuild=true`; a caller whose build leaves the code-style analyzers
+  off, or leaves a warning a warning, gets no report of those findings with this option.
 
 Every process that `warnings`, `outdated` and `cleanup` start runs in the solution's folder with
 `DOTNET_CLI_UI_LANGUAGE=en`, so messages read the same on every machine, and without `DOTNET_ROLL_FORWARD`.
@@ -460,7 +520,8 @@ unable to load `System.Runtime` 10.0.0.0 (2026-12-11, in Paperless's gate). Sinc
 removed. `WarningsBuildTests` sets it and reads the variables of a process started for jb.
 
 `warnings` exits 2 when an engine could not run: no SDK for the folder, no jb, a jb that fails or writes no
-readable SARIF report, a restore or a build in place that fails also with warnings left as warnings, a
+readable SARIF report, a restore or a build in place that fails also with warnings left as warnings, or with
+`--rider-only` fails at all, a
 `dotnet clean` that fails after such a build, a project MSBuild cannot evaluate, a build that fails
 without a diagnostic, or one that ran without RefTrace's logger. Otherwise it exits 1 when a warning or an
 error is listed, else 0. Its JSON `data` has `verdict` (`pass` or `fail`), the counts, `build` and `rider`
@@ -470,7 +531,8 @@ folder, `line`, `message` (with its line breaks), `where`, `source` and `count`.
 `projects` (the number of projects whose `NoWarn` counts: since 0.19.0 without the ones neither engine judged) and `noWarn`: one entry per hidden ID with `id`,
 `projects` and `namedIn`. A project has its `path` and, when it hides the ID only for some of its target
 frameworks, `frameworks`. Paths are relative to the solution folder, and `namedIn` is empty when no file
-there names the ID.
+there names the ID. Since 0.24.0, a run with `--rider-only` has `notRun` in `build`, set to the option, and
+no `succeeded`, `errors` and `warnings` there and no `build` in `seconds`.
 
 `outdated` is the one version check: it asks for newer versions of everything a repository pins. It takes the
 same input as `warnings` and runs in the solution's folder.

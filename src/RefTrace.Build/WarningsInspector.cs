@@ -4,8 +4,10 @@ using RefTrace.Core;
 
 namespace RefTrace.Build;
 
+// RiderOnly runs Rider's inspections without the rebuild. It is for a caller whose own build treats warnings as
+// errors and has just succeeded here: after such a build the rebuild can only repeat its result.
 public sealed record WarningsOptions(string Target, IReadOnlyList<string> Files, bool Gate = false,
-    bool Suggestions = false, string? Configuration = null);
+    bool Suggestions = false, string? Configuration = null, bool RiderOnly = false);
 
 public sealed record WarningFinding(string Level, string Code, string Path, int Line, string Message,
     string Where, string Source, int Count)
@@ -16,9 +18,13 @@ public sealed record WarningFinding(string Level, string Code, string Path, int 
 }
 
 // Targets are the projects or the solution the build compiled, relative to the solution folder.
-// Configuration is null when the projects' own default applied.
+// Configuration is null when the projects' own default applied. NotRun names the option that kept the build
+// engine from running, `--rider-only`; Succeeded, Errors and Warnings are null then, because no rebuild gave them.
 public sealed record BuildCheck(string SdkVersion, string? GlobalJson, string? PinnedSdkVersion, string? Configuration,
-    bool Succeeded, int Errors, int Warnings, IReadOnlyList<string> Targets);
+    bool? Succeeded, int? Errors, int? Warnings, IReadOnlyList<string> Targets)
+{
+    public string? NotRun { get; init; }
+}
 
 // Origin is tool-manifest or global. Manifest and PinnedVersion are set for a pinned jb.
 public sealed record RiderCheck(string Tool, string Version, string Origin, string? Manifest, string? PinnedVersion,
@@ -27,8 +33,8 @@ public sealed record RiderCheck(string Tool, string Version, string Origin, stri
 
 // Wall time in seconds, to a tenth. Restore and BuildInPlace come first; then Build, the rebuild that the
 // findings come from, and Rider, the reading of the rule inputs and jb, run side by side. Total is the whole
-// command, from its start to the report, so it is not the sum of the four.
-public sealed record WarningsSeconds(double Total, double Restore, double BuildInPlace, double Build, double Rider);
+// command, from its start to the report, so it is not the sum of the four. Build is null when no rebuild ran.
+public sealed record WarningsSeconds(double Total, double Restore, double BuildInPlace, double? Build, double Rider);
 
 // Verdict is fail when a finding is a warning or an error, else pass. Paths in Findings and Files are relative
 // to Root, the solution folder, so two machines report the same values for one commit.
@@ -45,9 +51,21 @@ public sealed record WarningsReport(string Solution, string Root, string Verdict
 }
 
 // Runs both engines that judge a .NET solution and joins what they report: dotnet build (the compiler and the
-// analyzers the build loads) and jb inspectcode (ReSharper's inspections, the engine inside Rider).
+// analyzers the build loads) and jb inspectcode (ReSharper's inspections, the engine inside Rider). With
+// RiderOnly the second one runs alone, and the report says that the first did not.
 public static partial class WarningsInspector
 {
+    public const string RiderOnlyOption = "--rider-only";
+
+    // What a restore or a build in place that fails means with --rider-only: the build it relies on has not
+    // succeeded. The default run would go on with warnings left as warnings; this one has no rebuild to list them.
+    private const string RiderOnlyStops = "so the solution's own build does not succeed here. " + RiderOnlyOption
+        + " is for a caller whose own build, with warnings as errors, has just succeeded, and it leaves no warning a warning to get past a failure: "
+        + "run `ref warnings` without " + RiderOnlyOption + " to list the build's findings.";
+
+    // What the rebuild gave: whether it succeeded, its console text, the lines of RefTrace's logger and its wall time.
+    private readonly record struct Rebuild(bool Succeeded, string Console, string Events, TimeSpan Elapsed);
+
     private static readonly string[] TargetPatterns = ["*.slnx", "*.sln", "*.csproj", "*.fsproj", "*.vbproj"];
     private static readonly IReadOnlyList<string> DisabledSettingsLayers = SolutionFolder.DisabledSettingsLayers;
     private static readonly StringComparer PathComparer = SolutionFolder.PathComparer;
@@ -115,11 +133,13 @@ public static partial class WarningsInspector
         var restored = await Start("dotnet", restore, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
         // A restore warning that the solution treats as an error fails the restore. Without that it is a warning,
         // which the rebuild lists with all the others; the repository's next restore decides for itself again.
-        if (restored.ExitCode != 0)
+        // With --rider-only no rebuild lists it, and a build that has just succeeded restored without it: no second try.
+        if (restored.ExitCode != 0 && !options.RiderOnly)
             restored = await Start("dotnet", [.. restore, .. BuildWithWarnings], TimeSpan.FromMinutes(30)).ConfigureAwait(false);
         if (restored.ExitCode != 0)
-            throw new InspectionException("restore-failed",
-                $"dotnet restore failed (exit {restored.ExitCode}), so neither engine could read the solution's packages:\n{SolutionFolder.LastLines(restored.Output + "\n" + restored.Error, 15)}", target);
+            throw new InspectionException("restore-failed", options.RiderOnly
+                ? $"dotnet restore failed (exit {restored.ExitCode}), {RiderOnlyStops}\n{SolutionFolder.LastLines(restored.Output + "\n" + restored.Error, 15)}"
+                : $"dotnet restore failed (exit {restored.ExitCode}), so neither engine could read the solution's packages:\n{SolutionFolder.LastLines(restored.Output + "\n" + restored.Error, 15)}", target);
         var restoreTime = clock.GetElapsedTime(restoreStarted);
         // With --files the builds compile the projects of the named files, so a project that another agent is
         // editing elsewhere in the solution does not stand in the way.
@@ -172,6 +192,12 @@ public static partial class WarningsInspector
                 string[] arguments = ["build", project, "--no-restore", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off", .. configuration, LoggerSwitch(startedLog)];
                 var inPlace = await Start("dotnet", arguments, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
                 if (inPlace.ExitCode == 0) return;
+                // With --rider-only this build repeats the caller's own, which finds nothing to do after it. A
+                // failure is no result: nothing is built once more with warnings left as warnings, so nothing
+                // stays that the repository's next build could find up to date.
+                if (options.RiderOnly)
+                    throw new InspectionException("build-failed",
+                        $"`dotnet build` in place failed (exit {inPlace.ExitCode}), {RiderOnlyStops}\n{SolutionFolder.LastLines(inPlace.Output + "\n" + inPlace.Error, 15)}", target);
                 // A warning that the solution treats as an error fails it too, and then Rider and the rebuild lack
                 // the outputs of that project and of every project that references it. So once more with warnings
                 // left as warnings. What this build compiles is removed when the run ends, unless each warning it
@@ -184,26 +210,32 @@ public static partial class WarningsInspector
                 if (Lines(inPlace).All(line => own.Contains(line) || !WarningLine().IsMatch(line))) builtWithWarnings.Remove(project);
             }
 
-            // The trailing separator matters: repositories build paths such as $(ArtifactsPath)bin/ on it.
-            var artifacts = Directory.CreateDirectory(Path.Combine(run, "build")).FullName + Path.DirectorySeparatorChar;
             var sarif = Path.Combine(run, "inspectcode.sarif");
-            var building = OrStop(BuildAsync(buildTargets, artifacts, run, options.Configuration, Start, clock, stopped), stop);
+            // With --rider-only no rebuild starts, and the run folder gets no build of its own.
+            // The trailing separator matters: repositories build paths such as $(ArtifactsPath)bin/ on it.
+            var building = options.RiderOnly ? null
+                : OrStop(BuildAsync(buildTargets, Directory.CreateDirectory(Path.Combine(run, "build")).FullName + Path.DirectorySeparatorChar,
+                    run, options.Configuration, Start, clock, stopped), stop);
 
             var inspecting = OrStop(InspectedAsync(), stop);
             // Waits for both, so no process outlives the run folder; the first failure in this order is thrown.
-            await Task.WhenAll(inspecting, building).ConfigureAwait(false);
+            Task[] engines = building is null ? [inspecting] : [inspecting, building];
+            await Task.WhenAll(engines).ConfigureAwait(false);
             var (report, rules, riderTime) = await inspecting.ConfigureAwait(false);
-            var (buildSucceeded, buildText, buildEvents, buildTime) = await building.ConfigureAwait(false);
+            Rebuild? rebuilt = building is null ? null : await building.ConfigureAwait(false);
             // Both engines have read the solution's outputs.
             if (await CleanInPlaceAsync().ConfigureAwait(false) is { } unclean)
                 throw new InspectionException("build-failed",
                     $"`dotnet clean` failed (exit {unclean.ExitCode}) after this command built the solution in place with warnings left as warnings. "
                     + "Those outputs are still there, so the repository's next build can find them up to date and pass where it has to fail: "
                     + $"run `dotnet clean`, then this command again.\n{SolutionFolder.LastLines(unclean.Output + "\n" + unclean.Error, 15)}", target);
-            var build = BuildEvents.Parse(buildEvents, root);
-            if (!buildSucceeded && build.All(finding => finding.Level != "error"))
+            // Without a rebuild the build has no findings in this report. Its build in place succeeded, or the run
+            // had ended there, so what the notes say after a build without an error holds.
+            var buildSucceeded = rebuilt?.Succeeded ?? true;
+            var build = rebuilt is { } ran ? BuildEvents.Parse(ran.Events, root) : [];
+            if (rebuilt is { Succeeded: false } failed && build.All(finding => finding.Level != "error"))
                 throw new InspectionException("build-failed",
-                    $"dotnet build failed without a diagnostic:\n{SolutionFolder.LastLines(buildText, 15)}", target);
+                    $"dotnet build failed without a diagnostic:\n{SolutionFolder.LastLines(failed.Console, 15)}", target);
             var named = files.ToHashSet(PathComparer);
             // An error elsewhere stops the build before it reaches the named files, so it stays in the report.
             if (files.Length != 0)
@@ -295,9 +327,13 @@ public static partial class WarningsInspector
             int Total(string level) => rows.Where(row => row.Level == level).Sum(row => row.Count);
             return new(target, root, rows.Any(row => row.Level is "error" or "warning") ? "fail" : "pass",
                 Total("error"), Total("warning"), Total("note"), options.Gate, files.Length == 0 ? null : files,
-                new(sdkVersion, globalJson, pinnedSdk, options.Configuration, buildSucceeded,
-                    build.Count(finding => finding.Level == "error"), build.Count(finding => finding.Level == "warning"),
-                    buildTargets.Select(project => SolutionFolder.Shown(project, root)).ToArray()),
+                new(sdkVersion, globalJson, pinnedSdk, options.Configuration, rebuilt?.Succeeded,
+                    rebuilt is null ? null : build.Count(finding => finding.Level == "error"),
+                    rebuilt is null ? null : build.Count(finding => finding.Level == "warning"),
+                    buildTargets.Select(project => SolutionFolder.Shown(project, root)).ToArray())
+                {
+                    NotRun = rebuilt is null ? RiderOnlyOption : null
+                },
                 new(report.ToolName, InspectCodeNotes.ToolVersion(report.ToolName), pinned ? "tool-manifest" : "global",
                     pin is null ? null : SolutionFolder.Shown(pin.Manifest, root), pin?.Version,
                     riderVersion.Length == 0 || options.Gate ? null : riderVersion,
@@ -306,14 +342,16 @@ public static partial class WarningsInspector
                 notes.Where(note => note.Length != 0).ToArray(),
                 rows.Select(row => new WarningFinding(row.Level, row.Code, row.Path, row.Line, row.Message, row.Where, row.Origin, row.Count)
                 {
-                    Note = row.Note.Length == 0 ? null : row.Note,
+                    // A row's note compares it with the build's findings, which a run without the rebuild lacks.
+                    Note = row.Note.Length == 0 || rebuilt is null ? null : row.Note,
                     Help = row.Help.Length == 0 ? null : row.Help,
                     RiderCategory = row.Category.Length == 0 ? null : row.Category
                 }).ToArray())
             {
                 Projects = readProjects,
                 NoWarn = noWarn,
-                Seconds = new(Seconds(clock.GetElapsedTime(started)), Seconds(restoreTime), Seconds(inPlaceTime), Seconds(buildTime), Seconds(riderTime))
+                Seconds = new(Seconds(clock.GetElapsedTime(started)), Seconds(restoreTime), Seconds(inPlaceTime),
+                    rebuilt is { } timed ? Seconds(timed.Elapsed) : null, Seconds(riderTime))
             };
         }
         finally
@@ -432,7 +470,7 @@ public static partial class WarningsInspector
     // so one commit gets one answer. Warnings stay warnings, so the build reaches every project. The findings
     // come from RefTrace's logger, which writes each warning and error as MSBuild raises it; the console text is
     // kept for a build that fails without one. Elapsed is the time the builds ran.
-    private static async Task<(bool Succeeded, string Console, string Events, TimeSpan Elapsed)> BuildAsync(IReadOnlyList<string> targets,
+    private static async Task<Rebuild> BuildAsync(IReadOnlyList<string> targets,
         string artifacts, string run, string? configuration, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start,
         TimeProvider clock, CancellationToken stopped)
     {
@@ -465,7 +503,7 @@ public static partial class WarningsInspector
             else if (log.Succeeded)
                 throw new InspectionException("build-failed", $"dotnet build succeeded without loading RefTrace's logger ({LoggerAssembly}), so its warnings are not known.", log.Target);
         }
-        return (succeeded, console.ToString(), events.ToString(), elapsed);
+        return new(succeeded, console.ToString(), events.ToString(), elapsed);
 
         static string PropertyValue(string text) => text.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C");
     }

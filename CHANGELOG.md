@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.24.0
+
+* `ref warnings --rider-only` runs Rider's inspections without the rebuild that lists the build's warnings and
+  errors. It is for a caller whose own build treats warnings as errors and has just succeeded on the same files:
+  after such a build the rebuild can only report `0 errors, 0 warnings` again. Measured on 2026-12-15 on nami,
+  whose gate builds Release that way (`TreatWarningsAsErrors=true` and `EnforceCodeStyleInBuild=true`, evaluated)
+  before it runs `ref warnings --gate -c Release`: that run took 148.9 s with the rebuild at 57.8 s and Rider at
+  105.5 s beside it, and `jb inspectcode` alone with the same arguments took 79 s directly after (71, 80 and 79 s
+  in three runs). In four gates that night Rider took 158.8, 174.7, 218.3 and 284.2 s beside the rebuild.
+  * The solution is still restored and built in place, which finds nothing to do after the caller's build, and
+    the projects that one engine judges are read from that build as before. No rebuild starts.
+  * A restore or a build in place that fails is exit code 2 (`restore-failed`, `build-failed`): the build the
+    option relies on has not succeeded. Neither is tried again with warnings left as warnings, so nothing stays
+    that the repository's next build could find up to date, and the message names running without the option to
+    list the build's findings.
+  * The report holds no result of the build. Its header reads `dotnet build       not run (--rider-only): …`
+    with no counts, no result and no time of a rebuild, each finding is `Rider only`, and the last line ends
+    `from Rider; the build was not run (--rider-only)`. In JSON `build.notRun` is `--rider-only`, and
+    `build.succeeded`, `build.errors`, `build.warnings` and `seconds.build` are absent.
+  * It combines with `--gate`, `--all`, `--files` and `-c` as they combine without it. Without the option the
+    command prints what 0.23.2 printed, in text and in JSON.
+
 ## 0.23.2
 
 * `ref suppressions` reads a third annotation, `fixture: <what the tests read>`, for test input that has to keep the
