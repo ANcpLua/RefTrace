@@ -1056,11 +1056,232 @@ public sealed class WarningsCommandTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task RiderOnly_StartsNoRebuildAndSaysThatTheBuildWasNotRun()
+    {
+        // What the rebuild would give if it started: a warning of the build, after six seconds.
+        Engines Solution()
+        {
+            var solution = new Engines(context) { RestoreSeconds = 0.26, BuildInPlaceSeconds = 1.5, BuildSeconds = 6.04, InspectSeconds = 61.98 };
+            solution.BuildOutput = _ => Located(solution, "src/App/A.cs", 5, Unused);
+            return solution;
+        }
+        var engines = Solution();
+        var result = await RunAsync(engines, "--gate", "-c", "Release", "--rider-only");
+
+        Assert.AreEqual(0, result.Exit);
+        Assert.AreEqual("", result.Error);
+        // The build's line has no counts, no result and no time of a rebuild, and the verdict is Rider's.
+        Assert.AreEqual(string.Join('\n',
+            $"ref warnings --gate --rider-only  {Path.GetFileName(engines.Root)}/App.slnx",
+            "  dotnet build       not run (--rider-only): this report has none of the build's warnings and errors  (SDK 11.0.101, pinned by global.json, Release, build in place succeeded)",
+            "  Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 62.0 s)",
+            "  settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: GlobalAll, GlobalPerProduct, SolutionPersonal, ProjectPersonal",
+            "  time               63.7 s in all: restore 0.3 s, build in place 1.5 s, then Rider",
+            "",
+            "PASS  no warnings or errors from Rider; the build was not run (--rider-only)",
+            ""), result.Output);
+
+        // The solution is restored and built in place as without the option, each once and as the repository
+        // runs them, and jb reads those outputs. No rebuild starts, so the run folder gets no build.
+        var target = Path.Combine(engines.Root, "App.slnx");
+        var order = engines.Requests.ToList();
+        Assert.IsFalse(order.Any(Engines.IsRebuild));
+        Assert.IsEmpty(engines.ArtifactFolders);
+        CollectionAssert.AreEqual(new[] { false }, order.Where(Engines.IsRestore).Select(Engines.LeavesWarnings).ToArray());
+        var inPlace = order.Single(Engines.IsBuildInPlace);
+        CollectionAssert.AreEqual(new[] { "build", target, "--no-restore" }, inPlace.Arguments.Take(3).ToArray());
+        CollectionAssert.IsSubsetOf(new[] { "-c", "Release" }, inPlace.Arguments.ToArray());
+        Assert.IsFalse(inPlace.Arguments.Any(argument => argument.StartsWith("-p:", StringComparison.Ordinal)));
+        var inspect = order.Single(Engines.IsInspection);
+        Assert.IsLessThan(order.IndexOf(inPlace), order.IndexOf(engines.Restore));
+        Assert.IsLessThan(order.IndexOf(inspect), order.IndexOf(inPlace));
+        CollectionAssert.IsSubsetOf(new[] { "--no-build", "--severity=WARNING" }, inspect.Arguments.ToArray());
+        Assert.IsFalse(order.Any(Engines.IsClean));
+        Assert.IsEmpty(Directory.EnumerateFileSystemEntries(Path.Combine(engines.Cache, "runs")));
+        Assert.AreEqual(result.Output, (await RunAsync(engines, "--gate", "-c", "Release", "--rider-only", "--plain")).Output);
+
+        // Without the option the same solution is rebuilt, and the build's warning fails the run.
+        var both = Solution();
+        var rebuilt = await RunAsync(both, "--gate", "-c", "Release");
+        Assert.AreEqual(1, rebuilt.Exit);
+        Assert.HasCount(1, both.Requests.Where(Engines.IsRebuild));
+        Assert.Contains("\n  dotnet build       0 errors, 1 warning  (SDK 11.0.101, pinned by global.json, Release, build succeeded, 6.0 s)\n", rebuilt.Output);
+        Assert.Contains("\n  time               69.8 s in all: restore 0.3 s, build in place 1.5 s, then the build and Rider side by side\n", rebuilt.Output);
+        Assert.EndsWith("  [build only; C# compiler]\n\nFAIL  0 errors, 1 warning\n", rebuilt.Output);
+
+        var contradictory = await RunAsync(Solution(), "--gate", "--all", "--rider-only");
+        Assert.AreEqual(2, contradictory.Exit);
+        Assert.Contains("error [invalid-argument]", contradictory.Error);
+    }
+
+    [TestMethod]
+    public async Task RiderOnly_RidersFindingsAloneDecideTheVerdictAndAreMarkedAsRiders()
+    {
+        var engines = new Engines(context);
+        // A finding that only the rebuild would report is in no report of this mode.
+        engines.BuildOutput = _ => Located(engines, "src/App/A.cs", 9, "warning MA0004: Use Task.ConfigureAwait(false)");
+        engines.Sarif = WarningsParityTests.Sarif(
+            ("CSharpWarnings::CS0168", "warning", "src/App/A.cs", 5, "The variable 'x' is declared but never used"),
+            ("RedundantUsingDirective", "warning", "src/Lib/C.cs", 2, "Using directive is not required by the code"),
+            ("UnusedMember.Global", "note", "src/App/A.cs", 3, "Method 'M' is never used"));
+        var result = await RunAsync(engines, "--rider-only", "--all");
+
+        Assert.AreEqual(1, result.Exit);
+        Assert.Contains("--severity=SUGGESTION", engines.Inspect.Arguments.ToArray());
+        Assert.StartsWith(string.Join('\n',
+            $"ref warnings --rider-only  {Path.GetFileName(engines.Root)}/App.slnx",
+            "  dotnet build       not run (--rider-only): this report has none of the build's warnings and errors  (SDK 11.0.101, pinned by global.json, build in place succeeded)",
+            "  Rider inspections  0 errors, 2 warnings, 1 suggestion  (JetBrains Inspect Code 2026.3.1, "), result.Output);
+        Assert.Contains(string.Join('\n',
+            "warning  CS0168 (1)  ·  Rider's own copy of compiler diagnostic CS0168",
+            "  src/App/A.cs:5  Rider only     The variable 'x' is declared but never used"), result.Output);
+        Assert.Contains("warning  RedundantUsingDirective (1)  ·  ReSharper inspection (Rider's own engine; dotnet build never runs it)\n  src/Lib/C.cs:2  Rider only  ", result.Output);
+        Assert.Contains("note     UnusedMember.Global (1)", result.Output);
+        // Whether the compiler reports Rider's copy of its warning, too, no build of this run has said.
+        Assert.DoesNotContain("the compiler does not report this here", result.Output);
+        foreach (var absent in new[] { "MA0004", "build only", "build + Rider", "0 errors, 0 warnings", "build succeeded" }) Assert.DoesNotContain(absent, result.Output);
+        Assert.EndsWith("\nFAIL  0 errors, 2 warnings from Rider; the build was not run (--rider-only)\n", result.Output);
+
+        var gate = await RunAsync(engines, "--rider-only", "--gate");
+        Assert.AreEqual(1, gate.Exit);
+        Assert.EndsWith(string.Join('\n',
+            "src/App/A.cs:5: warning CS0168: The variable 'x' is declared but never used  [Rider only; Rider's own copy of compiler diagnostic CS0168]",
+            "src/Lib/C.cs:2: warning RedundantUsingDirective: Using directive is not required by the code  [Rider only; ReSharper inspection (Rider's own engine; dotnet build never runs it)]",
+            "",
+            "FAIL  0 errors, 2 warnings from Rider; the build was not run (--rider-only)",
+            ""), gate.Output);
+
+        // JSON names the option that kept the build engine from running, in place of a result, counts and a time.
+        using var json = JsonDocument.Parse((await RunAsync(engines, "--rider-only", "--json", "-c", "Release")).Output);
+        var data = json.RootElement.GetProperty("data");
+        Assert.AreEqual(("fail", 0, 2), (data.GetProperty("verdict").GetString(), data.GetProperty("errors").GetInt32(), data.GetProperty("warnings").GetInt32()));
+        Assert.AreEqual("""{"sdkVersion":"11.0.101","globalJson":"global.json","pinnedSdkVersion":"11.0.101","configuration":"Release","targets":["App.slnx"],"notRun":"--rider-only"}""",
+            data.GetProperty("build").GetRawText());
+        Assert.AreEqual("""{"total":0,"restore":0,"buildInPlace":0,"rider":0}""", data.GetProperty("seconds").GetRawText());
+        Assert.AreEqual(2, data.GetProperty("rider").GetProperty("warnings").GetInt32());
+        var findings = data.GetProperty("findings").EnumerateArray().ToArray();
+        Assert.HasCount(3, findings);
+        foreach (var finding in findings)
+        {
+            Assert.AreEqual("Rider only", finding.GetProperty("where").GetString());
+            Assert.IsFalse(finding.TryGetProperty("note", out _));
+        }
+        Assert.IsFalse(engines.Requests.Any(Engines.IsRebuild));
+
+        // Without the option the two objects are what they were: a result, counts and the rebuild's time.
+        using var both = JsonDocument.Parse((await RunAsync(engines, "--json", "-c", "Release")).Output);
+        Assert.AreEqual("""{"sdkVersion":"11.0.101","globalJson":"global.json","pinnedSdkVersion":"11.0.101","configuration":"Release","succeeded":true,"errors":0,"warnings":1,"targets":["App.slnx"]}""",
+            both.RootElement.GetProperty("data").GetProperty("build").GetRawText());
+        Assert.AreEqual("""{"total":0,"restore":0,"buildInPlace":0,"build":0,"rider":0}""", both.RootElement.GetProperty("data").GetProperty("seconds").GetRawText());
+        Assert.HasCount(1, engines.Requests.Where(Engines.IsRebuild));
+
+        // With --files the projects of the named files are built in place, jb gets the files, and nothing is rebuilt.
+        var scoped = new Engines(context) { Sarif = engines.Sarif };
+        var named = await RunAsync(scoped, "--rider-only", "--files", "src/App/A.cs");
+        Assert.AreEqual(1, named.Exit);
+        Assert.AreEqual(Path.Combine(scoped.Root, "src", "App", "App.csproj"), scoped.Requests.Single(Engines.IsBuildInPlace).Arguments[1]);
+        Assert.Contains("--include=src/App/A.cs", scoped.Inspect.Arguments.ToArray());
+        Assert.IsFalse(scoped.Requests.Any(Engines.IsRebuild));
+        Assert.Contains("\n  files              src/App/A.cs  ·  built: src/App/App.csproj\n", named.Output);
+        Assert.DoesNotContain("src/Lib/C.cs", named.Output);
+        Assert.EndsWith("\nFAIL  0 errors, 1 warning from Rider; the build was not run (--rider-only)\n", named.Output);
+    }
+
+    [TestMethod]
+    public async Task RiderOnly_ProjectsOneEngineJudges_AreReadFromTheBuildInPlaceAsWithoutIt()
+    {
+        // The solution lists Demo but does not build it, and its build compiles Lib, which it does not list.
+        Engines Solution()
+        {
+            var engines = new Engines(context);
+            engines.Write("App.slnx", """<Solution><Project Path="src/App/App.csproj" /><Project Path="samples/Demo/Demo.csproj"><Build Project="false" /></Project></Solution>""");
+            engines.Write("samples/Demo/Demo.csproj", "<Project />");
+            engines.Started = _ => ["src/App/App.csproj", "src/Lib/Lib.csproj"];
+            return engines;
+        }
+        var engines = Solution();
+        var result = await RunAsync(engines, "--rider-only", "--gate", "-c", "Release");
+
+        Assert.AreEqual(0, result.Exit);
+        Assert.Contains("--exclude=samples/Demo/**", engines.Inspect.Arguments.ToArray());
+        Assert.Contains("\n  Neither engine judged samples/Demo/Demo.csproj: the solution's build skips it", result.Output);
+        Assert.Contains("\n  Rider never inspects src/Lib/Lib.csproj: the build compiles it, but the solution does not list it", result.Output);
+        // jb reads Lib in Release, which the solution's build does not compile it in: it is built in place in that one, too.
+        CollectionAssert.AreEqual(new[] { Path.Combine(engines.Root, "App.slnx"), Path.Combine(engines.Root, "src", "Lib", "Lib.csproj") },
+            engines.Requests.Where(Engines.IsBuildInPlace).Select(request => request.Arguments[1]).ToArray());
+        Assert.IsFalse(engines.Requests.Any(request => Engines.IsRebuild(request) || Engines.IsClean(request)));
+
+        // Built on its own in Release, Lib can stop at a warning that the solution's build, which compiles it in its
+        // default configuration, lets pass. That is no failure of the caller's build. As without the option, Lib is
+        // then built for jb with warnings left as warnings and removed afterwards, and a note says so.
+        var strict = Solution();
+        strict.StopsAtAWarning = true;
+        strict.StopsOnlyIn = "Lib.csproj";
+        var cleaned = await RunAsync(strict, "--rider-only", "--gate", "-c", "Release");
+        Assert.AreEqual(0, cleaned.Exit, cleaned.Error);
+        Assert.Contains("\n  This command built src/Lib/Lib.csproj in place in Release with warnings left as warnings, for jb to read, and removed those outputs afterwards with `dotnet clean`.\n", cleaned.Output);
+        CollectionAssert.AreEqual(new[] { false, false, true }, strict.Requests.Where(Engines.IsBuildInPlace).Select(Engines.LeavesWarnings).ToArray());
+        var clean = strict.Requests.Single(Engines.IsClean);
+        CollectionAssert.AreEqual(new[] { "clean", Path.Combine(strict.Root, "src", "Lib", "Lib.csproj") }, clean.Arguments.Take(2).ToArray());
+        Assert.IsFalse(strict.Requests.Any(Engines.IsRebuild));
+    }
+
+    [TestMethod]
+    public async Task RiderOnly_ARestoreOrABuildInPlaceThatFails_IsNoResultAndNothingIsBuiltWithWarningsLeftAsWarnings()
+    {
+        // The option is for a build that has just succeeded, and a build in place that fails says it has not: no
+        // result, no second build with warnings left as warnings, nothing to clean, and jb does not start.
+        var broken = new Engines(context) { BuildInPlaceExit = 1 };
+        var failed = await RunAsync(broken, "--gate", "--rider-only");
+        Assert.AreEqual(2, failed.Exit);
+        Assert.AreEqual("", failed.Output);
+        Assert.Contains("error [build-failed]", failed.Error);
+        Assert.Contains("`dotnet build` in place failed (exit 1), so the solution's own build does not succeed here. --rider-only is for a caller whose own build, "
+            + "with warnings as errors, has just succeeded, and it leaves no warning a warning to get past a failure: "
+            + "run `ref warnings` without --rider-only to list the build's findings.", failed.Error);
+        Assert.Contains("the build in place broke", failed.Error);
+        Assert.DoesNotContain("PASS", failed.Error);
+        CollectionAssert.AreEqual(new[] { false }, broken.Requests.Where(Engines.IsBuildInPlace).Select(Engines.LeavesWarnings).ToArray());
+        Assert.IsFalse(broken.Requests.Any(request => Engines.IsRebuild(request) || Engines.IsInspection(request) || Engines.IsClean(request)));
+        Assert.IsEmpty(Directory.EnumerateFileSystemEntries(Path.Combine(broken.Cache, "runs")));
+
+        using var json = JsonDocument.Parse((await RunAsync(new Engines(context) { BuildInPlaceExit = 1 }, "--rider-only", "--json")).Output);
+        Assert.AreEqual(("error", "build-failed"),
+            (json.RootElement.GetProperty("kind").GetString(), json.RootElement.GetProperty("data").GetProperty("code").GetString()));
+
+        // A warning that a project treats as an error stops its build in place as well. The run ends at the first
+        // project that fails: the default run builds it once more with warnings left as warnings and lists the warning.
+        var strict = new Engines(context) { StopsAtAWarning = true, StopsOnlyIn = "App.csproj" };
+        var stopped = await RunAsync(strict, "--rider-only", "--files", "src/App/A.cs", "src/Lib/C.cs");
+        Assert.AreEqual(2, stopped.Exit);
+        Assert.Contains("error [build-failed]", stopped.Error);
+        Assert.Contains("error CS0168: The variable 'x' is declared but never used", stopped.Error);
+        CollectionAssert.AreEqual(new[] { Path.Combine(strict.Root, "src", "App", "App.csproj") },
+            strict.Requests.Where(Engines.IsBuildInPlace).Select(request => request.Arguments[1]).ToArray());
+        Assert.IsFalse(strict.Requests.Any(request => Engines.LeavesWarnings(request) || Engines.IsInspection(request) || Engines.IsClean(request)));
+        var listed = new Engines(context) { StopsAtAWarning = true, StopsOnlyIn = "App.csproj" };
+        Assert.AreEqual(0, (await RunAsync(listed, "--files", "src/App/A.cs", "src/Lib/C.cs")).Exit);
+        CollectionAssert.AreEqual(new[] { false, true, false }, listed.Requests.Where(Engines.IsBuildInPlace).Select(Engines.LeavesWarnings).ToArray());
+
+        // The same for the restore, which a build that has just succeeded ran without a failure.
+        var unrestored = new Engines(context) { StopsAtAWarning = true };
+        var offline = await RunAsync(unrestored, "--rider-only");
+        Assert.AreEqual(2, offline.Exit);
+        Assert.AreEqual("", offline.Output);
+        Assert.Contains("error [restore-failed]", offline.Error);
+        Assert.Contains("dotnet restore failed (exit 1), so the solution's own build does not succeed here. --rider-only is for a caller whose own build", offline.Error);
+        Assert.Contains("run `ref warnings` without --rider-only to list the build's findings.", offline.Error);
+        Assert.Contains("NU1510", offline.Error);
+        CollectionAssert.AreEqual(new[] { false }, unrestored.Requests.Where(Engines.IsRestore).Select(Engines.LeavesWarnings).ToArray());
+        Assert.IsFalse(unrestored.Requests.Any(request => request.Arguments[0] == "build" || Engines.IsInspection(request)));
+    }
+
+    [TestMethod]
     public async Task Help_DescribesTheCommand()
     {
         var help = await Fixtures.RunCliAsync(context, "warnings", "--help");
         Assert.AreEqual(0, help.Exit);
-        foreach (var option in new[] { "--files", "--gate", "--all", "--configuration", "--json" }) Assert.Contains(option, help.Output);
+        foreach (var option in new[] { "--files", "--gate", "--all", "--rider-only", "--configuration", "--json" }) Assert.Contains(option, help.Output);
         // What a solution that treats warnings as errors gets, and which cache folder belongs to a checkout.
         var text = string.Join(' ', help.Output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         Assert.Contains("A warning is listed as a warning also where the solution treats warnings as errors", text);
@@ -1068,6 +1289,11 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("Rider's suggestions are listed only with --all; without it, and with --gate, none is printed.", text);
         Assert.Contains("Print only what fails, one finding per line in a fixed order, and no suggestions", text);
         Assert.Contains("Also list Rider's suggestions, which never fail; without it they are not listed. Not with --gate.", text);
+        // What --rider-only leaves out, whom it is for, and what a build that fails means with it.
+        Assert.Contains("Run Rider's inspections alone, without the rebuild that lists the build's warnings and errors. For a solution whose own build, "
+            + "with warnings as errors, has just succeeded; the report says that the build was not run.", text);
+        Assert.Contains("With --rider-only the rebuild that lists the build's warnings does not run: the report holds Rider's findings alone and says that the build was not run.", text);
+        Assert.Contains("When that restore or build fails, the command exits 2 and builds nothing with warnings left as warnings; run it without --rider-only to list the build's findings.", text);
         Assert.Contains("An ID in a project's NoWarn is hidden from both engines, so no finding has it.", text);
         Assert.Contains("A project that the solution lists but does not build is skipped by jb as well, and one that the build compiles but the "
             + "solution does not list is never inspected by Rider; the header names both.", text);
