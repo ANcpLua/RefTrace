@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
@@ -224,7 +225,7 @@ internal static class CallGraphBuilder
         return new(sourcePaths, assemblies, totalBodies, methods, typeParents, entryPoints, userStrings);
     }
 
-    public static bool TryResolveMethodId(MetadataReader reader, MetadataNames names, EntityHandle handle, out MethodId id)
+    public static bool TryResolveMethodId(MetadataReader reader, MetadataNames names, EntityHandle handle, [NotNullWhen(true)] out MethodId? id)
     {
         if (handle.Kind == HandleKind.MethodSpecification)
             handle = reader.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
@@ -242,7 +243,7 @@ internal static class CallGraphBuilder
             var member = reader.GetMemberReference((MemberReferenceHandle)handle);
             if (member.GetKind() != MemberReferenceKind.Method)
             {
-                id = default!;
+                id = null;
                 return false;
             }
             var sig = member.DecodeMethodSignature(names, null);
@@ -250,7 +251,7 @@ internal static class CallGraphBuilder
                 string.Join(",", sig.ParameterTypes));
             return true;
         }
-        id = default!;
+        id = null;
         return false;
     }
 }

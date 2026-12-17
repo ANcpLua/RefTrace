@@ -471,7 +471,7 @@ public static class LayersInspector
                 {
                     callStack.Push((current, edgeIndex + 1));
                     var next = neighbors[edgeIndex];
-                    if (!indexByNode.ContainsKey(next))
+                    if (!indexByNode.TryGetValue(next, out var nextNodeIndex))
                     {
                         indexByNode[next] = lowlink[next] = nextIndex++;
                         tarjanStack.Push(next);
@@ -480,7 +480,7 @@ public static class LayersInspector
                     }
                     else if (onStack.Contains(next))
                     {
-                        lowlink[current] = Math.Min(lowlink[current], indexByNode[next]);
+                        lowlink[current] = Math.Min(lowlink[current], nextNodeIndex);
                     }
                 }
                 else
