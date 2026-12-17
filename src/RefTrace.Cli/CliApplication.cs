@@ -46,7 +46,7 @@ public static partial class CliApplication
         {
             var graph = await ReadGraphAsync(parse.GetValue(assetsFile)!, parse.GetValue(assetsTarget), token).ConfigureAwait(false);
             return (graph, 0, RenderGraph(graph));
-        }, output, error, parse.GetValue(plain)));
+        }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(assets);
 
         var (packagesCommand, packagesFile, packagesTarget) = GraphCommand("packages", "List resolved packages.");
@@ -76,7 +76,7 @@ public static partial class CliApplication
                     .Concat((p.RuntimeAssets ?? []).Select(a => "  runtime: " + a)));
             if (assetPaths && !report.AnalyzerAssetsRecorded) lines = lines.Append(AnalyzerAssetsNotRecorded);
             return (report, 0, string.Join(Environment.NewLine, lines));
-        }, output, error, parse.GetValue(plain)));
+        }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(packagesCommand);
 
         var dependency = new Argument<string>("dependency") { Description = "Exact package or project library ID (case-insensitive)." };
@@ -87,7 +87,7 @@ public static partial class CliApplication
             var trace = GraphQueries.Explain(graph, parse.GetValue(dependency)!);
             return (new WhyReport(graph.SourcePath, graph.Target, trace), trace.Found ? 0 : 1,
                 trace.Found ? RenderPath(trace.Path) : $"No dependency path to '{trace.Dependency}' in {graph.Target}.");
-        }, output, error, parse.GetValue(plain)));
+        }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(why);
 
         var (check, checkFile, checkTarget) = GraphCommand("check", "Check forbidden dependencies.");
@@ -111,7 +111,7 @@ public static partial class CliApplication
                 ? $"PASS: no forbidden dependencies in {report.Target}."
                 : string.Join(Environment.NewLine, report.Violations.Select(v =>
                     $"FAIL: {v.Dependency.Kind} {v.Dependency.Id}/{v.Dependency.Version} matches '{v.Pattern}'.{Environment.NewLine}  {RenderPath(v.Path)}")));
-        }, output, error, parse.GetValue(plain)));
+        }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(check);
 
         var assembly = new Command("assembly", "Inspect a DLL or EXE.");
@@ -198,7 +198,7 @@ public static partial class CliApplication
         {
             var report = SdkInspector.Read(await ProjectInputs.ResolveSdkAsync(parse.GetValue(sdkDirectory)!, token).ConfigureAwait(false));
             return (report, 0, $"SDK: {report.SdkDirectory}{Environment.NewLine}Native CLI payload: {report.NativeCliPayloadPresent}{Environment.NewLine}Roslyn: {report.RoslynInformationalVersion}");
-        }, output, error, parse.GetValue(plain)));
+        }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(sdk);
 
         var processes = new Command("processes", "List .NET processes.");
@@ -350,13 +350,13 @@ public static partial class CliApplication
     }
 
     private static async Task<int> ExecuteAsync<T>(bool json, string kind, Func<Task<(T Data, int ExitCode, string Text)>> operation,
-        TextWriter output, TextWriter error, bool plain = false) where T : notnull
+        TextWriter output, TextWriter error, bool plain = false, CancellationToken token = default) where T : notnull
     {
         try
         {
             var result = await operation().ConfigureAwait(false);
             if (json) WriteJson(output, kind, result.Data);
-            else if (plain) await output.WriteLineAsync(result.Text).ConfigureAwait(false);
+            else if (plain) await output.WriteLineAsync(result.Text.AsMemory(), token).ConfigureAwait(false);
             else TerminalRenderer.Render(kind, result.Data, output);
             return result.ExitCode;
         }

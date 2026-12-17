@@ -45,7 +45,7 @@ public static partial class CliApplication
                 + $"{DescribeMinimumPublishAge(report.MinimumPublishAge)}\nEvidence: {report.ReportPath}\n"
                 + string.Join(Environment.NewLine, report.Packages.Select(p => $"{p.Package}: {p.Current} -> {p.Selected ?? "unknown"} ({p.Status})"
                     + (p.PublishAge is { Result: "younger-than-minimum" } age ? $"; published {age.Published}, {age.AgeHours?.ToString(CultureInfo.InvariantCulture)} h before collection, minimum {age.MinimumHours} h" : ""))));
-        }, output, error, parse.GetValue(plain)));
+        }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(command);
     }
 
