@@ -4,8 +4,10 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RefTrace.Tests" />
     <ProjectReference Include="../RefTrace.Model/RefTrace.Model.csproj" />
     <ProjectReference Include="../RefTrace.Assets/RefTrace.Assets.csproj" />
+    <ProjectReference Include="../RefTrace.Metadata/RefTrace.Metadata.csproj" />
     <!-- The logger that `ref warnings` hands to MSBuild. The reference puts its DLL beside the tool's; this
          project reads two constants from it and never loads it. -->
     <ProjectReference Include="../RefTrace.BuildLogger/RefTrace.BuildLogger.csproj" />

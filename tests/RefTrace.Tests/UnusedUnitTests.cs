@@ -1,0 +1,210 @@
+using System.Text;
+using RefTrace.Build;
+using RefTrace.Core;
+using RefTrace.Metadata;
+
+namespace RefTrace.Tests;
+
+[TestClass]
+public sealed class UnusedUnitTests
+{
+    private static readonly IReadOnlyList<ConditionalAttributeType> JetBrainsLike =
+    [
+        new("JetBrains.Annotations", "JetBrains.Annotations.PublicAPIAttribute", "PublicAPIAttribute", "PublicAPI", ["JETBRAINS_ANNOTATIONS"]),
+        new("JetBrains.Annotations", "JetBrains.Annotations.NotNullAttribute", "NotNullAttribute", "NotNull", ["JETBRAINS_ANNOTATIONS"]),
+        new("JetBrains.Annotations", "JetBrains.Annotations.UsedImplicitlyAttribute", "UsedImplicitlyAttribute", "UsedImplicitly", ["JETBRAINS_ANNOTATIONS"])
+    ];
+
+    private static ConditionalAttributeScanner.SourceFile Source(string path, string code)
+        => new(path, new CSharpText(code));
+
+    [TestMethod]
+    public void ConditionalScanner_MatchesImportedAttributeAndReturnsLocation()
+    {
+        var file = Source("FixtureProject.cs", """
+            using System;
+            using JetBrains.Annotations;
+
+            namespace Sample;
+
+            [PublicAPI]
+            public sealed class FixtureProject
+            {
+            }
+            """);
+
+        var match = ConditionalAttributeScanner.FindFirstMatch([file], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(match);
+        Assert.AreEqual("FixtureProject.cs", match.File);
+        Assert.AreEqual(6, match.Line);
+        Assert.AreEqual("PublicAPI", match.AttributeName);
+    }
+
+    [TestMethod]
+    public void ConditionalScanner_MatchesGlobalUsingAliasAndQualifiedSyntax()
+    {
+        var globalUsings = Source("GlobalUsings.cs", "global using JetBrains.Annotations;");
+        var consumer = Source("Consumer.cs", """
+            namespace Sample;
+            public class C
+            {
+                public void M([NotNull] string x) { }
+            }
+            """);
+        var globalMatch = ConditionalAttributeScanner.FindFirstMatch([globalUsings, consumer], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(globalMatch);
+        Assert.AreEqual("Consumer.cs", globalMatch.File);
+        Assert.AreEqual("NotNull", globalMatch.AttributeName);
+
+        var qualified = Source("Qualified.cs", """
+            namespace Sample;
+            [global::JetBrains.Annotations.UsedImplicitly("reflection")]
+            public class Q { }
+            """);
+        var qualifiedMatch = ConditionalAttributeScanner.FindFirstMatch([qualified], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(qualifiedMatch);
+        Assert.AreEqual("UsedImplicitly", qualifiedMatch.AttributeName);
+
+        var aliased = Source("Aliased.cs", """
+            using JB = JetBrains.Annotations;
+            namespace Sample;
+            [JB.PublicAPI]
+            public class A { }
+            """);
+        var aliasMatch = ConditionalAttributeScanner.FindFirstMatch([aliased], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(aliasMatch);
+        Assert.AreEqual("PublicAPI", aliasMatch.AttributeName);
+
+        var msbuildUsing = Source("MsBuildUsing.cs", "[PublicAPI]\npublic class M { }");
+        var msbuildMatch = ConditionalAttributeScanner.FindFirstMatch([msbuildUsing], ["JetBrains.Annotations"], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(msbuildMatch);
+        Assert.AreEqual("PublicAPI", msbuildMatch.AttributeName);
+    }
+
+    [TestMethod]
+    public void ConditionalScanner_IgnoresCommentsStringsUnrelatedNamespacesUnusedUsingsAndIndexers()
+    {
+        var files = new[]
+        {
+            // Comment and string literal mentioning [PublicAPI]
+            Source("CommentsAndStrings.cs", """
+                using JetBrains.Annotations;
+                namespace Sample;
+                public class C
+                {
+                    // [PublicAPI]
+                    /* [UsedImplicitly] */
+                    public const string S = "[PublicAPI]";
+                }
+                """),
+            // Same short name [NotNull] from System.Diagnostics.CodeAnalysis without JetBrains.Annotations import
+            Source("DifferentNamespace.cs", """
+                using System.Diagnostics.CodeAnalysis;
+                namespace Sample;
+                public class D
+                {
+                    public static void Guard([NotNull] object? x) { }
+                }
+                """),
+            // Indexer expression and collection expression using an identifier named PublicAPI
+            Source("Expressions.cs", """
+                using JetBrains.Annotations;
+                namespace Sample;
+                public class E
+                {
+                    public int Run(int[] arr, int PublicAPI)
+                    {
+                        int[] xs = [PublicAPI];
+                        return arr[PublicAPI] + xs[0];
+                    }
+                }
+                """)
+        };
+
+        var match = ConditionalAttributeScanner.FindFirstMatch(files, [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNull(match);
+    }
+
+    [TestMethod]
+    public void ReadTargetAssets_FiltersNuGetPlaceholdersAndReadsPackageAnalyzerFiles()
+    {
+        const string assetsJson = """
+            {
+              "version": 3,
+              "targets": {
+                "net11.0": {
+                  "Placeholder.Lib/1.0.0": {
+                    "type": "package",
+                    "compile": { "lib/net11.0/Placeholder.Lib.dll": {} },
+                    "runtime": { "lib/net11.0/Placeholder.Lib.dll": {} },
+                    "analyzers": { "analyzers/dotnet/cs/_._": {} },
+                    "build": { "buildTransitive/net10.0/_._": {} }
+                  },
+                  "Analyzer.Only/2.0.0": {
+                    "type": "package"
+                  }
+                }
+              },
+              "libraries": {
+                "Placeholder.Lib/1.0.0": {
+                  "type": "package",
+                  "path": "placeholder.lib/1.0.0",
+                  "files": ["lib/net11.0/Placeholder.Lib.dll", "analyzers/dotnet/cs/_._", "buildTransitive/net10.0/_._"]
+                },
+                "Analyzer.Only/2.0.0": {
+                  "type": "package",
+                  "path": "analyzer.only/2.0.0",
+                  "files": ["analyzers/dotnet/cs/Analyzer.Only.dll"]
+                }
+              },
+              "packageFolders": { "/tmp/packages/": {} },
+              "projectFileDependencyGroups": { "net11.0": ["Placeholder.Lib >= 1.0.0", "Analyzer.Only >= 2.0.0"] }
+            }
+            """;
+
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(assetsJson));
+        var snapshot = AssetsInspector.ReadTargetAssets(stream, "/fixture/project.assets.json", "net11.0");
+
+        Assert.HasCount(1, snapshot.PackageFolders);
+        Assert.AreEqual("/tmp/packages/", snapshot.PackageFolders[0]);
+
+        var placeholder = snapshot.Packages["Placeholder.Lib"];
+        Assert.IsEmpty(placeholder.AnalyzerAssets);
+        Assert.IsEmpty(placeholder.PackageAnalyzerFiles);
+        Assert.IsEmpty(placeholder.BuildAssets);
+        Assert.HasCount(1, placeholder.CompileAssets);
+
+        // Even when RestoreEnableAnalyzerAssets was off, PackageAnalyzerFiles detects real analyzer DLLs from libraries[].files.
+        var analyzer = snapshot.Packages["Analyzer.Only"];
+        Assert.HasCount(1, analyzer.PackageAnalyzerFiles);
+        Assert.AreEqual("analyzers/dotnet/cs/Analyzer.Only.dll", analyzer.PackageAnalyzerFiles[0]);
+    }
+
+    [TestMethod]
+    public void PackageUsageOutcome_UnionDistinguishesUsedNonCodeUnusedAndDefault()
+    {
+        PackageUsageOutcome direct = new DirectAssemblyUsage(["Foo"]);
+        PackageUsageOutcome nonCode = new NonCodePackageUsage("analyzer", "analyzers/dotnet/cs/A.dll");
+        PackageUsageOutcome unused = new UnusedPackageUsage("unused");
+
+        Assert.IsTrue(direct.CountsAsUsed);
+        Assert.IsTrue(direct.IsCodeUsed);
+        Assert.IsTrue(nonCode.CountsAsUsed);
+        Assert.IsFalse(nonCode.IsCodeUsed);
+        Assert.IsFalse(unused.CountsAsUsed);
+        Assert.IsFalse(unused.IsCodeUsed);
+
+        PackageUsageOutcome empty = default;
+        Assert.ThrowsExactly<InvalidOperationException>(() => _ = empty.CountsAsUsed);
+        Assert.ThrowsExactly<InvalidOperationException>(() => _ = empty.IsCodeUsed);
+        Assert.ThrowsExactly<InvalidOperationException>(() => _ = empty.ShortEvidence);
+    }
+
+    [TestMethod]
+    public void RangeMinimum_ParsesNuGetVersionRanges()
+    {
+        Assert.AreEqual("8.0.1", ReleaseCatalog.RangeMinimum("[8.0.1, )"));
+        Assert.AreEqual("1.2.3", ReleaseCatalog.RangeMinimum(">= 1.2.3"));
+        Assert.IsNull(ReleaseCatalog.RangeMinimum(""));
+    }
+}

@@ -17,6 +17,7 @@ flowchart TD
     CLI --> Build[Build: project inputs, publish audit, engines]
     Build --> Model
     Build --> Assets
+    Build --> Metadata
     Build -. hands to MSBuild .-> Logger[BuildLogger: MSBuild logger]
 ```
 
@@ -64,8 +65,14 @@ reads the grammar that says why one stays and when it can go, `SuppressionScope`
 `SuppressionBaseline` asks Git which ones the branch added since its merge base with the default branch.
 `OutdatedInspector` asks `dotnet list package`, `dotnet package search` and Microsoft's release index
 (`DotNetReleases`) and compares versions through `ReleaseCatalog`. `CleanupInspector` hands `jb cleanupcode`
-the named files and asks Git which other files changed. `MachineHost` is what the three commands take from
-the machine: processes, the cache folder, the Rider installation and the release index; tests replace it.
+the named files and asks Git which other files changed. `UnusedInspector` combines MSBuild evaluations,
+`AssetsInspector.ReadTargetAssets`, `LayersInspector`, `AssemblyUsageInspector` (which detects PE references,
+dynamic-loading caveats and `[Conditional]` attribute types via `System.Reflection.Metadata` without Roslyn),
+and `ConditionalAttributeScanner` (over `CSharpText`) to classify direct references via the C# 15
+`PackageUsageOutcome` union and report dead packages, dead CPM `<PackageVersion>` entries, over-scoped shared
+`.props` references, helper-library fan-out bloat, and SDK/transitive bloat. `MachineHost` is what the solution
+commands take from the machine: processes, the cache folder, the Rider installation and the release index; tests
+replace it.
 
 ## Report serialization and usage analysis
 
@@ -91,6 +98,7 @@ fails on any warning or error of the build or of Rider.
 | Does this configured app publish with Native AOT? | Explicit SDK publish | That command's SDK, RID, output, compiler diagnostics and exit status |
 | Which warnings do the build and Rider report? | The warning and error events of a full rebuild into a separate folder, and InspectCode's SARIF report | The findings of that SDK, that jb version and the repository's settings for the files on disk; not what another jb version or a machine's personal Rider settings would show |
 | Which pinned versions are behind? | `dotnet list package --outdated`, `dotnet package search`, Microsoft's .NET release index | What those sources listed at that moment for the versions the repository pins; not whether a newer version works |
+| Which NuGet dependencies are dead, over-scoped, leaking via helper fan-out, or bloated? | MSBuild evaluation, `project.assets.json`, PE/IL metadata (`LayersInspector`, `AssemblyUsageInspector`), and compiled C# files (`CSharpText`) | Static references, verified `[Conditional]` attribute usages, non-IL asset classifications, reachability across helper libraries, and `ref why` chains; dynamic loading is flagged as a caveat rather than guessed |
 
 An `IsAotCompatible` declaration is not a publish result. No matching reflection call is
 not proof of no reflection. A native executable is not automatically a .NET Native AOT

@@ -52,6 +52,8 @@ ref outdated path/to/App.slnx --json
 ref cleanup src/App/Program.cs --solution path/to/App.slnx
 ref suppressions path/to/App.slnx --gate -c Release
 ref suppressions --measure --json
+ref unused path/to/App.slnx -c Release
+ref unused --gate -c Release --json
 ```
 
 The default terminal view uses Spectre.Console tables, trees and status panels. ANSI is
@@ -65,8 +67,8 @@ match case-sensitively and use metadata names, including `+` for nesting and a b
 followed by the generic parameter count.
 
 `ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
-The document is written with line feeds on every platform. `ref warnings`, `ref outdated`, `ref cleanup` and
-`ref suppressions` print their text reports the same way.
+The document is written with line feeds on every platform. `ref warnings`, `ref outdated`, `ref cleanup`,
+`ref suppressions` and `ref unused` print their text reports the same way.
 
 `--seconds` and `--timeout` accept a decimal point in every locale, as well as the local
 decimal separator. For example, under `de_AT`, `0.25` and `0,25` both mean a quarter
@@ -771,13 +773,64 @@ apply `generated`, `silences` and `silenced` (`code`, `path`, `line`, `level`, `
 text next to it is no annotation, `scope` (`place`, `file`, `files` or `project`) and `narrower`, and `new`
 (`added` or `reason`).
 
+`unused` inspects existing restore (`project.assets.json`) and build outputs across a `.slnx`, `.sln`, project, or
+folder without loading target assemblies or using Roslyn; `--build` runs `dotnet build` first, `-c` selects the
+configuration, and `-f` restricts inspection to one target framework.
+
+* **Provenance.** MSBuild evaluation (`-getProperty` / `-getItem` for `PackageReference`, `GlobalPackageReference`,
+  `PackageVersion`, `ProjectReference`, `Compile`, and `Using`) distinguishes project-declared references,
+  shared repository `.props`/`.targets` references, and SDK-injected references (including `MSTest.Sdk`'s
+  `Sdk="MSTest"` items, which do not set `IsImplicitlyDefined`, and external `DefiningProjectFullPath` files).
+  NuGet placeholder entries (`_._`) are filtered out of compile, analyzer, build, and runtime asset lists.
+* **Code and `[Conditional]` attribute usage.** Each compiled output assembly is inspected with `PEReader`/
+  `MetadataReader` (`AssemblyUsageInspector`) and `LayersInspector` for static `AssemblyRef`s, assembly/module
+  custom attributes, type forwarders, and type/IL edges. A package also counts as used when a compiled assembly
+  references a transitive sub-package that the package exclusively provides, shares its package-family prefix, or
+  wraps as a metapackage. For compile-time-stripped `[Conditional]` attribute packages (such as
+  `JetBrains.Annotations`), RefTrace inspects the package's compile DLL metadata for public `Attribute` types
+  carrying `[System.Diagnostics.ConditionalAttribute]` and verifies namespace-qualified or imported attribute
+  applications in the project's compiled C# files with `CSharpText` (ignoring comments, strings, unused `using`s,
+  indexers, and same-name attributes from unrelated namespaces).
+* **Honest non-IL classifications.** Before reporting a package unused, RefTrace classifies active Roslyn
+  analyzers (`analyzer`, reading both target `analyzers` and `libraries[].files` when `RestoreEnableAnalyzerAssets`
+  is off), functional `build/` / `buildTransitive/` / `buildMultiTargeting/` props and targets (`build-assets`,
+  ignoring empty or `NETStandardCompatError_*`-only TFM warning shells), `GeneratePathProperty="true"`,
+  `contentFiles/` (`content-files`), native/compile-less runtime providers (`runtime-only`), explicit non-CPM
+  transitive version pins (`transitive-pin`), and non-private dependencies of explicitly packable projects
+  (`packable-dependency`, checking explicit `<IsPackable>true</IsPackable>` or `<GeneratePackageOnBuild>true</GeneratePackageOnBuild>`
+  rather than `Microsoft.NET.Sdk`'s default). When an assembly contains static dynamic-loading calls
+  (`ReflectionInspector`), unused findings include a `dynamicLoadingNote` caveat.
+* **Four finding classes.**
+  1. `unused-package` and `unused-cpm-version`: dead project or shared-props `<PackageReference>` /
+     `<GlobalPackageReference>` (including direct references already pinned by `CentralPackageTransitivePinningEnabled`),
+     and `<PackageVersion>` entries in repo `Directory.Packages.props` files referenced by zero projects (respecting
+     active transitive pins under `CentralPackageTransitivePinningEnabled=true` and scanning unlisted `.csproj` files
+     under the CPM folder).
+  2. `over-scoped-package`: shared repo `.props` `<PackageReference>` injected into `N >= 2` projects where
+     `0 < K < N` use it (`GlobalPackageReference` is treated as repo-wide when active).
+  3. `fan-out-bloat`: non-`PrivateAssets="all"` `<PackageReference>` in a non-packable library (`K >= 2` direct
+     downstream projects with `ReferenceOutputAssembly != false`) whose referencing library types and callers in
+     `LayersInspector` are reached by only 1 of `K` downstream projects, with exact leaked transitive packages and
+     `GraphQueries.Explain` `why` paths.
+  4. `sdk-profile-bloat` and `transitive-bloat`: separates `sdkInjected` packages, flags
+     `<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`, telemetry (`Microsoft.ApplicationInsights*`,
+     `Microsoft.Testing.Extensions.Telemetry`), Fakes (`Microsoft.QualityTools.Testing.Fakes`,
+     `Microsoft.Testing.Extensions.Fakes`), and OS-specific transitive packages (`System.Windows.*`,
+     `System.Security.Permissions`, etc.) in platform-neutral targets as failing, and lists older-TFM transitive
+     assets (e.g. `net8.0` in `net11.0`) as advisory (`fails: false`) with exact `why` chains.
+
+`unused` exits 2 with `restore-required`, `build-required`, `evaluation-failed`, `build-failed`, or
+`mismatched-assets` when required artifacts are missing or unreadable. Otherwise it exits 1 when any finding has
+`fails: true`, else 0. Its JSON `data` has `solution`, `root`, `verdict` (`pass` or `fail`), `gate`,
+`configuration`, `framework`, `projectsInspected`, `counts`, `findings`, `classified`, `sdkInjected`, and `notes`.
+
 Exit codes:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, or no suppression that fails |
-| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` forbidden categories, `shapes` hazards matching `--fail-on`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, or a suppression that fails |
-| 2 | Invalid input, unsupported artifact, failed restore, ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup` or `suppressions` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
+| 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, no suppression that fails, or no failing dependency finding from `unused` |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` forbidden categories, `shapes` hazards matching `--fail-on`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, a suppression that fails, or a failing dependency finding from `unused` |
+| 2 | Invalid input, unsupported artifact, failed restore, missing build output (`build-required`), ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup`, `suppressions` or `unused` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
 events and at least one assembly identity. Partial observations are returned with exit 2.
@@ -928,14 +981,14 @@ Every structured report has an envelope:
 ```
 
 Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
-`versions`, `update`, `review`, `reflection`, `layers`, `effects`, `shapes`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, and `error`. Consumers should check
+`versions`, `update`, `review`, `reflection`, `layers`, `effects`, `shapes`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, `unused`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not
 a stable machine-readable identifier. Optional `input` identifies the input that failed;
 `candidates` contains valid project, framework or SDK choices. Codes include
 `invalid-argument`, `file-not-found`, `path-not-found`, `directory-not-found`,
 `project-not-found`, `invalid-solution`, `ambiguous-project`, `ambiguous-target`, `target-not-found`,
-`restore-required`, `mismatched-assets`, `restore-failed`, `evaluation-failed`,
+`restore-required`, `build-required`, `mismatched-assets`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
 `package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`,
 `invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
@@ -985,9 +1038,9 @@ Layout:
 * `RefTrace.Assets`: NuGet restore-file adapter, and the package source and `.nupkg` reader of `ref api`.
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.
 * `RefTrace.Build`: project/SDK selection, bounded process capture, publish execution and compiler evidence,
-  the two engines of `warnings` with the parsers of their output, the checks of `outdated` and `cleanup`, and the
+  the two engines of `warnings` with the parsers of their output, the checks of `outdated` and `cleanup`, the
   reader, the measuring build, the annotations, the comparison with the default branch and the scopes of
-  `suppressions`.
+  `suppressions`, and the dependency-hygiene analysis of `unused`.
 * `RefTrace.BuildLogger`: the MSBuild logger that `warnings` hands to the build it runs. It targets
   `netstandard2.0`, because the SDK that the judged solution pins loads it, and it compiles against
   `Microsoft.Build.Framework` without shipping it. The tool reads two constants from it and never loads it.

@@ -81,6 +81,19 @@ public static class ReleaseCatalog
         return from.Revision != to.Revision ? "revision" : "prerelease";
     }
 
+    // The lower bound of a NuGet version range (such as "[8.0.1, )" or ">= 8.0.1"), or null when none can be read.
+    public static string? RangeMinimum(string? requested)
+    {
+        if (string.IsNullOrWhiteSpace(requested)) return null;
+        var trimmed = requested.Trim();
+        if (VersionRange.TryParse(trimmed, out var range) && range.MinVersion is { } min)
+            return min.ToNormalizedString();
+        var space = trimmed.LastIndexOf(' ');
+        if (space >= 0 && NuGetVersion.TryParse(trimmed[(space + 1)..].Trim(), out var parsed))
+            return parsed.ToNormalizedString();
+        return null;
+    }
+
     private static bool Counts(SemanticVersion candidate, SemanticVersion installed, bool prerelease)
         => !candidate.IsPrerelease || prerelease || installed.IsPrerelease;
 }

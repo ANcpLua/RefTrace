@@ -68,7 +68,9 @@ public sealed class JsonEnvelopeTests
             typeof(ReportEnvelope<ShapesReport>),
             typeof(ReportEnvelope<AotInspectionReport>), typeof(ReportEnvelope<AotPublishReport>),
             typeof(ReportEnvelope<PackageReleaseReport>), typeof(ReportEnvelope<ReviewReport>),
-            typeof(ReportEnvelope<ToolUpdateReport>), typeof(ReportEnvelope<WarningsReport>)
+            typeof(ReportEnvelope<ToolUpdateReport>), typeof(ReportEnvelope<WarningsReport>),
+            typeof(ReportEnvelope<OutdatedReport>), typeof(ReportEnvelope<CleanupReport>),
+            typeof(ReportEnvelope<SuppressionsReport>), typeof(ReportEnvelope<UnusedReport>)
         ];
         foreach (var envelopeType in envelopeTypes)
         {

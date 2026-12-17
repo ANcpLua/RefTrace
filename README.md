@@ -7,6 +7,8 @@ runs nothing from the code it inspects. When the evidence does not support a con
 warning and error with the engine that reports it. `ref outdated` lists newer versions of everything a
 repository pins, and `ref cleanup` runs Rider's cleanup on the files you name and no others. `ref suppressions`
 lists every suppression of a solution with what it silences, and says which can go and where each belongs.
+`ref unused` finds dead `<PackageReference>` and CPM `<PackageVersion>` entries, over-scoped shared
+`Directory.Build.props` references, helper-library fan-out bloat, and SDK-injected or transitive bloat across a solution.
 
 It is made for coding agents and scripts first: every command has `--json` output with a versioned schema, typed
 error codes and a meaningful exit code. In a terminal, people get tables and trees.
@@ -55,6 +57,7 @@ dotnet tool install RefTrace
 | Which packages, local tools, MSBuild SDKs and .NET SDK have a newer version, and is jb at Rider's version? | `ref outdated [solution] [--prerelease]` | `dotnet list package --outdated`, the package sources, Microsoft's .NET release index, the installed Rider |
 | How do I apply Rider's code style to the files I changed, and only to them? | `ref cleanup <file>... [--solution <solution>] [--profile <name>] [-c <configuration>]` | `jb cleanupcode` on the named files; Git says whether another file changed meanwhile |
 | What does each suppression silence, which can go, and where does each belong? | `ref suppressions [solution] [--gate] [--measure] [--online] [-c <configuration>]` | one build that writes the compiler's SARIF log; with `--measure` the build and `jb inspectcode` in a copy without the ReSharper comments and lowered rule keys |
+| Which NuGet packages are dead, over-scoped, leaking through helper libraries, or bloated? | `ref unused [solution] [--gate] [-c <configuration>] [-f <framework>] [--build]` | MSBuild evaluation, `project.assets.json`, PE/IL metadata (`layers`), and C# source scanning for `[Conditional]` attributes; exit 1 on actionable findings |
 
 `[input]` is a project, a `.slnx` solution with one .NET project, a directory with one project, or a restored assets
 file; leave it out for the current directory. RefTrace asks MSBuild where the project keeps its assets. It does not
@@ -78,7 +81,7 @@ apply the failing `input` and the valid `candidates` to choose from. The
 | Exit code | Meaning |
 | --- | --- |
 | `0` | The inspection completed, the dependency path exists, or the policy passed |
-| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, `layers` found a boundary violation or cycle under `--cycles`, `effects` found a forbidden effect, `shapes` matched a `--fail-on` hazard, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, another file changed while `cleanup` ran, or `suppressions` lists one that fails |
+| `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, `layers` found a boundary violation or cycle under `--cycles`, `effects` found a forbidden effect, `shapes` matched a `--fail-on` hazard, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, another file changed while `cleanup` ran, `suppressions` lists one that fails, or `unused` lists a failing dependency finding |
 | `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, and for `suppressions --online` when an issue could not be checked, with what the others found in the report |
 
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;
@@ -127,6 +130,8 @@ agents that read that file), for example:
   something and says why it stays and when it can go.
 - Before you raise a version by hand, see everything that is behind: `ref outdated` lists packages, local
   tools, MSBuild SDKs and the .NET SDK, and exits with 0 when nothing is.
+- Catch dead, over-scoped, fan-out, and bloated NuGet dependencies across a solution:
+  `ref unused --gate -c Release` exits with 0 when none are found.
 - Exit code 2 means RefTrace reached no conclusion. Report that and fix the input it names.
 ```
 
@@ -505,6 +510,42 @@ The gate fails closed: no suppression of these forms passes it unexamined.
   sorted by path, line and ID, then the kept ones, new ones first, as `kept refactor`, `kept unavoidable` or `kept fixture`, one
   line for each class it named, and `PASS` or `FAIL`. Exit code 1 means one fails, 2 that the build failed or,
   with `--online`, an issue could not be checked.
+
+Find dead, over-scoped, fan-out, and bloated NuGet dependencies:
+
+```sh
+ref unused
+ref unused MyApp.slnx -c Release
+ref unused MyApp.slnx --gate -c Release
+ref unused MyApp.slnx --build --json
+```
+
+`unused` inspects existing restore (`project.assets.json`) and build outputs read-only across a `.slnx`, `.sln`,
+project, or folder (pass `--build` to run `dotnet build` first; `-c` selects the configuration and `-f` restricts to
+one target framework). It checks four classes of dependency waste without loading assemblies or depending on Roslyn:
+
+- **`unused-package` and `unused-cpm-version`**: direct `<PackageReference>` items with zero IL/attribute/conditional-attribute
+  usage and no active analyzer, functional MSBuild target, `contentFiles`, native/runtime-only, explicit packable, or
+  non-CPM transitive-pin role; and `<PackageVersion>` entries in `Directory.Packages.props` referenced by zero projects
+  (respecting active transitive pins when `CentralPackageTransitivePinningEnabled` is `true`).
+- **`over-scoped-package`**: shared `Directory.Build.props` `<PackageReference>` items injected into N projects where
+  fewer than N actually use them. Compile-time-stripped `[Conditional]` attribute packages (such as `JetBrains.Annotations`)
+  are detected in package metadata and verified against each project's compiled C# source files so real consumers are counted
+  accurately.
+- **`fan-out-bloat`**: non-`PrivateAssets="all"` `<PackageReference>` items in a non-packable helper library whose
+  referencing types and callers (via `layers` metadata/IL reachability) are only reached by 1 of K direct downstream
+  projects, reporting the exact library types, leaked transitive packages, and `ref why` path.
+- **`sdk-profile-bloat` and `transitive-bloat`**: separates SDK-injected packages (such as `MSTest.Sdk` and
+  `ANcpLua.NET.Sdk`) from project declarations, flags broad profiles (`<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`)
+  and actionable transitive bloat (`Microsoft.ApplicationInsights*`, `Microsoft.Testing.Extensions.Telemetry`,
+  `Microsoft.QualityTools.Testing.Fakes`, and OS-specific packages such as `System.Windows.*` or `System.Security.Permissions`
+  in platform-neutral targets) with their `ref why` chains, and lists older-TFM transitive assets (such as `net8.0` in
+  `net11.0`) as advisory without failing `--gate`.
+
+Non-IL packages (`analyzer`, `build-assets`, `content-files`, `runtime-only`, `transitive-pin`, `packable-dependency`,
+`conditional-attribute`) are classified transparently with their asset evidence and never reported as false-positive
+unused. Exit code 0 means no failing findings, 1 that failing findings exist, and 2 that required restore/build
+artifacts are missing or evaluation failed.
 
 Check Native AOT, and see what an installed SDK contains:
 

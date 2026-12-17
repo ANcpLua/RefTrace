@@ -98,6 +98,7 @@ public sealed class CliTests(TestContext context)
     [DataRow("outdated", "--prereleases")]
     [DataRow("cleanup", "--nope")]
     [DataRow("suppressions", "--nope")]
+    [DataRow("unused", "--nope")]
     [DataRow("api", "--nope")]
     [DataRow("sdk", "--nope")]
     [DataRow("review", "--nope")]
@@ -239,7 +240,7 @@ public sealed class CliTests(TestContext context)
         Assert.Contains("Usage: ref <command>", result.Output);
         Assert.Contains("Details: ref help <command>", result.Output);
         Assert.DoesNotContain("RefTrace.Cli", result.Output);
-        Assert.IsLessThanOrEqualTo(30, result.Output.Split('\n').Length);
+        Assert.IsLessThanOrEqualTo(31, result.Output.Split('\n').Length);
     }
 
     [TestMethod]
