@@ -49,8 +49,8 @@ internal static class ConditionalAttributeScanner
         // Pass 1: collect project-wide global usings and global aliases across all compiled files + MSBuild <Using>.
         HashSet<string> globalNamespaces = [with(StringComparer.Ordinal)];
         Dictionary<string, string> globalAliases = [with(StringComparer.Ordinal)];
-        foreach (var ns in msbuildGlobalUsings) globalNamespaces.Add(ns);
-        foreach (var pair in msbuildGlobalAliases) globalAliases[pair.Key] = pair.Value;
+        foreach (var ns in msbuildGlobalUsings) globalNamespaces.Add(StripGlobalPrefix(ns));
+        foreach (var pair in msbuildGlobalAliases) globalAliases[pair.Key] = StripGlobalPrefix(pair.Value);
 
         var fileUsings = new (HashSet<string> Namespaces, Dictionary<string, string> Aliases)[files.Count];
         for (var i = 0; i < files.Count; i++)
@@ -117,6 +117,7 @@ internal static class ConditionalAttributeScanner
 
             if (!TryReadQualifiedName(tokens, ref cursor, out var target)) continue;
             if (cursor >= tokens.Count || !tokens[cursor].Is(';')) continue;
+            target = StripGlobalPrefix(target);
 
             if (alias is not null)
             {
@@ -250,6 +251,9 @@ internal static class ConditionalAttributeScanner
     private static bool IsKeywordThatCanPrecedeAttribute(string word)
         => word is "get" or "set" or "init" or "add" or "remove" or "else" or "do" or "try" or "finally";
 
+    private static string StripGlobalPrefix(string name)
+        => name.StartsWith("global::", StringComparison.Ordinal) ? name["global::".Length..] : name;
+
     private static string StripGenericArity(string metadataFullName)
     {
         var segments = metadataFullName.Split(['.', '+']);
@@ -269,7 +273,7 @@ internal static class ConditionalAttributeScanner
         Dictionary<string, (string ShortName, IReadOnlyList<string> Conditions)> fullNameLookup,
         out (string ShortName, IReadOnlyList<string> Conditions) matched)
     {
-        var name = rawName.StartsWith("global::", StringComparison.Ordinal) ? rawName["global::".Length..] : rawName;
+        var name = StripGlobalPrefix(rawName);
 
         // 1. Direct fully-qualified match (e.g. `[JetBrains.Annotations.PublicAPI]`).
         if (fullNameLookup.TryGetValue(name, out matched)) return true;

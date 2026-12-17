@@ -663,6 +663,80 @@ public sealed class UnusedInspectorTests(TestContext context)
         Assert.IsTrue(net11Only.Findings.Any(f => f.Category == UnusedInspector.UnusedPackage && f.Package == "MultiTfm.Lib"));
     }
 
+    [TestMethod]
+    public async Task DynamicLoadingCaveat_ConditionalCpmPin_AndDirectUserTelemetry_AreHandledHonestly()
+    {
+        var repo = CreateWorkspace("dynamic-cond-telemetry");
+        WriteFile(repo, "Directory.Packages.props", """
+            <Project>
+              <PropertyGroup>
+                <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageVersion Include="Dead.Lib" Version="1.0.0" />
+                <PackageVersion Include="Orphan.Cpm" Version="1.0.0" />
+                <PackageVersion Include="Microsoft.ApplicationInsights" Version="2.23.0" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repo, "Sample.slnx", """
+            <Solution>
+              <Project Path="App/App.csproj" />
+              <Project Path="TelemetryApp/TelemetryApp.csproj" />
+            </Solution>
+            """);
+        WriteFile(repo, "App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Dead.Lib" />
+                <PackageReference Include="Orphan.Cpm" Condition="'$(Configuration)' == 'NeverBuiltConfig'" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repo, "App/Loader.cs", """
+            using System.Reflection;
+            namespace App;
+            public static class Loader
+            {
+                public static Assembly LoadPlugin() => Assembly.Load("Dead.Lib");
+            }
+            """);
+        WriteFile(repo, "TelemetryApp/TelemetryApp.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Microsoft.ApplicationInsights" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repo, "TelemetryApp/Tracker.cs", """
+            using System;
+            namespace TelemetryApp;
+            public static class Tracker
+            {
+                public static Type Marker() => typeof(Fake.Annotations.PublicAPIAttribute);
+            }
+            """);
+
+        await BuildSolutionAsync(repo, "Sample.slnx");
+        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), IsolatedHost(repo), context.CancellationToken);
+
+        Assert.AreEqual("fail", report.Verdict);
+
+        // 1. Unused package in an assembly calling Assembly.Load surfaces a DynamicLoadingNote caveat.
+        var deadFinding = report.Findings.Single(f => f.Category == UnusedInspector.UnusedPackage && f.Package == "Dead.Lib");
+        Assert.IsNotNull(deadFinding.DynamicLoadingNote);
+        Assert.Contains("System.Reflection.Assembly.Load", deadFinding.DynamicLoadingNote, StringComparison.Ordinal);
+
+        // 2. Conditioned <PackageReference> in an evaluated project keeps its CPM <PackageVersion> from false-positive dead flagging.
+        Assert.IsFalse(report.Findings.Any(f => f.Category == UnusedInspector.UnusedCpmVersion && f.Package == "Orphan.Cpm"));
+        Assert.IsTrue(report.Notes.Any(n => n.Contains("Orphan.Cpm", StringComparison.Ordinal) && n.Contains("conditionally", StringComparison.Ordinal)));
+
+        // 3. User-declared, actively used Microsoft.ApplicationInsights is NOT flagged as transitive-bloat.
+        Assert.IsFalse(report.Findings.Any(f => f.Package == "Microsoft.ApplicationInsights"));
+    }
+
     private string CreateWorkspace(string name, bool allowAmbientSources = false)
     {
         var outer = PathSpelling.RealPath(Directory.CreateDirectory(

@@ -570,7 +570,7 @@ public static partial class UnusedInspector
         foreach (var (cpmFile, entries) in cpmFiles.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             var cpmDir = Path.GetDirectoryName(cpmFile)!;
-            var unlistedRefs = ScanUnlistedProjectPackageRefs(cpmDir, evaluatedProjectPaths);
+            var (unlistedRefs, conditionalRefs) = ScanRepoXmlPackageRefs(cpmDir, evaluatedProjectPaths);
             var shownCpm = SolutionFolder.Shown(cpmFile, root);
 
             foreach (var (pkgId, (version, consumers)) in entries.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
@@ -579,6 +579,11 @@ public static partial class UnusedInspector
                 if (unlistedRefs.TryGetValue(pkgId, out var unlistedProjects))
                 {
                     notes.Add($"{shownCpm}: PackageVersion {pkgId}/{version} is referenced outside the solution by {string.Join(", ", unlistedProjects.Select(p => SolutionFolder.Shown(p, root)))}");
+                    continue;
+                }
+                if (conditionalRefs.TryGetValue(pkgId, out var conditionalFiles))
+                {
+                    notes.Add($"{shownCpm}: PackageVersion {pkgId}/{version} is referenced conditionally in {string.Join(", ", conditionalFiles.Select(p => SolutionFolder.Shown(p, root)))} (inactive in this evaluation)");
                     continue;
                 }
 
@@ -848,6 +853,17 @@ public static partial class UnusedInspector
                 .Select(e => e.To)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+            var globalById = snapshot.Eval.GlobalPackageReferences
+                .GroupBy(item => item.Id, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+            HashSet<string> userDeclaredDirectIds = [with(StringComparer.OrdinalIgnoreCase)];
+            foreach (var pkgRef in snapshot.Eval.PackageReferences)
+            {
+                var effectiveDefining = ResolveEffectiveDefiningFile(pkgRef, globalById, out _);
+                if (ClassifyOrigin(pkgRef, effectiveDefining, snapshot.Eval.ProjectPath, repoRoot) != RefOrigin.Sdk)
+                    userDeclaredDirectIds.Add(pkgRef.Id);
+            }
+
             var projMajor = ParseDotNetMajor(graph.Framework);
             var isPlatformNeutral = !graph.Framework.Contains('-', StringComparison.Ordinal);
 
@@ -857,22 +873,25 @@ public static partial class UnusedInspector
                 if (!snapshot.Assets.Packages.TryGetValue(node.Id, out var pkgAssets)) continue;
 
                 var isDirect = directIds.Contains(node.Id);
+                var isUserDeclaredDirect = userDeclaredDirectIds.Contains(node.Id);
                 var olderTfm = projMajor >= 10 ? FindOlderAssetTfm(pkgAssets, projMajor) : null;
 
                 string? bloatKind = null;
                 var fails = false;
                 string? reason = null;
 
-                if (string.Equals(node.Id, "Microsoft.Testing.Extensions.Telemetry", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(node.Id, "Microsoft.ApplicationInsights", StringComparison.OrdinalIgnoreCase)
-                    || node.Id.StartsWith("Microsoft.ApplicationInsights.", StringComparison.OrdinalIgnoreCase))
+                if (!isUserDeclaredDirect
+                    && (string.Equals(node.Id, "Microsoft.Testing.Extensions.Telemetry", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(node.Id, "Microsoft.ApplicationInsights", StringComparison.OrdinalIgnoreCase)
+                        || node.Id.StartsWith("Microsoft.ApplicationInsights.", StringComparison.OrdinalIgnoreCase)))
                 {
                     bloatKind = "telemetry";
                     fails = true;
                     reason = "telemetry / Application Insights package in dependency graph";
                 }
-                else if (string.Equals(node.Id, "Microsoft.QualityTools.Testing.Fakes", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(node.Id, "Microsoft.Testing.Extensions.Fakes", StringComparison.OrdinalIgnoreCase))
+                else if (!isUserDeclaredDirect
+                    && (string.Equals(node.Id, "Microsoft.QualityTools.Testing.Fakes", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(node.Id, "Microsoft.Testing.Extensions.Fakes", StringComparison.OrdinalIgnoreCase)))
                 {
                     bloatKind = "fakes";
                     fails = true;
@@ -1536,9 +1555,12 @@ public static partial class UnusedInspector
         return byName?.Id;
     }
 
-    private static Dictionary<string, List<string>> ScanUnlistedProjectPackageRefs(string directory, HashSet<string> evaluatedProjectPaths)
+    private static (Dictionary<string, List<string>> Unlisted, Dictionary<string, List<string>> EvaluatedOrProps) ScanRepoXmlPackageRefs(
+        string directory,
+        HashSet<string> evaluatedProjectPaths)
     {
-        Dictionary<string, List<string>> found = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, List<string>> unlisted = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, List<string>> evaluatedOrProps = new(StringComparer.OrdinalIgnoreCase);
         Stack<string> pending = new([directory]);
 
         while (pending.TryPop(out var current))
@@ -1549,9 +1571,15 @@ public static partial class UnusedInspector
 
             foreach (var file in files)
             {
-                if (!SolutionFolder.IsProject(file)) continue;
+                var isProject = SolutionFolder.IsProject(file);
+                var fileName = Path.GetFileName(file);
+                var isSharedMsBuild = string.Equals(fileName, "Directory.Build.props", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(fileName, "Directory.Build.targets", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(fileName, "Directory.Packages.props", StringComparison.OrdinalIgnoreCase);
+                if (!isProject && !isSharedMsBuild) continue;
+
                 var real = PathSpelling.RealPath(file);
-                if (evaluatedProjectPaths.Contains(real)) continue;
+                var targetMap = isProject && !evaluatedProjectPaths.Contains(real) ? unlisted : evaluatedOrProps;
                 try
                 {
                     using var stream = File.OpenRead(file);
@@ -1563,10 +1591,10 @@ public static partial class UnusedInspector
                         if (string.IsNullOrWhiteSpace(include)) continue;
                         foreach (var id in include.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         {
-                            if (!found.TryGetValue(id, out var list))
+                            if (!targetMap.TryGetValue(id, out var list))
                             {
                                 list = [];
-                                found[id] = list;
+                                targetMap[id] = list;
                             }
                             if (!list.Contains(real, SolutionFolder.PathComparer))
                                 list.Add(real);
@@ -1586,7 +1614,7 @@ public static partial class UnusedInspector
                     pending.Push(child);
             }
         }
-        return found;
+        return (unlisted, evaluatedOrProps);
     }
 
     private static HashSet<string> ReadNonBuiltSolutionProjects(string target)

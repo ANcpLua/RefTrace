@@ -82,6 +82,54 @@ public sealed class UnusedUnitTests
     }
 
     [TestMethod]
+    public void ConditionalScanner_MatchesGlobalPrefixedUsingDirectivesAndAliases()
+    {
+        var localGlobalPrefix = Source("LocalGlobalPrefix.cs", """
+            using global::JetBrains.Annotations;
+            namespace Sample;
+            [PublicAPI]
+            public sealed class L { }
+            """);
+        var localMatch = ConditionalAttributeScanner.FindFirstMatch([localGlobalPrefix], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(localMatch);
+        Assert.AreEqual("PublicAPI", localMatch.AttributeName);
+
+        var globalUsingPrefix = Source("GlobalUsings.cs", "global using global::JetBrains.Annotations;");
+        var consumer = Source("Consumer.cs", """
+            namespace Sample;
+            public sealed class C { public void M([NotNull] string x) { } }
+            """);
+        var globalMatch = ConditionalAttributeScanner.FindFirstMatch([globalUsingPrefix, consumer], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(globalMatch);
+        Assert.AreEqual("NotNull", globalMatch.AttributeName);
+
+        var aliasedNs = Source("AliasedNs.cs", """
+            using JB = global::JetBrains.Annotations;
+            namespace Sample;
+            [JB.PublicAPI]
+            public sealed class A { }
+            """);
+        var aliasNsMatch = ConditionalAttributeScanner.FindFirstMatch([aliasedNs], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(aliasNsMatch);
+        Assert.AreEqual("PublicAPI", aliasNsMatch.AttributeName);
+
+        var aliasedAttr = Source("AliasedAttr.cs", """
+            using Pub = global::JetBrains.Annotations.PublicAPIAttribute;
+            namespace Sample;
+            [Pub]
+            public sealed class P { }
+            """);
+        var aliasAttrMatch = ConditionalAttributeScanner.FindFirstMatch([aliasedAttr], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(aliasAttrMatch);
+        Assert.AreEqual("PublicAPI", aliasAttrMatch.AttributeName);
+
+        var msbuildPrefixed = Source("MsBuildPrefixed.cs", "[PublicAPI]\npublic sealed class M { }");
+        var msbuildMatch = ConditionalAttributeScanner.FindFirstMatch([msbuildPrefixed], ["global::JetBrains.Annotations"], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(msbuildMatch);
+        Assert.AreEqual("PublicAPI", msbuildMatch.AttributeName);
+    }
+
+    [TestMethod]
     public void ConditionalScanner_IgnoresCommentsStringsUnrelatedNamespacesUnusedUsingsAndIndexers()
     {
         var files = new[]

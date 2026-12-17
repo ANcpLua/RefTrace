@@ -60,15 +60,17 @@ public static class ReflectionInspector
              "Reference assemblies may contain no implementation IL; source-level dataflow is not analyzed."]);
     }
 
+    internal const string AssemblyLoadingCategory = "assembly-loading";
+
     internal static (string Category, string Reason)? Classify(string assembly, string type, string member)
     {
         if (!(assembly is "mscorlib" or "netstandard" or "System.Private.CoreLib" or "System.Runtime" or "System.Reflection"
             or "System.Reflection.Extensions" or "System.Reflection.Emit" or "System.Reflection.Emit.Lightweight"
             or "System.Linq.Expressions" or "System.Runtime.Loader")) return null;
         if (type == "System.Reflection.Assembly" && member is "Load" or "LoadFrom" or "LoadFile" or "UnsafeLoadFrom")
-            return ("assembly-loading", "Loads an assembly dynamically; inspect the source and deployment assumptions.");
+            return (AssemblyLoadingCategory, "Loads an assembly dynamically; inspect the source and deployment assumptions.");
         if (type == "System.Runtime.Loader.AssemblyLoadContext" && member is "LoadFromAssemblyPath" or "LoadFromStream" or "LoadFromNativeImage")
-            return ("assembly-loading", "Loads an assembly through an AssemblyLoadContext.");
+            return (AssemblyLoadingCategory, "Loads an assembly through an AssemblyLoadContext.");
         if (type == "System.Reflection.Assembly" && member is "GetType" or "GetTypes" or "GetExportedTypes")
             return ("reflection-discovery", "Discovers types from an assembly at runtime.");
         if ((type == "System.Reflection.TypeInfo" && member.StartsWith("GetDeclared", StringComparison.Ordinal))
