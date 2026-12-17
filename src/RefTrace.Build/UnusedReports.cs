@@ -80,7 +80,7 @@ public sealed record UnusedReport(
 // Internal C# 15 closed union modeling the resolved usage verdict of one direct PackageReference in one project TFM.
 internal sealed record DirectAssemblyUsage(IReadOnlyList<string> Assemblies);
 internal sealed record TransitiveAssemblyUsage(string ProviderPackage, IReadOnlyList<string> Assemblies);
-internal sealed record ConditionalAttributeUsage(string File, int Line, string AttributeName);
+internal sealed record ConditionalAttributeUsage(string File, int Line, string AttributeName, IReadOnlyList<string> Conditions);
 internal sealed record NonCodePackageUsage(string Classification, string Evidence);
 internal sealed record UnusedPackageUsage(string Reason, string? RedundantPinNote = null);
 
@@ -115,7 +115,9 @@ internal readonly union PackageUsageOutcome(
     {
         DirectAssemblyUsage direct => "assembly-ref: " + string.Join(", ", direct.Assemblies),
         TransitiveAssemblyUsage transitive => $"transitive-assembly-ref via {transitive.ProviderPackage}: {string.Join(", ", transitive.Assemblies)}",
-        ConditionalAttributeUsage attr => $"conditional-attribute: {attr.File}:{attr.Line} [{attr.AttributeName}]",
+        ConditionalAttributeUsage attr => attr.Conditions.Count > 0
+            ? $"conditional-attribute: {attr.File}:{attr.Line} [{attr.AttributeName}] (Conditional: {string.Join(", ", attr.Conditions)})"
+            : $"conditional-attribute: {attr.File}:{attr.Line} [{attr.AttributeName}]",
         NonCodePackageUsage nonCode => $"{nonCode.Classification}: {nonCode.Evidence}",
         UnusedPackageUsage unused => unused.Reason,
         null => throw new InvalidOperationException("Package usage outcome was not initialized.")

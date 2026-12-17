@@ -2,7 +2,7 @@ using RefTrace.Metadata;
 
 namespace RefTrace.Build;
 
-internal sealed record ConditionalAttributeMatch(string File, int Line, string AttributeName);
+internal sealed record ConditionalAttributeMatch(string File, int Line, string AttributeName, IReadOnlyList<string> Conditions);
 
 // Pure CSharpText-based (no Roslyn) scanner that verifies whether a project's compiled C# source files apply
 // any [Conditional] attribute declared in a NuGet package (such as JetBrains.Annotations [PublicAPI]).
@@ -11,9 +11,6 @@ internal static class ConditionalAttributeScanner
 {
     private static readonly HashSet<string> AttributeTargets =
         [with(StringComparer.Ordinal), "assembly", "module", "field", "event", "method", "param", "property", "return", "type"];
-
-    private static readonly HashSet<string> NonAttributeBeforeBracket =
-        [with(StringComparer.Ordinal), "new", "is", "return", "yield", "throw", "await", "case", "in", "out", "ref", "params", "scoped"];
 
     private static readonly HashSet<string> NonAttributeAfterBracket =
         [with(StringComparer.Ordinal), ";", ".", ",", ")", "?", "+", "-", "*", "/", "%", "&", "|", "^", "=", "!"];
@@ -28,24 +25,25 @@ internal static class ConditionalAttributeScanner
     {
         if (files.Count == 0 || attributes.Count == 0) return null;
 
-        // Build lookup tables for fast, exact namespace-aware matching.
-        Dictionary<string, HashSet<string>> namesByNamespace = [with(StringComparer.Ordinal)];
-        Dictionary<string, string> fullNameLookup = [with(StringComparer.Ordinal)];
+        // Build lookup tables for fast, exact namespace-aware matching (stripping generic arity suffixes like `1).
+        Dictionary<string, Dictionary<string, (string ShortName, IReadOnlyList<string> Conditions)>> namesByNamespace = [with(StringComparer.Ordinal)];
+        Dictionary<string, (string ShortName, IReadOnlyList<string> Conditions)> fullNameLookup = [with(StringComparer.Ordinal)];
 
         foreach (var attr in attributes)
         {
+            var entry = (attr.ShortName, attr.Conditions);
             if (!namesByNamespace.TryGetValue(attr.Namespace, out var names))
             {
                 names = [with(StringComparer.Ordinal)];
                 namesByNamespace[attr.Namespace] = names;
             }
-            names.Add(attr.SimpleName);
-            names.Add(attr.ShortName);
+            names.TryAdd(attr.SimpleName, entry);
+            names.TryAdd(attr.ShortName, entry);
 
-            var dottedFull = attr.FullName.Replace('+', '.');
-            fullNameLookup[dottedFull] = attr.ShortName;
+            var dottedFull = StripGenericArity(attr.FullName);
+            fullNameLookup.TryAdd(dottedFull, entry);
             if (dottedFull.EndsWith("Attribute", StringComparison.Ordinal) && dottedFull.Length > "Attribute".Length)
-                fullNameLookup[dottedFull[..^"Attribute".Length]] = attr.ShortName;
+                fullNameLookup.TryAdd(dottedFull[..^"Attribute".Length], entry);
         }
 
         // Pass 1: collect project-wide global usings and global aliases across all compiled files + MSBuild <Using>.
@@ -141,8 +139,8 @@ internal static class ConditionalAttributeScanner
         List<CSharpToken> tokens,
         HashSet<string> activeNamespaces,
         Dictionary<string, string> activeAliases,
-        Dictionary<string, HashSet<string>> namesByNamespace,
-        Dictionary<string, string> fullNameLookup)
+        Dictionary<string, Dictionary<string, (string ShortName, IReadOnlyList<string> Conditions)>> namesByNamespace,
+        Dictionary<string, (string ShortName, IReadOnlyList<string> Conditions)> fullNameLookup)
     {
         var lastClosedAttributeIndex = -1;
 
@@ -205,8 +203,8 @@ internal static class ConditionalAttributeScanner
                     }
                 }
 
-                if (foundInList is null && MatchesAttribute(rawName, activeNamespaces, activeAliases, namesByNamespace, fullNameLookup, out var matchedName))
-                    foundInList = new(relativePath, attrLine, matchedName);
+                if (foundInList is null && MatchesAttribute(rawName, activeNamespaces, activeAliases, namesByNamespace, fullNameLookup, out var matched))
+                    foundInList = new(relativePath, attrLine, matched.ShortName, matched.Conditions);
 
                 if (cursor == close) break;
                 if (!tokens[cursor].Is(','))
@@ -240,7 +238,7 @@ internal static class ConditionalAttributeScanner
         var prev = tokens[openIndex - 1];
         if (prev.Kind == CSharpTokenKind.Literal) return false;
         if (prev.Kind == CSharpTokenKind.Identifier)
-            return !NonAttributeBeforeBracket.Contains(prev.Text) && IsKeywordThatCanPrecedeAttribute(prev.Text);
+            return IsKeywordThatCanPrecedeAttribute(prev.Text);
         if (prev.Is(']')) return openIndex - 1 == lastClosedAttributeIndex;
         if (prev.Is(')') || prev.Is('.') || prev.Is('?') || prev.Is('!')) return false;
         // Reject `=> [...]` (expression-bodied collection expression).
@@ -248,46 +246,50 @@ internal static class ConditionalAttributeScanner
         return true;
     }
 
-    // Identifiers directly preceding `[` are indexers (`arr[x]`), except a tiny set of declaration keywords (none for standard attributes,
-    // except `else` or `get`/`set`? Wait: `[Attr] get;` has `[` before `get`, not after. Only `where` never precedes `[` either).
+    // Identifiers directly preceding `[` are indexers (`arr[x]`), except statement/accessor keywords that can precede an attributed local function or block.
     private static bool IsKeywordThatCanPrecedeAttribute(string word)
         => word is "get" or "set" or "init" or "add" or "remove" or "else" or "do" or "try" or "finally";
+
+    private static string StripGenericArity(string metadataFullName)
+    {
+        var segments = metadataFullName.Split(['.', '+']);
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var tick = segments[i].IndexOf('`');
+            if (tick >= 0) segments[i] = segments[i][..tick];
+        }
+        return string.Join('.', segments);
+    }
 
     private static bool MatchesAttribute(
         string rawName,
         HashSet<string> activeNamespaces,
         Dictionary<string, string> activeAliases,
-        Dictionary<string, HashSet<string>> namesByNamespace,
-        Dictionary<string, string> fullNameLookup,
-        out string matchedName)
+        Dictionary<string, Dictionary<string, (string ShortName, IReadOnlyList<string> Conditions)>> namesByNamespace,
+        Dictionary<string, (string ShortName, IReadOnlyList<string> Conditions)> fullNameLookup,
+        out (string ShortName, IReadOnlyList<string> Conditions) matched)
     {
         var name = rawName.StartsWith("global::", StringComparison.Ordinal) ? rawName["global::".Length..] : rawName;
 
         // 1. Direct fully-qualified match (e.g. `[JetBrains.Annotations.PublicAPI]`).
-        if (fullNameLookup.TryGetValue(name, out matchedName!)) return true;
+        if (fullNameLookup.TryGetValue(name, out matched)) return true;
 
         // 2. Alias match (`using Alias = JetBrains.Annotations;` -> `[Alias.PublicAPI]` or `using Pub = JetBrains.Annotations.PublicAPIAttribute;` -> `[Pub]`).
         var dot = name.IndexOf('.');
         if (dot < 0)
         {
-            if (activeAliases.TryGetValue(name, out var aliased) && fullNameLookup.TryGetValue(aliased, out matchedName!))
+            if (activeAliases.TryGetValue(name, out var aliased) && fullNameLookup.TryGetValue(aliased, out matched))
                 return true;
-            if (activeAliases.TryGetValue(name + "Attribute", out var aliasedAttr) && fullNameLookup.TryGetValue(aliasedAttr, out matchedName!))
+            if (activeAliases.TryGetValue(name + "Attribute", out var aliasedAttr) && fullNameLookup.TryGetValue(aliasedAttr, out matched))
                 return true;
             // 3. Unqualified match against imported namespaces (or global namespace `""`).
             foreach (var ns in activeNamespaces)
             {
-                if (namesByNamespace.TryGetValue(ns, out var names) && names.Contains(name))
-                {
-                    matchedName = name;
+                if (namesByNamespace.TryGetValue(ns, out var names) && names.TryGetValue(name, out matched))
                     return true;
-                }
             }
-            if (namesByNamespace.TryGetValue("", out var globalNames) && globalNames.Contains(name))
-            {
-                matchedName = name;
+            if (namesByNamespace.TryGetValue("", out var globalNames) && globalNames.TryGetValue(name, out matched))
                 return true;
-            }
         }
         else
         {
@@ -296,16 +298,16 @@ internal static class ConditionalAttributeScanner
             if (activeAliases.TryGetValue(head, out var expandedHead))
             {
                 var expanded = expandedHead + "." + tail;
-                if (fullNameLookup.TryGetValue(expanded, out matchedName!)) return true;
+                if (fullNameLookup.TryGetValue(expanded, out matched)) return true;
             }
             // Partial qualification relative to an imported namespace (e.g. `using JetBrains;` + `[Annotations.PublicAPI]`).
             foreach (var ns in activeNamespaces)
             {
-                if (fullNameLookup.TryGetValue(ns + "." + name, out matchedName!)) return true;
+                if (fullNameLookup.TryGetValue(ns + "." + name, out matched)) return true;
             }
         }
 
-        matchedName = "";
+        matched = default;
         return false;
     }
 

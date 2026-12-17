@@ -193,7 +193,7 @@ internal static class UnusedText
 
     private static string CategorySummary(IEnumerable<UnusedFinding> findings)
         => string.Join(", ", findings.GroupBy(f => f.Category, StringComparer.Ordinal)
-            .OrderBy(g => UnusedInspector.Categories.ToList().IndexOf(g.Key))
+            .OrderBy(g => UnusedInspector.CategoryOrder(g.Key))
             .Select(g => $"{g.Count()} {g.Key}"));
 
     private static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";

@@ -15,14 +15,14 @@ public static class AssetsInspector
     public static DependencyGraph Read(Stream stream, string sourcePath, string? target = null)
         => ReadTargetAssets(stream, sourcePath, target).Graph;
 
-    public static TargetAssetsSnapshot ReadTargetAssets(string path, string? target = null)
+    public static TargetAssetsSnapshot ReadTargetAssets(string path, string? target = null, string? runtimeIdentifier = null)
     {
         var fullPath = Path.GetFullPath(path);
         using var stream = File.OpenRead(fullPath);
-        return ReadTargetAssets(stream, fullPath, target);
+        return ReadTargetAssets(stream, fullPath, target, runtimeIdentifier);
     }
 
-    public static TargetAssetsSnapshot ReadTargetAssets(Stream stream, string sourcePath, string? target = null)
+    public static TargetAssetsSnapshot ReadTargetAssets(Stream stream, string sourcePath, string? target = null, string? runtimeIdentifier = null)
     {
         var file = new LockFileFormat().Read(stream, sourcePath);
         if (file.Version is not (3 or 4) || file.Targets.Count == 0)
@@ -30,15 +30,7 @@ public static class AssetsInspector
         if (file.LogMessages.Any(m => m.Level == NuGet.Common.LogLevel.Error))
             throw new InspectionException("restore-failed", "The assets file records a failed restore. Complete a successful restore before inspection.");
 
-        var matches = file.Targets.Where(t => target is null || MatchesTarget(t, target)).ToArray();
-        if (matches.Length != 1)
-        {
-            var choices = file.Targets.Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
-            throw new InspectionException(matches.Length == 0 ? "target-not-found" : "ambiguous-target",
-                "Select exactly one recorded target with --framework.", sourcePath, choices);
-        }
-
-        var selected = matches[0];
+        var selected = SelectTarget(file, sourcePath, target, runtimeIdentifier);
         var framework = selected.TargetFramework.GetShortFolderName();
         var projectPath = file.PackageSpec?.RestoreMetadata?.ProjectPath
             ?? file.PackageSpec?.FilePath ?? sourcePath;
@@ -132,15 +124,35 @@ public static class AssetsInspector
         return new(graph, folders, packageAssets);
     }
 
-    public static IReadOnlyList<string> ListTargets(string path)
+    private static LockFileTarget SelectTarget(LockFile file, string sourcePath, string? target, string? runtimeIdentifier)
     {
-        var fullPath = Path.GetFullPath(path);
-        using var stream = File.OpenRead(fullPath);
-        var file = new LockFileFormat().Read(stream, fullPath);
-        if (file.Version is not (3 or 4) || file.Targets.Count == 0)
-            throw new InspectionException("invalid-artifact", "Expected a restored project.assets.json in supported format 3 or 4 with at least one target.");
-        return file.Targets.Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
+        LockFileTarget[] matches;
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            matches = file.Targets.ToArray();
+        }
+        else
+        {
+            matches = !string.IsNullOrWhiteSpace(runtimeIdentifier)
+                ? file.Targets.Where(t => MatchesTarget(t, $"{target}/{runtimeIdentifier}")).ToArray()
+                : [];
+            if (matches.Length != 1)
+                matches = file.Targets.Where(t => MatchesTarget(t, target)).ToArray();
+            if (matches.Length == 0 && file.Targets.Count == 1 && MatchesFrameworkOnly(file.Targets[0], target))
+                matches = [file.Targets[0]];
+        }
+
+        if (matches.Length == 1) return matches[0];
+
+        var choices = file.Targets.Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
+        throw new InspectionException(matches.Length == 0 ? "target-not-found" : "ambiguous-target",
+            "Select exactly one recorded target with --framework.", sourcePath, choices);
     }
+
+    private static bool MatchesFrameworkOnly(LockFileTarget target, string selection)
+        => string.Equals(target.TargetFramework.GetShortFolderName(), selection, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrEmpty(target.TargetAlias)
+                && string.Equals(target.TargetAlias, selection, StringComparison.OrdinalIgnoreCase));
 
     private static string[] NonPlaceholders(IEnumerable<string> paths)
         => paths.Where(path => !string.IsNullOrWhiteSpace(path) && !IsPlaceholder(path))

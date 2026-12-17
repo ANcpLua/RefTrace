@@ -51,27 +51,6 @@ public static class AssemblyUsageInspector
             referenced.Add(reader.GetString(reference.Name));
         }
 
-        // Assembly- and module-level custom attributes and TypeForwardedTo forwarders can reference assemblies
-        // outside type bodies.
-        foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
-        {
-            var ctor = names.Method(reader.GetCustomAttribute(handle).Constructor);
-            if (!string.Equals(ctor.Assembly, names.AssemblyName, StringComparison.OrdinalIgnoreCase))
-                referenced.Add(ctor.Assembly);
-        }
-        foreach (var handle in reader.GetModuleDefinition().GetCustomAttributes())
-        {
-            var ctor = names.Method(reader.GetCustomAttribute(handle).Constructor);
-            if (!string.Equals(ctor.Assembly, names.AssemblyName, StringComparison.OrdinalIgnoreCase))
-                referenced.Add(ctor.Assembly);
-        }
-        foreach (var handle in reader.ExportedTypes)
-        {
-            var exported = reader.GetExportedType(handle);
-            if (exported.Implementation.Kind == HandleKind.AssemblyReference)
-                referenced.Add(reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)exported.Implementation).Name));
-        }
-
         HashSet<string> moduleInitializers = [with(StringComparer.Ordinal)];
         foreach (var typeHandle in reader.TypeDefinitions)
         {
@@ -91,11 +70,11 @@ public static class AssemblyUsageInspector
             }
         }
 
-        // Rewind to scan for dynamic loading / reflection calls so reports can surface honest caveats.
+        // Rewind to scan for dynamic loading calls so reports can surface honest caveats.
         stream.Position = 0;
         var reflection = ReflectionInspector.Read(stream, sourcePath);
         var dynamicLoading = reflection.Findings
-            .Where(finding => finding.Category is "dynamic-loading" or "reflection")
+            .Where(finding => finding.Category == "dynamic-loading")
             .ToArray();
 
         return new(sourcePath, names.AssemblyName, referenced, moduleInitializers, dynamicLoading);
@@ -110,13 +89,7 @@ public static class AssemblyUsageInspector
         try
         {
             using var stream = File.OpenRead(path);
-            using var pe = new PEReader(stream);
-            if (!pe.HasMetadata) return null;
-            var reader = pe.GetMetadataReader();
-            if (!reader.IsAssembly) return null;
-            var names = new MetadataNames(reader);
-            var conditional = ReadConditionalAttributes(reader, names);
-            return new(names.AssemblyName, conditional);
+            return TryReadPackageAssembly(stream, out _);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException)
         {
@@ -125,13 +98,24 @@ public static class AssemblyUsageInspector
     }
 
     public static PackageAssemblyMetadata ReadPackageAssembly(Stream stream)
+        => TryReadPackageAssembly(stream, out var error)
+            ?? throw new InspectionException("unsupported-artifact", error!);
+
+    private static PackageAssemblyMetadata? TryReadPackageAssembly(Stream stream, out string? error)
     {
         using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
         if (!pe.HasMetadata)
-            throw new InspectionException("unsupported-artifact", "Expected a managed package assembly with metadata.");
+        {
+            error = "Expected a managed package assembly with metadata.";
+            return null;
+        }
         var reader = pe.GetMetadataReader();
         if (!reader.IsAssembly)
-            throw new InspectionException("unsupported-artifact", "Expected an assembly manifest.");
+        {
+            error = "Expected an assembly manifest.";
+            return null;
+        }
+        error = null;
         var names = new MetadataNames(reader);
         return new(names.AssemblyName, ReadConditionalAttributes(reader, names));
     }

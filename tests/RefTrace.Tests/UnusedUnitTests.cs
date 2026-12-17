@@ -126,6 +126,63 @@ public sealed class UnusedUnitTests
     }
 
     [TestMethod]
+    public void ConditionalScanner_MatchesGenericAttributesQualifiedAliasedAndImportedWithConditions()
+    {
+        IReadOnlyList<ConditionalAttributeType> genericAttrs =
+        [
+            new("My.Annotations", "My.Annotations.GenericMarkerAttribute`1", "GenericMarkerAttribute", "GenericMarker", ["MY_MARKERS"])
+        ];
+
+        var qualified = Source("Qualified.cs", """
+            namespace Sample;
+            [My.Annotations.GenericMarker<int>]
+            public sealed class Q { }
+            """);
+        var qMatch = ConditionalAttributeScanner.FindFirstMatch([qualified], [], new Dictionary<string, string>(StringComparer.Ordinal), genericAttrs);
+        Assert.IsNotNull(qMatch);
+        Assert.AreEqual("GenericMarker", qMatch.AttributeName);
+        CollectionAssert.AreEqual(new[] { "MY_MARKERS" }, qMatch.Conditions.ToArray());
+
+        var aliased = Source("Aliased.cs", """
+            using MA = My.Annotations;
+            namespace Sample;
+            [MA.GenericMarker<string>]
+            public sealed class A { }
+            """);
+        var aMatch = ConditionalAttributeScanner.FindFirstMatch([aliased], [], new Dictionary<string, string>(StringComparer.Ordinal), genericAttrs);
+        Assert.IsNotNull(aMatch);
+        Assert.AreEqual("GenericMarker", aMatch.AttributeName);
+        CollectionAssert.AreEqual(new[] { "MY_MARKERS" }, aMatch.Conditions.ToArray());
+    }
+
+    [TestMethod]
+    public void ReadTargetAssets_SelectsRidTargetInSingleParse()
+    {
+        const string assetsJson = """
+            {
+              "version": 3,
+              "targets": {
+                "net11.0": {},
+                "net11.0/osx-arm64": {}
+              },
+              "libraries": {},
+              "packageFolders": { "/tmp/packages/": {} },
+              "projectFileDependencyGroups": { "net11.0": [] }
+            }
+            """;
+
+        using var ridStream = new MemoryStream(Encoding.UTF8.GetBytes(assetsJson));
+        var withRid = AssetsInspector.ReadTargetAssets(ridStream, "/fixture/project.assets.json", "net11.0", "osx-arm64");
+        Assert.AreEqual("net11.0", withRid.Graph.Framework);
+        Assert.AreEqual("osx-arm64", withRid.Graph.RuntimeIdentifier);
+
+        using var neutralStream = new MemoryStream(Encoding.UTF8.GetBytes(assetsJson));
+        var neutral = AssetsInspector.ReadTargetAssets(neutralStream, "/fixture/project.assets.json", "net11.0");
+        Assert.AreEqual("net11.0", neutral.Graph.Framework);
+        Assert.IsNull(neutral.Graph.RuntimeIdentifier);
+    }
+
+    [TestMethod]
     public void ReadTargetAssets_FiltersNuGetPlaceholdersAndReadsPackageAnalyzerFiles()
     {
         const string assetsJson = """

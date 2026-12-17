@@ -106,8 +106,7 @@ public static partial class UnusedInspector
                     eval.AssetsPath);
             }
 
-            var targetKey = SelectAssetsTarget(eval.AssetsPath, eval.Framework, eval.RuntimeIdentifier);
-            var assets = AssetsInspector.ReadTargetAssets(eval.AssetsPath, targetKey);
+            var assets = AssetsInspector.ReadTargetAssets(eval.AssetsPath, NonEmpty(eval.Framework), NonEmpty(eval.RuntimeIdentifier));
             if (!SameRealPath(assets.Graph.ProjectPath, eval.ProjectPath))
                 throw new InspectionException("mismatched-assets",
                     $"The assets file for '{shownProject}' belongs to '{assets.Graph.ProjectPath}'. Restore the project again.",
@@ -215,8 +214,9 @@ public static partial class UnusedInspector
                             nonCode.Classification, nonCode.Evidence, shownDefining, definingLine));
                         break;
                     case ConditionalAttributeUsage attr:
+                        var condSuffix = attr.Conditions.Count > 0 ? $" (Conditional: {string.Join(", ", attr.Conditions)})" : "";
                         classified.Add(new(snapshot.ShownProject, snapshot.Eval.Framework, pkgAssets.Id, pkgAssets.Version,
-                            "conditional-attribute", $"{attr.File}:{attr.Line} [{attr.AttributeName}]", shownDefining, definingLine));
+                            "conditional-attribute", $"{attr.File}:{attr.Line} [{attr.AttributeName}]{condSuffix}", shownDefining, definingLine));
                         break;
                     case DirectAssemblyUsage:
                     case TransitiveAssemblyUsage:
@@ -247,7 +247,7 @@ public static partial class UnusedInspector
                 null => throw new InvalidOperationException("Package usage outcome was not initialized.")
             };
             var frameworks = entries.Select(entry => entry.Snapshot.Eval.Framework).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-            var dynamicNote = DynamicLoadingSummary(first.Snapshot.AssemblyUsage);
+            var dynamicNote = DynamicLoadingSummary(entries.Select(entry => entry.Snapshot.AssemblyUsage));
             var summary = unused.RedundantPinNote is not null
                 ? $"{first.PackageAssets.Id}/{first.PackageAssets.Version} has no code usage in {first.Snapshot.ShownProject} ({unused.RedundantPinNote})"
                 : $"{first.PackageAssets.Id}/{first.PackageAssets.Version} has no code, attribute, analyzer, build, or native asset usage in {first.Snapshot.ShownProject}";
@@ -425,7 +425,7 @@ public static partial class UnusedInspector
         {
             var sources = LoadCompiledSources(snapshot.Eval, root, sourceCache);
             if (ConditionalAttributeScanner.FindFirstMatch(sources, snapshot.Eval.GlobalUsings, snapshot.Eval.GlobalUsingAliases, conditionalAttrs) is { } match)
-                return new ConditionalAttributeUsage(match.File, match.Line, match.AttributeName);
+                return new ConditionalAttributeUsage(match.File, match.Line, match.AttributeName, match.Conditions);
         }
 
         // 4. Honest non-code asset checks (analyzers, functional build/buildTransitive targets, contentFiles, native/runtime-only).
@@ -668,7 +668,7 @@ public static partial class UnusedInspector
         {
             var library = evalRef.Snapshot;
             var libraryReal = PathSpelling.RealPath(library.Eval.ProjectPath);
-            if (!reported.Add((libraryReal, evalRef.PackageAssets.Id))) continue;
+            if (reported.Contains((libraryReal, evalRef.PackageAssets.Id))) continue;
 
             // Only inspect non-packable helper libraries with compiled metadata and at least 2 direct downstream projects.
             if (library.Eval.ExplicitlyPackable) continue;
@@ -676,13 +676,13 @@ public static partial class UnusedInspector
                 || string.Equals(library.Eval.OutputType, "WinExe", StringComparison.OrdinalIgnoreCase))
                 continue;
             if (library.AssemblyUsage is null || library.Layers is null) continue;
-            if (IsPrivateAll(evalRef.PackageRef.PrivateAssets) || BlocksCompileAndRuntimeFlow(evalRef.PackageRef.PrivateAssets)) continue;
+            if (BlocksCompileAndRuntimeFlow(evalRef.PackageRef.PrivateAssets)) continue;
             if (!evalRef.Outcome.IsCodeUsed) continue;
 
             if (!directDownstreamByProject.TryGetValue(libraryReal, out var rawDownstream)) continue;
             var directDownstream = rawDownstream
                 .GroupBy(s => PathSpelling.RealPath(s.Eval.ProjectPath), SolutionFolder.PathComparer)
-                .Select(g => g.First())
+                .Select(g => g.ToArray())
                 .ToArray();
             if (directDownstream.Length < 2) continue;
 
@@ -713,8 +713,9 @@ public static partial class UnusedInspector
 
             // Only count direct downstream projects that actually receive Pkg (or an exclusive dep) and have a compiled assembly.
             var downstreamReceiving = directDownstream
-                .Where(d => d.AssemblyUsage is not null && pkgClosure.Any(pkgId => d.Assets.Packages.ContainsKey(pkgId)))
-                .OrderBy(d => d.ShownProject, StringComparer.Ordinal)
+                .Select(tfms => tfms.Where(d => d.AssemblyUsage is not null && pkgClosure.Any(pkgId => d.Assets.Packages.ContainsKey(pkgId))).ToArray())
+                .Where(tfms => tfms.Length > 0)
+                .OrderBy(tfms => tfms[0].ShownProject, StringComparer.Ordinal)
                 .ToArray();
             if (downstreamReceiving.Length < 2) continue;
 
@@ -724,17 +725,18 @@ public static partial class UnusedInspector
             List<ProjectSnapshot> usingDownstream = [];
             List<ProjectSnapshot> leakedDownstream = [];
 
-            foreach (var d in downstreamReceiving)
+            foreach (var tfms in downstreamReceiving)
             {
-                var reachedByCode = d.AssemblyUsage is not null
-                    && (reachingAssemblies.Contains(d.AssemblyUsage.AssemblyName)
-                        || pkgAssemblies.Any(d.AssemblyUsage.ReferencedAssemblies.Contains));
-                if (reachedByCode) usingDownstream.Add(d);
-                else leakedDownstream.Add(d);
+                var reachedByCode = tfms.Any(d =>
+                    reachingAssemblies.Contains(d.AssemblyUsage!.AssemblyName)
+                    || pkgAssemblies.Any(d.AssemblyUsage!.ReferencedAssemblies.Contains));
+                if (reachedByCode) usingDownstream.Add(tfms[0]);
+                else leakedDownstream.Add(tfms[0]);
             }
 
             // Flag when ONLY 1 of K direct downstream projects reaches L's callers of Pkg, leaking Pkg to the other K-1.
             if (usingDownstream.Count != 1 || leakedDownstream.Count == 0) continue;
+            reported.Add((libraryReal, evalRef.PackageAssets.Id));
 
             // Compute exact leaked packages (packages in Pkg's closure that disappear from leaked downstream if (L, Pkg) is removed).
             SortedSet<string> leakedPackages = new(StringComparer.OrdinalIgnoreCase);
@@ -991,7 +993,7 @@ public static partial class UnusedInspector
         List<string> arguments =
         [
             "msbuild", project, "-nologo", "-v:q",
-            "-getProperty:ProjectAssetsFile,MSBuildProjectExtensionsPath,TargetPath,TargetFramework,TargetFrameworks,RuntimeIdentifier,ManagePackageVersionsCentrally,CentralPackageTransitivePinningEnabled,DirectoryPackagesPropsPath,IsPackable,IncludeBuildOutput,PackAsTool,UsingMSTestSdk,TestingExtensionsProfile,OutputType,Configuration",
+            "-getProperty:ProjectAssetsFile,MSBuildProjectExtensionsPath,TargetPath,TargetFramework,TargetFrameworks,RuntimeIdentifier,ManagePackageVersionsCentrally,CentralPackageTransitivePinningEnabled,DirectoryPackagesPropsPath,IsPackable,IncludeBuildOutput,PackAsTool,UsingMSTestSdk,TestingExtensionsProfile,OutputType",
             "-getItem:PackageReference,GlobalPackageReference,PackageVersion,ProjectReference,Compile,Using"
         ];
         if (configuration is not null) arguments.Add("-p:Configuration=" + configuration);
@@ -1153,21 +1155,6 @@ public static partial class UnusedInspector
             throw new InspectionException("evaluation-failed",
                 $"MSBuild evaluation output for '{project}' could not be parsed:\n{SolutionFolder.LastLines(result.Output + "\n" + result.Error, 15)}", project);
         }
-    }
-
-    private static string? SelectAssetsTarget(string assetsPath, string framework, string runtimeIdentifier)
-    {
-        var available = AssetsInspector.ListTargets(assetsPath);
-        if (available.Count == 1) return available[0];
-        if (!string.IsNullOrWhiteSpace(runtimeIdentifier))
-        {
-            var withRid = $"{framework}/{runtimeIdentifier}";
-            var ridMatch = available.FirstOrDefault(t => string.Equals(t, withRid, StringComparison.OrdinalIgnoreCase));
-            if (ridMatch is not null) return ridMatch;
-        }
-        var tfmMatch = available.FirstOrDefault(t => string.Equals(t, framework, StringComparison.OrdinalIgnoreCase));
-        if (tfmMatch is not null) return tfmMatch;
-        return string.IsNullOrWhiteSpace(framework) ? null : framework;
     }
 
     private static string ResolveEffectiveDefiningFile(
@@ -1681,10 +1668,12 @@ public static partial class UnusedInspector
             ? SolutionFolder.Shown(node.ProjectPath ?? "", root)
             : string.IsNullOrEmpty(node.Version) ? node.Id : $"{node.Id}/{node.Version}").ToArray();
 
-    private static string? DynamicLoadingSummary(AssemblyUsageInfo? usage)
+    private static string? DynamicLoadingSummary(IEnumerable<AssemblyUsageInfo?> usages)
     {
-        if (usage is null || usage.DynamicLoadingFindings.Count == 0) return null;
-        var dynamicLoad = usage.DynamicLoadingFindings.Where(f => f.Category == "dynamic-loading").ToArray();
+        var dynamicLoad = usages
+            .Where(usage => usage is not null)
+            .SelectMany(usage => usage!.DynamicLoadingFindings)
+            .ToArray();
         if (dynamicLoad.Length > 0)
             return $"assembly contains {dynamicLoad.Length} static dynamic-loading call(s) (e.g. {dynamicLoad[0].TargetType}.{dynamicLoad[0].TargetMember}); verify this package is not loaded dynamically at runtime";
         return null;
@@ -1751,7 +1740,7 @@ public static partial class UnusedInspector
         return startDirectory;
     }
 
-    private static int CategoryOrder(string category) => category switch
+    public static int CategoryOrder(string category) => category switch
     {
         UnusedPackage => 0,
         UnusedCpmVersion => 1,
