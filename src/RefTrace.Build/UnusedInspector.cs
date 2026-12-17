@@ -69,7 +69,7 @@ public static partial class UnusedInspector
 
         if (options.Build)
         {
-            List<string> buildArgs = ["build", target, "-nologo", "-v:q"];
+            List<string> buildArgs = ["build", target, "-nologo", "-v:q", "-nr:false"];
             if (options.Configuration is not null) buildArgs.AddRange(["-c", options.Configuration]);
             var build = await Start("dotnet", buildArgs, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
             if (build.ExitCode != 0)
@@ -992,7 +992,7 @@ public static partial class UnusedInspector
     {
         List<string> arguments =
         [
-            "msbuild", project, "-nologo", "-v:q",
+            "msbuild", project, "-nologo", "-v:q", "-nr:false",
             "-getProperty:ProjectAssetsFile,MSBuildProjectExtensionsPath,TargetPath,TargetFramework,TargetFrameworks,RuntimeIdentifier,ManagePackageVersionsCentrally,CentralPackageTransitivePinningEnabled,DirectoryPackagesPropsPath,IsPackable,IncludeBuildOutput,PackAsTool,UsingMSTestSdk,TestingExtensionsProfile,OutputType",
             "-getItem:PackageReference,GlobalPackageReference,PackageVersion,ProjectReference,Compile,Using"
         ];

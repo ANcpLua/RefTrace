@@ -222,7 +222,7 @@ public sealed class UnusedInspectorTests(TestContext context)
             """);
 
         await BuildSolutionAsync(repo, "Sample.slnx");
-        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), new MachineHost { CurrentDirectory = repo }, context.CancellationToken);
+        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), IsolatedHost(repo), context.CancellationToken);
 
         Assert.AreEqual("fail", report.Verdict);
         // Dead.Lib (direct dead), Dead.Global (dead GlobalPackageReference), Pinned.Transitive (redundant with CPM transitive pinning), Orphan.Cpm (dead CPM version).
@@ -265,7 +265,7 @@ public sealed class UnusedInspectorTests(TestContext context)
             </Project>
             """);
         await BuildSolutionAsync(repo, "Sample.slnx");
-        var clean = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), new MachineHost { CurrentDirectory = repo }, context.CancellationToken);
+        var clean = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), IsolatedHost(repo), context.CancellationToken);
         Assert.AreEqual("pass", clean.Verdict);
         Assert.IsEmpty(clean.Findings);
     }
@@ -323,7 +323,7 @@ public sealed class UnusedInspectorTests(TestContext context)
             """);
 
         await BuildSolutionAsync(repo, "Sample.slnx");
-        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), new MachineHost { CurrentDirectory = repo }, context.CancellationToken);
+        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), IsolatedHost(repo), context.CancellationToken);
 
         Assert.AreEqual("fail", report.Verdict);
         var overScoped = report.Findings.Single(f => f.Category == UnusedInspector.OverScopedPackage);
@@ -433,7 +433,7 @@ public sealed class UnusedInspectorTests(TestContext context)
         WriteFile(repo, "PackUserB/Use.cs", "namespace PackUserB; public static class Use { public static int Run() => 1; }");
 
         await BuildSolutionAsync(repo, "Sample.slnx");
-        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), new MachineHost { CurrentDirectory = repo }, context.CancellationToken);
+        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), IsolatedHost(repo), context.CancellationToken);
 
         Assert.AreEqual("fail", report.Verdict);
 
@@ -502,7 +502,7 @@ public sealed class UnusedInspectorTests(TestContext context)
             """);
 
         await BuildSolutionAsync(repo, "Sample.slnx");
-        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), new MachineHost { CurrentDirectory = repo }, context.CancellationToken);
+        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), IsolatedHost(repo), context.CancellationToken);
 
         Assert.AreEqual("fail", report.Verdict);
 
@@ -557,7 +557,7 @@ public sealed class UnusedInspectorTests(TestContext context)
             """);
 
         // Exercise CLI --build, --json, --gate, and --plain on this clean solution.
-        var jsonRun = await Fixtures.RunCliAsync(context, "unused", Path.Combine(repo, "Sample.slnx"), "--build", "--json");
+        var jsonRun = await RunCliIsolatedAsync(repo, "unused", Path.Combine(repo, "Sample.slnx"), "--build", "--json");
         Assert.AreEqual(0, jsonRun.Exit, jsonRun.Error + "\n" + jsonRun.Output);
         using var doc = JsonDocument.Parse(jsonRun.Output);
         Assert.AreEqual(2, doc.RootElement.GetProperty("schemaVersion").GetInt32());
@@ -576,11 +576,11 @@ public sealed class UnusedInspectorTests(TestContext context)
         Assert.AreEqual("conditional-attribute", classified["Fake.Annotations"]);
         Assert.AreEqual("transitive-pin", classified["Pinned.Transitive"]);
 
-        var gateRun = await Fixtures.RunCliAsync(context, "unused", Path.Combine(repo, "Sample.slnx"), "--gate");
+        var gateRun = await RunCliIsolatedAsync(repo, "unused", Path.Combine(repo, "Sample.slnx"), "--gate");
         Assert.AreEqual(0, gateRun.Exit);
         Assert.Contains("PASS", gateRun.Output);
 
-        var plainRun = await Fixtures.RunCliAsync(context, "unused", Path.Combine(repo, "Sample.slnx"), "--plain");
+        var plainRun = await RunCliIsolatedAsync(repo, "unused", Path.Combine(repo, "Sample.slnx"), "--plain");
         Assert.AreEqual(0, plainRun.Exit);
         Assert.Contains("classified non-IL packages", plainRun.Output);
     }
@@ -599,7 +599,7 @@ public sealed class UnusedInspectorTests(TestContext context)
         WriteFile(repo, "App/Program.cs", "namespace App; public static class P { }");
 
         // Before restore: exit 2 with restore-required.
-        var beforeRestore = await Fixtures.RunCliAsync(context, "unused", Path.Combine(repo, "Sample.slnx"), "--json");
+        var beforeRestore = await RunCliIsolatedAsync(repo, "unused", Path.Combine(repo, "Sample.slnx"), "--json");
         Assert.AreEqual(2, beforeRestore.Exit);
         using (var doc = JsonDocument.Parse(beforeRestore.Output))
         {
@@ -608,10 +608,11 @@ public sealed class UnusedInspectorTests(TestContext context)
         }
 
         // After restore only (not built): exit 2 with build-required.
-        var restore = await ProcessCapture.RunAsync("dotnet", ["restore", "Sample.slnx", "-v:q"], repo, TimeSpan.FromMinutes(2), context.CancellationToken);
+        var restore = await ProcessCapture.RunAsync("dotnet", ["restore", "Sample.slnx", "-v:q", "--disable-build-servers"],
+            repo, TimeSpan.FromMinutes(2), context.CancellationToken, IsolatedBuildEnvironment);
         Assert.AreEqual(0, restore.ExitCode, restore.Output + "\n" + restore.Error);
 
-        var beforeBuild = await Fixtures.RunCliAsync(context, "unused", Path.Combine(repo, "Sample.slnx"), "--json");
+        var beforeBuild = await RunCliIsolatedAsync(repo, "unused", Path.Combine(repo, "Sample.slnx"), "--json");
         Assert.AreEqual(2, beforeBuild.Exit);
         using (var doc = JsonDocument.Parse(beforeBuild.Output))
         {
@@ -647,7 +648,7 @@ public sealed class UnusedInspectorTests(TestContext context)
             """);
 
         await BuildSolutionAsync(repo, "Sample.slnx");
-        var host = new MachineHost { CurrentDirectory = repo };
+        var host = IsolatedHost(repo);
         var sln = Path.Combine(repo, "Sample.slnx");
 
         var allTargets = await UnusedInspector.RunAsync(new(sln), host, context.CancellationToken);
@@ -687,9 +688,49 @@ public sealed class UnusedInspectorTests(TestContext context)
         return repo;
     }
 
+    // Disable persistent MSBuild/VBCSCompiler servers on synthetic test workspaces so worker processes never stay
+    // behind locking temporary folders or carrying test analyzers into later CI steps on Windows.
+    private static readonly Dictionary<string, string?> IsolatedBuildEnvironment = new(StringComparer.Ordinal)
+    {
+        ["MSBUILDDISABLENODEREUSE"] = "1",
+        ["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1"
+    };
+
+    private static MachineHost IsolatedHost(string currentDirectory) => new()
+    {
+        CurrentDirectory = currentDirectory,
+        Run = RunIsolatedAsync
+    };
+
+    private static Task<ProcessResult> RunIsolatedAsync(ProcessRequest request, CancellationToken token)
+    {
+        Dictionary<string, string?> environment = new(request.Environment, StringComparer.Ordinal)
+        {
+            ["MSBUILDDISABLENODEREUSE"] = "1",
+            ["DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER"] = "1"
+        };
+        var arguments = request.Arguments;
+        if (string.Equals(request.Executable, "dotnet", StringComparison.OrdinalIgnoreCase)
+            && arguments.Count > 0 && arguments[0] is "build" or "restore")
+        {
+            arguments = [.. arguments, "--disable-build-servers", "-p:UseSharedCompilation=false"];
+        }
+        return ProcessCapture.RunAsync(request.Executable, arguments, request.Directory, request.Timeout, token, environment);
+    }
+
+    private async Task<(int Exit, string Output, string Error)> RunCliIsolatedAsync(string repo, params string[] arguments)
+    {
+        await using var output = new StringWriter();
+        await using var error = new StringWriter();
+        var exit = await CliApplication.RunAsync(arguments, output, error, packageSource: null, context.CancellationToken, IsolatedHost(repo));
+        return (exit, output.ToString(), error.ToString());
+    }
+
     private async Task BuildSolutionAsync(string repo, string solution)
     {
-        var result = await ProcessCapture.RunAsync("dotnet", ["build", solution, "-nologo", "-v:q"], repo, TimeSpan.FromMinutes(3), context.CancellationToken);
+        var result = await ProcessCapture.RunAsync("dotnet",
+            ["build", solution, "-nologo", "-v:q", "--disable-build-servers", "-p:UseSharedCompilation=false"],
+            repo, TimeSpan.FromMinutes(3), context.CancellationToken, IsolatedBuildEnvironment);
         Assert.AreEqual(0, result.ExitCode, $"Fixture build failed:\n{result.Output}\n{result.Error}");
     }
 
@@ -706,7 +747,9 @@ public sealed class UnusedInspectorTests(TestContext context)
             </Project>
             """);
         WriteFile(dir, "Code.cs", code);
-        var build = await ProcessCapture.RunAsync("dotnet", ["build", $"{name}.csproj", "-c", "Release", "-nologo", "-v:q"], dir, TimeSpan.FromMinutes(2), token);
+        var build = await ProcessCapture.RunAsync("dotnet",
+            ["build", $"{name}.csproj", "-c", "Release", "-nologo", "-v:q", "--disable-build-servers", "-p:UseSharedCompilation=false"],
+            dir, TimeSpan.FromMinutes(2), token, IsolatedBuildEnvironment);
         Assert.AreEqual(0, build.ExitCode, $"Failed compiling fixture package DLL {name}:\n{build.Output}\n{build.Error}");
         var dll = Path.Combine(dir, "bin", "Release", tfm, $"{name}.dll");
         Assert.IsTrue(File.Exists(dll), $"Missing compiled DLL at {dll}");
