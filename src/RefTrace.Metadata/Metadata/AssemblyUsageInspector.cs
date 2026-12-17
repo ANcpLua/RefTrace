@@ -70,11 +70,11 @@ public static class AssemblyUsageInspector
             }
         }
 
-        // Rewind to scan for dynamic loading calls so reports can surface honest caveats.
+        // Rewind to scan for dynamic assembly-loading calls so reports can surface honest caveats.
         stream.Position = 0;
         var reflection = ReflectionInspector.Read(stream, sourcePath);
         var dynamicLoading = reflection.Findings
-            .Where(finding => finding.Category == "dynamic-loading")
+            .Where(finding => finding.Category == ReflectionInspector.AssemblyLoadingCategory)
             .ToArray();
 
         return new(sourcePath, names.AssemblyName, referenced, moduleInitializers, dynamicLoading);
