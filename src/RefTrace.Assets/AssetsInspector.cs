@@ -13,6 +13,16 @@ public static class AssetsInspector
     }
 
     public static DependencyGraph Read(Stream stream, string sourcePath, string? target = null)
+        => ReadTargetAssets(stream, sourcePath, target).Graph;
+
+    public static TargetAssetsSnapshot ReadTargetAssets(string path, string? target = null, string? runtimeIdentifier = null)
+    {
+        var fullPath = Path.GetFullPath(path);
+        using var stream = File.OpenRead(fullPath);
+        return ReadTargetAssets(stream, fullPath, target, runtimeIdentifier);
+    }
+
+    public static TargetAssetsSnapshot ReadTargetAssets(Stream stream, string sourcePath, string? target = null, string? runtimeIdentifier = null)
     {
         var file = new LockFileFormat().Read(stream, sourcePath);
         if (file.Version is not (3 or 4) || file.Targets.Count == 0)
@@ -20,15 +30,7 @@ public static class AssetsInspector
         if (file.LogMessages.Any(m => m.Level == NuGet.Common.LogLevel.Error))
             throw new InspectionException("restore-failed", "The assets file records a failed restore. Complete a successful restore before inspection.");
 
-        var matches = file.Targets.Where(t => target is null || MatchesTarget(t, target)).ToArray();
-        if (matches.Length != 1)
-        {
-            var choices = file.Targets.Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
-            throw new InspectionException(matches.Length == 0 ? "target-not-found" : "ambiguous-target",
-                "Select exactly one recorded target with --framework.", sourcePath, choices);
-        }
-
-        var selected = matches[0];
+        var selected = SelectTarget(file, sourcePath, target, runtimeIdentifier);
         var framework = selected.TargetFramework.GetShortFolderName();
         var projectPath = file.PackageSpec?.RestoreMetadata?.ProjectPath
             ?? file.PackageSpec?.FilePath ?? sourcePath;
@@ -44,19 +46,44 @@ public static class AssetsInspector
         var analyzersRecorded = file.PackageSpec?.RestoreMetadata?.RestoreEnableAnalyzerAssets == true
             || selected.Libraries.Any(l => l.AnalyzerAssets.Count != 0);
         var libraries = file.Libraries.ToDictionary(l => Key(l.Name, l.Version.ToNormalizedString()), StringComparer.OrdinalIgnoreCase);
+        var packageAssets = new Dictionary<string, PackageAssetInfo>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var library in selected.Libraries.OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(library.Name) || library.Version is null)
                 throw new InspectionException("invalid-artifact", $"A library in target '{selected.Name}' has no valid name or version.");
-            libraries.TryGetValue(Key(library.Name, library.Version.ToNormalizedString()), out var metadata);
+            var version = library.Version.ToNormalizedString();
+            libraries.TryGetValue(Key(library.Name, version), out var metadata);
             var kind = library.Type ?? metadata?.Type ?? "unknown";
+            var compile = library.CompileTimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray();
+            var runtime = library.RuntimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray();
+            var analyzers = analyzersRecorded ? library.AnalyzerAssets.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray() : null;
             nodes.Add(new DependencyNode(
-                library.Name, library.Version.ToNormalizedString(), kind,
+                library.Name, version, kind,
                 kind == "project" ? metadata?.MSBuildProject ?? metadata?.Path : null,
-                library.CompileTimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray(),
-                library.RuntimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray(),
-                analyzersRecorded ? library.AnalyzerAssets.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray() : null));
+                compile, runtime, analyzers));
+            if (string.Equals(kind, "package", StringComparison.OrdinalIgnoreCase))
+            {
+                var packageAnalyzers = (metadata?.Files ?? [])
+                    .Where(path => path.StartsWith("analyzers/", StringComparison.OrdinalIgnoreCase)
+                        && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                        && !IsPlaceholder(path))
+                    .Order(StringComparer.Ordinal)
+                    .ToArray();
+                packageAssets[library.Name] = new(
+                    library.Name,
+                    version,
+                    metadata?.Path,
+                    NonPlaceholders(compile),
+                    NonPlaceholders(runtime),
+                    NonPlaceholders(analyzers ?? []),
+                    packageAnalyzers,
+                    NonPlaceholders(library.Build.Select(item => item.Path)),
+                    NonPlaceholders(library.BuildMultiTargeting.Select(item => item.Path)),
+                    NonPlaceholders(library.RuntimeTargets.Select(item => item.Path)),
+                    NonPlaceholders(library.NativeLibraries.Select(item => item.Path)),
+                    NonPlaceholders(library.ContentFiles.Select(item => item.Path)));
+            }
             foreach (var dependency in library.Dependencies)
                 edges.Add(new(library.Name, dependency.Id, dependency.VersionRange.ToNormalizedString()));
         }
@@ -87,12 +114,55 @@ public static class AssetsInspector
                 unresolved.Add(declaration);
         }
 
-        return new DependencyGraph(sourcePath, projectPath, selected.Name, framework,
+        var graph = new DependencyGraph(sourcePath, projectPath, selected.Name, framework,
             string.IsNullOrEmpty(selected.RuntimeIdentifier) ? null : selected.RuntimeIdentifier,
             rootId, nodes.ToArray(), edges.OrderBy(e => e.From, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(e => e.To, StringComparer.OrdinalIgnoreCase).ToArray(),
             unresolved.Order(StringComparer.OrdinalIgnoreCase).ToArray()) { AnalyzerAssetsRecorded = analyzersRecorded };
+        var folders = file.PackageFolders.Select(folder => folder.Path).Where(path => !string.IsNullOrWhiteSpace(path))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        return new(graph, folders, packageAssets);
     }
+
+    private static LockFileTarget SelectTarget(LockFile file, string sourcePath, string? target, string? runtimeIdentifier)
+    {
+        LockFileTarget[] matches;
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            matches = file.Targets.ToArray();
+        }
+        else
+        {
+            matches = !string.IsNullOrWhiteSpace(runtimeIdentifier)
+                ? file.Targets.Where(t => MatchesTarget(t, $"{target}/{runtimeIdentifier}")).ToArray()
+                : [];
+            if (matches.Length != 1)
+                matches = file.Targets.Where(t => MatchesTarget(t, target)).ToArray();
+            if (matches.Length == 0 && file.Targets.Count == 1 && MatchesFrameworkOnly(file.Targets[0], target))
+                matches = [file.Targets[0]];
+        }
+
+        if (matches.Length == 1) return matches[0];
+
+        var choices = file.Targets.Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
+        throw new InspectionException(matches.Length == 0 ? "target-not-found" : "ambiguous-target",
+            "Select exactly one recorded target with --framework.", sourcePath, choices);
+    }
+
+    private static bool MatchesFrameworkOnly(LockFileTarget target, string selection)
+        => string.Equals(target.TargetFramework.GetShortFolderName(), selection, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrEmpty(target.TargetAlias)
+                && string.Equals(target.TargetAlias, selection, StringComparison.OrdinalIgnoreCase));
+
+    private static string[] NonPlaceholders(IEnumerable<string> paths)
+        => paths.Where(path => !string.IsNullOrWhiteSpace(path) && !IsPlaceholder(path))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+    private static bool IsPlaceholder(string path)
+        => path.EndsWith("/_._", StringComparison.Ordinal) || path.EndsWith("\\_._", StringComparison.Ordinal)
+            || string.Equals(path, "_._", StringComparison.Ordinal);
 
     private static bool MatchesTarget(LockFileTarget target, string selection)
     {
