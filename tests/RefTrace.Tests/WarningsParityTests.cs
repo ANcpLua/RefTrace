@@ -22,7 +22,7 @@ public sealed class WarningsParityTests(TestContext context)
                 {
                     ["driver"] = new JsonObject
                     {
-                        ["fullName"] = "JetBrains Inspect Code 2026.3.1",
+                        ["fullName"] = "JetBrains Inspect Code 2026.3.2",
                         ["rules"] = new JsonArray(new JsonObject
                         {
                             ["id"] = "InconsistentNaming",
@@ -210,16 +210,25 @@ public sealed class WarningsParityTests(TestContext context)
             var note = InspectCodeNotes.KnownFalseFindings($"JetBrains Inspect Code {version}", pinned: false);
             Assert.DoesNotContain("\n", note);
             foreach (var fragment in new[] { "closed", ".CSharpErrors", "CS8509", "ArrangeTypeModifiers", "RSRP-505432", "CS8655",
-                         "RSRP-505479", "RSRP-505485", "dotnet tool update -g JetBrains.ReSharper.GlobalTools" })
+                         "RSRP-505479", "RSRP-505485", "with(...)", "RSRP-505490", "dotnet tool update -g JetBrains.ReSharper.GlobalTools" })
                 Assert.Contains(fragment, note);
         }
         foreach (var version in new[] { "2026.3.0.1", "2026.3.0.2" })
         {
             var note = InspectCodeNotes.KnownFalseFindings($"JetBrains Inspect Code {version}", pinned: false);
             Assert.Contains("CS8655 on switch expressions over C# 15 unions (RSRP-505479, RSRP-505485)", note);
+            Assert.Contains("RSRP-505490", note);
             Assert.DoesNotContain("RSRP-505432", note);
         }
-        foreach (var version in new[] { "2026.3.1", "2026.3.1.1", "2026.10", "unknown" })
+        foreach (var version in new[] { "2026.3.1", "2026.3.1.1" })
+        {
+            var note = InspectCodeNotes.KnownFalseFindings($"JetBrains Inspect Code {version}", pinned: false);
+            Assert.Contains("with(...)", note);
+            Assert.Contains("RSRP-505490", note);
+            Assert.DoesNotContain("RSRP-505432", note);
+            Assert.DoesNotContain("RSRP-505479", note);
+        }
+        foreach (var version in new[] { "2026.3.2", "2026.3.2.1", "2026.10", "unknown" })
             Assert.AreEqual("", InspectCodeNotes.KnownFalseFindings($"JetBrains Inspect Code {version}", pinned: false));
     }
 
@@ -240,7 +249,7 @@ public sealed class WarningsParityTests(TestContext context)
     {
         // `ref warnings` builds the solution in place before Rider reads it, and jb judges only what the build
         // compiles. After a build without an error a compiler error that only Rider reports is jb's reading of code
-        // the compiler accepts, as `c ? dictionary : [with(comparer)]` was for jb 2026.3.1.
+        // the compiler accepts, as `c ? dictionary : [with(comparer)]` was for jb 2026.3.1 (fixed in 2026.3.2).
         var error = new DiagnosticRow("error", "compiler error", "A.cs", 3, "Cannot resolve symbol 'Stage'", false, true, "compiler-error", "", "");
         var both = new DiagnosticRow("error", "CS0103", "B.cs", 4, "The name 'x' does not exist", true, true, "compiler-error", "", "");
         var lag = new DiagnosticRow("error", "compiler error", "C.cs", 5, "There is no target type for the collection expression", false, true, "compiler-error", "", "");
@@ -486,7 +495,11 @@ public sealed class WarningsParityTests(TestContext context)
         Assert.HasCount(5, build);
         Assert.AreEqual("JetBrains Inspect Code 2026.3.1", report.ToolName);
         Assert.AreEqual("2026.3.1", InspectCodeNotes.ToolVersion(report.ToolName));
-        Assert.AreEqual("", InspectCodeNotes.KnownFalseFindings(report.ToolName, pinned: true));
+        var recordedNote = InspectCodeNotes.KnownFalseFindings(report.ToolName, pinned: true);
+        Assert.Contains("RSRP-505490", recordedNote);
+        Assert.Contains("dotnet tool update JetBrains.ReSharper.GlobalTools", recordedNote);
+        Assert.DoesNotContain("RSRP-505432", recordedNote);
+        Assert.DoesNotContain("RSRP-505479", recordedNote);
 
         var rows = DiagnosticRows.Join(build, report.Findings);
         string Seen(string code) => string.Join(" | ", rows.Where(row => row.Code == code).Select(row => $"{row.Path}:{row.Line} {row.Level} {row.Where}"));

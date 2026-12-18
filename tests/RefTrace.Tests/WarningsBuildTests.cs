@@ -76,7 +76,7 @@ public sealed class WarningsBuildTests(TestContext context)
                 return new(0, JsonSerializer.Serialize(new
                 {
                     version = 1,
-                    data = new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.1", commands = new[] { "jb" }, manifest = Path.Combine(Root, "dotnet-tools.json") } }
+                    data = new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.2", commands = new[] { "jb" }, manifest = Path.Combine(Root, "dotnet-tools.json") } }
                 }), "");
             if (!arguments.Contains("inspectcode")) return await DotnetAsync(request, token);
             Inspections.Enqueue(request);

@@ -11,13 +11,17 @@ public static partial class InspectCodeNotes
     public const string ToolPackage = "JetBrains.ReSharper.GlobalTools";
 
     // jb releases that stopped false findings on C# 15 code: the first fixed version and what older ones do.
-    // Both reproduced with SDK 11.0.101 on 2026-12-09: 2026.3.0.2 reports CS8655 on JetBrains' repros, 2026.3.1 does not.
+    // Reproduced with SDK 11.0.101: on 2026-12-09, 2026.3.0.2 reported CS8655 on JetBrains' union repros while
+    // 2026.3.1 did not; on 2026-12-18, 2026.3.1 reported .CSharpErrors on `flag ? existing : [with(comparer)]`
+    // and `dict ??= [with(comparer)]` while 2026.3.2 reported none.
     private static readonly (int[] FixedIn, string Text)[] Fixes =
     [
         ([2026, 3, 0, 1], "misreads C# 15 `closed` types, causing false Rider-only .CSharpErrors, CS8509 and "
             + "ArrangeTypeModifiers findings (RSRP-505432)"),
         ([2026, 3, 1, 0], "reports a false Rider-only CS8655 on switch expressions over C# 15 unions "
-            + "(RSRP-505479, RSRP-505485)")
+            + "(RSRP-505479, RSRP-505485)"),
+        ([2026, 3, 2, 0], "misreads C# 15 collection expressions with `with(...)` in `??=` and `?:` expressions, "
+            + "causing false Rider-only .CSharpErrors (RSRP-505490)")
     ];
 
     // The version in InspectCode's SARIF name, such as "JetBrains Inspect Code 2026.3.0.2"; empty when it has none.
@@ -58,7 +62,7 @@ public static partial class InspectCodeNotes
     // and generated code from the solution's own bin and obj, which `ref warnings` builds in place before it
     // inspects, and jb leaves out the projects that the build skips. So after a build without an error such a
     // finding is jb's reading of code the compiler accepts: jb 2026.3.1 read `condition ? dictionary :
-    // [with(comparer)]`, valid C# 15, as 9 compiler errors (2026-12-10). It still counts: Rider shows it as an
+    // [with(comparer)]`, valid C# 15, as 9 compiler errors (2026-12-10; fixed in 2026.3.2, checked 2026-12-18). It still counts: Rider shows it as an
     // error, and the same kind of finding, 7 names jb could not resolve, was how a run that read the wrong outputs
     // showed (2026-12-10, fixed in 0.19.0). compiled is false when jb inspected code that no build compiled, or
     // lacks outputs it reads; a note says which. After a failed build the outputs Rider reads can be missing.

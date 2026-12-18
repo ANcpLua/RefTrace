@@ -132,7 +132,7 @@ public sealed class WarningsCommandTests(TestContext context)
                 return new(0, JsonSerializer.Serialize(new
                 {
                     version = 1,
-                    data = Manifest is null ? [] : new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.1", commands = new[] { "jb" }, manifest = Manifest } }
+                    data = Manifest is null ? [] : new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.2", commands = new[] { "jb" }, manifest = Manifest } }
                 }), "");
             // What fails only where a warning counts as an error succeeds with the properties.
             var stops = StopsAtAWarning && (StopsOnlyIn is null || Path.GetFileName(arguments[1]) == StopsOnlyIn);
@@ -232,7 +232,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual("", result.Error);
         Assert.Contains($"ref warnings  {Path.GetFileName(engines.Root)}/App.slnx", result.Output);
         Assert.Contains("dotnet build       0 errors, 0 warnings  (SDK 11.0.101, pinned by global.json, build succeeded, 0.0 s)", result.Output);
-        Assert.Contains("Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 0.0 s)", result.Output);
+        Assert.Contains("Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.2, jb 2026.3.2 pinned in dotnet-tools.json, 0.0 s)", result.Output);
         // Nothing is hidden by NoWarn beyond the SDK's own entries, so the header has no line about it.
         Assert.DoesNotContain("NoWarn", result.Output);
         Assert.Contains("off: GlobalAll, GlobalPerProduct, SolutionPersonal, ProjectPersonal", result.Output);
@@ -270,7 +270,7 @@ public sealed class WarningsCommandTests(TestContext context)
             "--properties=Configuration=Release;TreatWarningsAsErrors=false;WarningsAsErrors=;CodeAnalysisTreatWarningsAsErrors=false;MSBuildTreatWarningsAsErrors=false;MSBuildWarningsAsErrors="
         }, inspect.Arguments.ToArray());
         // A cache folder per jb version and solution.
-        Assert.StartsWith(Path.Combine(engines.Cache, "inspectcode", "2026.3.1", "App-"), Engines.CacheHome(inspect));
+        Assert.StartsWith(Path.Combine(engines.Cache, "inspectcode", "2026.3.2", "App-"), Engines.CacheHome(inspect));
         Assert.IsFalse(inspect.Arguments.Any(argument => argument.StartsWith("--include", StringComparison.Ordinal)));
 
         var debug = new Engines(context);
@@ -819,7 +819,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual("jb", engines.Inspect.Executable);
         Assert.AreEqual("inspectcode", engines.Inspect.Arguments[0]);
         Assert.StartsWith(Path.Combine(engines.Cache, "inspectcode", "global", "App-"), Engines.CacheHome(engines.Inspect));
-        Assert.Contains("(JetBrains Inspect Code 2026.3.1, global jb, 0.0 s)", global.Output);
+        Assert.Contains("(JetBrains Inspect Code 2026.3.2, global jb, 0.0 s)", global.Output);
         Assert.Contains("No tool manifest pins JetBrains.ReSharper.GlobalTools, so this run used the global jb", global.Output);
 
         var contradictory = await RunAsync(new Engines(context), "--gate", "--all");
@@ -919,7 +919,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual("src/App/App.csproj", build.GetProperty("targets")[0].GetString());
         Assert.IsFalse(build.TryGetProperty("configuration", out _));
         var rider = data.GetProperty("rider");
-        Assert.AreEqual(("tool-manifest", "dotnet-tools.json", "2026.3.1", "2026.3.1"),
+        Assert.AreEqual(("tool-manifest", "dotnet-tools.json", "2026.3.2", "2026.3.2"),
             (rider.GetProperty("origin").GetString(), rider.GetProperty("manifest").GetString(), rider.GetProperty("pinnedVersion").GetString(), rider.GetProperty("version").GetString()));
         Assert.AreEqual(4, rider.GetProperty("disabledSettingsLayers").GetArrayLength());
         var notes = string.Join('\n', data.GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
@@ -1029,7 +1029,7 @@ public sealed class WarningsCommandTests(TestContext context)
         var result = await RunAsync(engines, "--gate");
         Assert.AreEqual(0, result.Exit);
         Assert.Contains("  dotnet build       0 errors, 0 warnings  (SDK 11.0.101, pinned by global.json, build succeeded, 6.0 s)\n", result.Output);
-        Assert.Contains("  Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 62.0 s)\n", result.Output);
+        Assert.Contains("  Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.2, jb 2026.3.2 pinned in dotnet-tools.json, 62.0 s)\n", result.Output);
         Assert.Contains("  time               69.8 s in all: restore 0.3 s, build in place 1.5 s, then the build and Rider side by side\n", result.Output);
 
         // With --files each named project is built in place and rebuilt on its own, and the times add up.
@@ -1042,7 +1042,7 @@ public sealed class WarningsCommandTests(TestContext context)
     {
         var engines = new Engines(context);
         var app = Path.Combine(engines.Root, ".cache", "Rider.app");
-        engines.Write(".cache/Rider.app/Contents/Info.plist", "<plist><dict><key>CFBundleShortVersionString</key><string>2026.3.2</string></dict></plist>");
+        engines.Write(".cache/Rider.app/Contents/Info.plist", "<plist><dict><key>CFBundleShortVersionString</key><string>2026.3.3</string></dict></plist>");
         async Task<string> Output(params string[] arguments)
         {
             await using var output = new StringWriter();
@@ -1050,9 +1050,9 @@ public sealed class WarningsCommandTests(TestContext context)
             return output.ToString();
         }
 
-        Assert.Contains("jb 2026.3.1 is older than Rider 2026.3.2, so Rider can show findings that this report doesn't: dotnet tool update JetBrains.ReSharper.GlobalTools --version 2026.3.2", await Output());
+        Assert.Contains("jb 2026.3.2 is older than Rider 2026.3.3, so Rider can show findings that this report doesn't: dotnet tool update JetBrains.ReSharper.GlobalTools --version 2026.3.3", await Output());
         // Which Rider a machine has is no property of the commit.
-        Assert.DoesNotContain("Rider 2026.3.2", await Output("--gate"));
+        Assert.DoesNotContain("Rider 2026.3.3", await Output("--gate"));
     }
 
     [TestMethod]
@@ -1074,7 +1074,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.AreEqual(string.Join('\n',
             $"ref warnings --gate --rider-only  {Path.GetFileName(engines.Root)}/App.slnx",
             "  dotnet build       not run (--rider-only): this report has none of the build's warnings and errors  (SDK 11.0.101, pinned by global.json, Release, build in place succeeded)",
-            "  Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.1, jb 2026.3.1 pinned in dotnet-tools.json, 62.0 s)",
+            "  Rider inspections  0 errors, 0 warnings  (JetBrains Inspect Code 2026.3.2, jb 2026.3.2 pinned in dotnet-tools.json, 62.0 s)",
             "  settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: GlobalAll, GlobalPerProduct, SolutionPersonal, ProjectPersonal",
             "  time               63.7 s in all: restore 0.3 s, build in place 1.5 s, then Rider",
             "",
@@ -1131,7 +1131,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.StartsWith(string.Join('\n',
             $"ref warnings --rider-only  {Path.GetFileName(engines.Root)}/App.slnx",
             "  dotnet build       not run (--rider-only): this report has none of the build's warnings and errors  (SDK 11.0.101, pinned by global.json, build in place succeeded)",
-            "  Rider inspections  0 errors, 2 warnings, 1 suggestion  (JetBrains Inspect Code 2026.3.1, "), result.Output);
+            "  Rider inspections  0 errors, 2 warnings, 1 suggestion  (JetBrains Inspect Code 2026.3.2, "), result.Output);
         Assert.Contains(string.Join('\n',
             "warning  CS0168 (1)  ·  Rider's own copy of compiler diagnostic CS0168",
             "  src/App/A.cs:5  Rider only     The variable 'x' is declared but never used"), result.Output);
