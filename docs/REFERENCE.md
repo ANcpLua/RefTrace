@@ -353,19 +353,21 @@ its folder can ignore `.editorconfig` sections.
   analyzers, `IL` ILLink, `SYSLIB`, `NETSDK`, `NU` NuGet restore, `MSB` MSBuild, anything else an analyzer from
   a package or project reference, and for a Rider inspection ReSharper's engine.
 * **Notes.** Known false findings of the jb version in use, with their YouTrack IDs (below 2026.3.0.1:
-  RSRP-505432; below 2026.3.1: RSRP-505479 and RSRP-505485); a jb version that differs from the Rider
-  installed on a Mac; Rider's built-in naming rules seen in its findings; a `global.json` pin that differs
-  from the SDK dotnet selected; a failed build, whose findings can be incomplete because the projects that
-  reference a failing project are not compiled; a build in place that ran with warnings left as warnings and
-  was cleaned afterwards; projects that one engine judges or neither does (see there); compiler errors that
-  only Rider reports. After a build without an error such an error is most likely jb's reading of code the
-  compiler accepts, and the note says so: jb 2026.3.1 read `condition ? dictionary : [with(comparer)]`, valid
-  C# 15, as 9 compiler errors in one repository (2026-12-10), and as `Cannot convert expression type
-  'collection expression'` on a two-line sample (2026-12-11). Such an error still counts and fails the run:
-  Rider shows it as an error, the construct has a form both engines read (`new Dictionary<,>(comparer)`), and
-  the same kind of finding, 7 names jb could not resolve, was the only sign of a run that read the wrong
-  outputs (see "Projects that one engine judges"). After a failed build the note names only what Rider cannot
-  resolve, since the outputs it reads can be missing.
+  RSRP-505432; below 2026.3.1: RSRP-505479 and RSRP-505485; below 2026.3.2: RSRP-505490); a jb version that
+  differs from the Rider installed on a Mac; Rider's built-in naming rules seen in its findings; a
+  `global.json` pin that differs from the SDK dotnet selected; a failed build, whose findings can be incomplete
+  because the projects that reference a failing project are not compiled; a build in place that ran with
+  warnings left as warnings and was cleaned afterwards; projects that one engine judges or neither does (see
+  there); compiler errors that only Rider reports. After a build without an error such an error is most likely
+  jb's reading of code the compiler accepts, and the note says so: jb 2026.3.1 read
+  `condition ? dictionary : [with(comparer)]`, valid C# 15, as 9 compiler errors in one repository
+  (2026-12-10), and as `Cannot convert expression type 'collection expression'` on a two-line sample
+  (2026-12-11); jb 2026.3.2 reports no error on `condition ? dictionary : [with(comparer)]` or
+  `dictionary ??= [with(comparer)]` (checked with SDK 11.0.101 on 2026-12-18). Such an error still counts and
+  fails the run: Rider shows it as an error, the construct has a form both engines read
+  (`new Dictionary<,>(comparer)`), and the same kind of finding, 7 names jb could not resolve, was the only
+  sign of a run that read the wrong outputs (see "Projects that one engine judges"). After a failed build the
+  note names only what Rider cannot resolve, since the outputs it reads can be missing.
 * **Projects that one engine judges.** jb loads the projects that the solution lists, or the one project
   named; the build compiles what the solution's configuration and the project references reach. The logger
   names the projects that the build in place starts, and the header names where the two differ. Neither is a
@@ -684,7 +686,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   repository; a note counts it by suppressor ID, and it does not fail.
 * **`--measure`.** jb 2026.3.1 reported neither the findings a ReSharper comment silences nor
   `RedundantDisableWarningComment` for a comment that silences nothing, also with `--swea` and
-  `--severity=INFO`, and its SARIF has no `suppressions`. So `--measure` copies the solution's folder (the
+  `--severity=INFO`, and its SARIF has no `suppressions` (checked again on jb 2026.3.2 on 2026-12-18: still no
+  `RedundantDisableWarningComment`). So `--measure` copies the solution's folder (the
   files `git ls-files --cached --others --exclude-standard` lists there, else the folder without build output)
   and the files that the folders above it hand down by name (`Directory.Build.props` and the like,
   `.editorconfig`, `global.json`, `NuGet.config`, tool manifests) into the system's temporary folder, one short

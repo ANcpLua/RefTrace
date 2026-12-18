@@ -327,9 +327,9 @@ FAIL  0 errors, 3 warnings
   only as an assembly, so its findings come from the build alone. Run `ref warnings` on such a project for
   the rest. A project file run alone has the same note for the projects it references.
 - A compiler error that only Rider reports after a build without an error is most likely jb misreading code
-  the compiler accepts: jb 2026.3.1 reads `condition ? dictionary : [with(comparer)]` as an error. The header
-  says so, and the finding still fails the run, because Rider shows it as an error; write that code another
-  way until a jb release reads it.
+  the compiler accepts: jb 2026.3.1 read `condition ? dictionary : [with(comparer)]` as an error (fixed in
+  2026.3.2, `RSRP-505490`). The header says so, and the finding still fails the run, because Rider shows it as
+  an error; write that code another way until a jb release reads it.
 - A warning stays a warning where the solution treats warnings as errors. Such a build stops at the first
   project with a warning and never compiles the projects that reference it, so their findings would be
   missing. Both engines run with `TreatWarningsAsErrors=false`, `CodeAnalysisTreatWarningsAsErrors=false`,
