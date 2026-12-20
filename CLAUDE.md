@@ -12,8 +12,10 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
   not your changes, so the debug-trace skill's advice to use the installed or pinned `ref` doesn't apply here.
 - `dotnet-tools.json` pins only InspectCode (`jb`). Don't add RefTrace to it: every release would need a
   manual commit to raise the pin, and `dotnet tool run ref` would start that release instead of your changes.
-- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and `make warnings`: `ref warnings
-  --gate -c Release` of the working tree on this solution, run from a copy in `artifacts/warnings-tool`. A test run
+- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and `make warnings`
+  (`build`, `tools`, then `ref warnings RefTrace.slnx --gate -c Release --rider-only` of the working tree
+  after `build` compiled Release with warnings-as-errors and `EnforceCodeStyleInBuild=true` from
+  `ANcpLua.NET.Sdk`), run from a copy in `artifacts/warnings-tool`. A test run
   that makes no progress for five minutes names the tests still running and ends (`tests/RefTrace.Tests/testconfig.json`).
 - Warnings: since 2026-12-13 (0.23.1) `Directory.Build.props` names `<Sdk Name="ANcpLua.NET.Sdk" />` once and
   `global.json` pins its version under `msbuild-sdks`. It brings the build defaults, the shared rule set, ANcpLua.Ward
@@ -33,9 +35,7 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
   restart (dotfiles `docs/mac/skills.md`, After a merge).
   agy reads the debug-trace skill from that clone's files through `~/.gemini/config/skills.json`
   (read 2026-12-08). For the same reason, work on a branch in a worktree and leave that clone on a
-  clean `main`. When `debug-trace` changed, sync Gemini Web through the Mac skill
-  `gemini-web-skill-sync` (Claude in Chrome; `agy` has no browser, so Neon mails a Claude Code
-  session with `Report to:`).
+  clean `main`.
 - Gemini Web has no marketplace sync (2026-12-06). A merge that changes `plugins/debug-trace/skills` runs
   `.github/workflows/gemini-web-export.yml`; its `gemini-web-skills` artifact holds `debug-trace.zip` for
   Gemini Web's More > Replace skill. On the Mac, a Claude Code session with Claude in Chrome runs

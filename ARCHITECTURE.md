@@ -82,9 +82,12 @@ do not read every property. The generated serializers are their production consu
 
 `RefTrace.sln.DotSettings` includes source-generated files in JetBrains solution-wide
 analysis so those reads participate in unused-member checks. Rider uses this shared
-solution setting. The gate, `make warnings`, runs `ref warnings --gate -c Release` of the
-working tree, which reads the same shared settings without solution-wide analysis and
-fails on any warning or error of the build or of Rider.
+solution setting. The gate, `make warnings`, builds the Release solution with warnings-as-errors
+and code-style analyzers enabled (`Directory.Build.props` and `ANcpLua.NET.Sdk`, including
+`EnforceCodeStyleInBuild=true`), restores `jb`, and runs `ref warnings RefTrace.slnx --gate -c
+Release --rider-only` of the working tree, which reads the same shared settings without
+solution-wide analysis: `build` fails on any warning or error of the build, and `ref warnings`
+fails on any warning or error of Rider.
 
 ## Different questions require different evidence
 

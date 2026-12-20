@@ -17,11 +17,12 @@ audit-test:
 	$(UV) run --frozen python -m unittest discover -s tooling/tests -v
 tools:
 	$(DOTNET) tool restore
-# The build's and Rider's warnings and errors, judged by `ref warnings --gate` of the working tree in the configuration
-# that `build` compiles. It runs from a copy, because its build in place writes to the folder the tool is built in.
+# Rider's warnings and errors, judged by `ref warnings --gate --rider-only` of the working tree after `build`
+# compiled Release with warnings-as-errors. Runs from a copy, because its build in place writes to the folder
+# the tool is built in.
 warnings: build tools
 	@set -eu; rm -rf artifacts/warnings-tool; cp -R artifacts/bin/RefTrace.Cli/release artifacts/warnings-tool; \
-	$(DOTNET) artifacts/warnings-tool/RefTrace.Cli.dll warnings RefTrace.slnx --gate -c Release
+	$(DOTNET) artifacts/warnings-tool/RefTrace.Cli.dll warnings RefTrace.slnx --gate -c Release --rider-only
 check: test audit-test warnings
 pack:
 	$(DOTNET) pack src/RefTrace.Cli -c Release -o artifacts/packages "-bl:artifacts/pack-{}.binlog"
