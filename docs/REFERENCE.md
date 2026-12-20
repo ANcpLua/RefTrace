@@ -1006,15 +1006,18 @@ its detailed saved `report.json` has its own schema version 2.
 ## Develop and test
 
 From the repository root, run `make check` with the pinned .NET SDK, Make, and uv.
-It restores and builds the Release solution, runs the .NET and Python tooling tests,
-and judges the solution's warnings with `ref warnings --gate -c Release` built from the
-working tree, which runs the version of jb pinned in `dotnet-tools.json`. `make warnings`
-runs that step on its own, from a copy of the tool in `artifacts/warnings-tool`, because
-the command's build in place writes to the folder the tool is built in. Linux CI runs
-the same step. Up to 0.18.0 the gate ran `jb inspectcode` itself with solution-wide
-analysis and failed on its warnings; since 2026-12-11 it is `ref warnings`, which also
-fails on the build's warnings with the code-style rules on and leaves out Rider's `.Global`
-inspections, as everywhere (see "Solution-wide analysis is off"). On 2026-12-11 the last
+It restores and builds the Release solution (with warnings-as-errors and code-style analyzers
+enabled via `Directory.Build.props` and `ANcpLua.NET.Sdk`), runs the .NET and Python tooling tests,
+and judges Rider's warnings with `ref warnings RefTrace.slnx --gate -c Release --rider-only` built
+from the working tree, which runs the version of jb pinned in `dotnet-tools.json` without repeating
+the separate build. `make warnings` runs `build`, `tools`, and that step on its own, from a copy of
+the tool in `artifacts/warnings-tool`, because the command's build in place writes to the folder
+the tool is built in. Linux CI runs `make warnings` in a parallel `warnings` job whenever code,
+build, or tooling files change. Up to 0.18.0 the gate ran `jb inspectcode` itself with
+solution-wide analysis and failed on its warnings; on 2026-12-11 it moved to `ref warnings` (which
+also ran the build's warnings with code-style rules on and left out Rider's `.Global` inspections,
+as everywhere; see "Solution-wide analysis is off"), and since 2026-12-20 `make warnings` passes
+`--rider-only` after `build` has already failed on any build warning. On 2026-12-11 the last
 InspectCode run, at `4cb88c1`, and the first `ref warnings` run reported no warning or error;
 `make check` took 3 min 55 s with the first and 61 s with the second on a MacBook Air, with
 jb's cache empty both times.

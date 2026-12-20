@@ -4,41 +4,130 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Fast path filter: skip the 3-OS .NET build/test/warnings matrix when only docs, plugins, or the
+  # Gemini export workflow changed. Required status-check jobs still run a 2 s no-op so branch
+  # protection stays green.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            head="${{ github.event.pull_request.head.sha }}"
+          else
+            base="${{ github.event.before }}"
+            head="${{ github.sha }}"
+            if [[ -z "$base" || "$base" == "0000000000000000000000000000000000000000" ]]; then
+              echo "code=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          mapfile -t files < <(git diff --name-only "$base" "$head")
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=false
+          for f in "${files[@]}"; do
+            case "$f" in
+              docs/*|plugins/*|*.md|.github/workflows/gemini-web-export.yml) ;;
+              *) code=true; break ;;
+            esac
+          done
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          printf 'changed=%d code=%s\n' "${#files[@]}" "$code"
+
+  warnings:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip warnings gate for docs/plugins-only change
+        if: needs.changes.outputs.code != 'true'
+        run: echo "No code, build, or tooling files changed."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: needs.changes.outputs.code == 'true'
+        with:
+          global-json-file: global.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        if: needs.changes.outputs.code == 'true'
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/global.json', '**/*.csproj', '**/Directory.Packages.props', 'dotnet-tools.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+      - name: Build and judge Rider warnings
+        if: needs.changes.outputs.code == 'true'
+        run: make warnings
+
   test:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Skip test matrix for docs/plugins-only change
+        if: needs.changes.outputs.code != 'true'
+        run: echo "No code, build, or tooling files changed."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.code == 'true'
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: needs.changes.outputs.code == 'true'
         with:
           global-json-file: global.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v5
+        if: needs.changes.outputs.code == 'true'
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/global.json', '**/*.csproj', '**/Directory.Packages.props', 'dotnet-tools.json') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: needs.changes.outputs.code == 'true'
         with:
           version: "0.14.0"
       - name: Test package-audit tooling
+        if: needs.changes.outputs.code == 'true'
         run: uv run --frozen python -m unittest discover -s tooling/tests -v
-      - name: Build and judge warnings
-        if: runner.os == 'Linux'
-        run: make warnings
       - name: Build
-        if: runner.os != 'Linux'
+        if: needs.changes.outputs.code == 'true'
         run: dotnet build RefTrace.slnx --configuration Release "-bl:artifacts/build-{}.binlog"
       - name: Test
+        if: needs.changes.outputs.code == 'true'
         # A hang ends after five minutes without progress and names the tests still running
         # (tests/RefTrace.Tests/testconfig.json); this bounds the step if even that does not happen.
         timeout-minutes: 15
         run: dotnet test --solution RefTrace.slnx --configuration Release --no-build --report-trx --coverage --coverage-output-format cobertura --results-directory artifacts/test-results "-bl:artifacts/test-{}.binlog"
       - name: Pack
+        if: needs.changes.outputs.code == 'true'
         run: dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj --configuration Release --no-build --no-restore --output artifacts/packages "-bl:artifacts/pack-{}.binlog"
       - name: Try the packaged command
+        if: needs.changes.outputs.code == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -54,4 +143,5 @@ jobs:
           cd "$RUNNER_TEMP"
           "$command" review "$project" --catalog-only --offline --package '__no_package_matches__' --output "$RUNNER_TEMP/reftrace-review-smoke" --json
       - name: Update installed RefTrace tools
+        if: needs.changes.outputs.code == 'true'
         run: uv run --frozen python tooling/smoke_update.py
