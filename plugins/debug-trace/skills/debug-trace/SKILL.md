@@ -5,12 +5,9 @@ description: Debug wrong results, crashes, hangs, failing tests, and misleading 
 
 # Debug and trace
 
-In a mixed repository, follow the failing test, frame, request, or dependency to its owning project or process.
+Outside .NET, use that runtime's own debugger, traces and package manager; RefTrace answers for NuGet, managed assemblies and CLR loader events.
 
-- **Code paths and failures.** For a source walkthrough, follow calls from the specified entry point. For an observed failure, inspect the reproducer and stack with the runtime's debugger, such as Python's `pdb`, the Node inspector, LLDB for native code, or the managed debugger for .NET.
-- **Misleading or missing diagnostics.** Run the affected checker on a valid input that should report and a neighboring input that should stay silent. Compare the diagnostic ID, count, and location before and after the fix. When equivalent source spellings give different results, compile them with the same settings and inspect the bound symbol, operation, and source span. Check a claim about runtime behavior by varying the input or setting it depends on.
-- **Requests crossing services.** Follow the request's trace ID through existing spans and logs. Compare parent and child spans to locate the failing or slow operation.
-- **Dependency origin.** Use the package manager that resolved the component, such as `npm explain <package>` for an installed npm dependency. Use RefTrace for a NuGet restore graph.
+For a misleading or missing diagnostic, run the affected checker on a valid input that should report and a neighboring input that should stay silent. Compare the diagnostic ID, count, and location before and after the fix. When equivalent source spellings give different results, compile them with the same settings and inspect the bound symbol, operation, and source span. Check a claim about runtime behavior by varying the input or setting it depends on.
 
 ## RefTrace
 
@@ -57,7 +54,3 @@ Exit status 0 means nothing failing to report, 1 that something failing is liste
 - **`ref outdated` lists, it does not raise.** Raise a version where its row says it is pinned, then run the repository's gate. The packages that MSTest.Sdk adds are one line that says to raise MSTest.Sdk. For a jb older than Rider it prints the exact `dotnet tool update`.
 
 `ref why` is a different question: why a package is in the dependency graph.
-
-## Finish an investigation
-
-Keep disposable reproducers and captures in a task-owned directory. Once the results have been read, remove those probes and this run's temporary logs, dumps, reports, and build outputs before committing or pushing. Preserve requested deliverables, regression tests, and pre-existing files in shared checkouts.
