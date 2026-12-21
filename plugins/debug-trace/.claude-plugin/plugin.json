@@ -1,7 +1,7 @@
 {
   "name": "debug-trace",
   "version": "0.24.0",
-  "description": "Debug wrong results, crashes, hangs, failing tests and misleading diagnostics, and trace requests and dependencies in any language. Uses RefTrace for NuGet, managed assemblies and CLR loader events, and for a .NET solution's warnings (the build and Rider), suppressions, Rider's cleanup of named files, outdated versions, and unused, over-scoped or bloated dependencies.",
+  "description": "Debug wrong results, crashes, hangs, failing tests and misleading diagnostics in .NET, and trace requests and dependencies. Uses RefTrace for NuGet, managed assemblies and CLR loader events, and for a .NET solution's warnings (the build and Rider), suppressions, Rider's cleanup of named files, outdated versions, and unused, over-scoped or bloated dependencies.",
   "author": {
     "name": "ANcpLua"
   },
