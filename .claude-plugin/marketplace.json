@@ -3,6 +3,7 @@
   "owner": {
     "name": "ANcpLua"
   },
+  "description": "The debug-trace skill for Claude, which debugs .NET with the RefTrace tool (command ref).",
   "plugins": [
     {
       "name": "debug-trace",
