@@ -10,6 +10,9 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/RefTrace.AnalyzerAssetsFixture/RefTrace.AnalyzerAssetsFixture.csproj" />
+    <Project Path="tests/RefTrace.EffectsFixture/RefTrace.EffectsFixture.csproj" />
+    <Project Path="tests/RefTrace.EffectsSinceFixture/New/RefTrace.EffectsSinceFixture.New.csproj" />
+    <Project Path="tests/RefTrace.EffectsSinceFixture/Old/RefTrace.EffectsSinceFixture.Old.csproj" />
     <Project Path="tests/RefTrace.LanguageFixture/RefTrace.LanguageFixture.csproj" />
     <Project Path="tests/RefTrace.RuntimeFixture/RefTrace.RuntimeFixture.csproj" />
     <Project Path="tests/RefTrace.Tests/RefTrace.Tests.csproj" />

@@ -19,8 +19,7 @@ namespace RefTrace.Tests
         {
             var report = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.PureMath",
-                forbidCategories: ["filesystem", "network", "non-determinism", "mutable-static", "sync-over-async"]);
+                new() { Types = ["RefTrace.EffectFixtures.PureMath"], Forbidden = ["filesystem", "network", "non-determinism", "mutable-static", "sync-over-async"] });
 
             Assert.IsTrue(report.Passed);
             var add = report.Methods.Single(m => m.Method == "Add");
@@ -28,7 +27,7 @@ namespace RefTrace.Tests
             Assert.IsEmpty(add.Findings);
 
             var modelReport = EffectsInspector.Read([typeof(GraphQueries).Assembly.Location],
-                typeFilter: "RefTrace.Core.GraphQueries", forbidCategories: ["mutable-static"]);
+                new() { Types = ["RefTrace.Core.GraphQueries"], Forbidden = ["mutable-static"] });
             Assert.IsTrue(modelReport.Passed, "Roslyn <>O method-group delegate caches must not be reported as mutable-static.");
         }
 
@@ -37,8 +36,7 @@ namespace RefTrace.Tests
         {
             var report = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.Pipeline",
-                forbidCategories: ["filesystem", "non-determinism"]);
+                new() { Types = ["RefTrace.EffectFixtures.Pipeline"], Forbidden = ["filesystem", "non-determinism"] });
 
             Assert.IsFalse(report.Passed);
             var entry = report.Methods.Single(m => m.Method == "Entry");
@@ -62,10 +60,7 @@ namespace RefTrace.Tests
 
             var directOnly = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.Pipeline",
-                methodFilter: "Entry",
-                forbidCategories: ["filesystem"],
-                directOnly: true);
+                new() { Types = ["RefTrace.EffectFixtures.Pipeline"], Method = "Entry", Forbidden = ["filesystem"], DirectOnly = true });
             Assert.IsTrue(directOnly.Passed);
         }
 
@@ -74,7 +69,7 @@ namespace RefTrace.Tests
         {
             var report = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.Hazards");
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"] });
 
             Assert.IsTrue(report.Methods.Single(m => m.Method == "MutateSharedCounter")
                 .DirectCategories.Contains("mutable-static"));
@@ -93,12 +88,12 @@ namespace RefTrace.Tests
                 .TransitiveCategories.Contains("filesystem"));
 
             using var runtimeAsyncVoidPe = CreateAsyncVoidPe(runtimeAsync: true);
-            var runtimeAsyncReport = EffectsInspector.Read([(runtimeAsyncVoidPe, "runtime-async-void.dll")], forbidCategories: ["async-void"]);
+            var runtimeAsyncReport = EffectsInspector.Read([(runtimeAsyncVoidPe, "runtime-async-void.dll")], new() { Forbidden = ["async-void"] });
             Assert.IsFalse(runtimeAsyncReport.Passed);
             Assert.IsTrue(runtimeAsyncReport.Methods.Single(m => m.Method == "FireAndForget").DirectCategories.Contains("async-void"));
 
             using var stateMachineAsyncVoidPe = CreateAsyncVoidPe(runtimeAsync: false);
-            var stateMachineReport = EffectsInspector.Read([(stateMachineAsyncVoidPe, "sm-async-void.dll")], forbidCategories: ["async-void"]);
+            var stateMachineReport = EffectsInspector.Read([(stateMachineAsyncVoidPe, "sm-async-void.dll")], new() { Forbidden = ["async-void"] });
             Assert.IsFalse(stateMachineReport.Passed);
             Assert.IsTrue(stateMachineReport.Methods.Single(m => m.Method == "FireAndForget").DirectCategories.Contains("async-void"));
         }
@@ -145,11 +140,67 @@ namespace RefTrace.Tests
             return new(output.ToArray());
         }
 
+        // A loop that carries a Version or a Uri on the evaluation stack, which C# does not emit: the type of that
+        // value has to settle.
+        [TestMethod]
+        [Timeout(20_000, CooperativeCancellation = false)]
+        public void Read_SettlesALoopThatCarriesTwoTypes()
+        {
+            using var pe = CreateLoopPe();
+            var report = EffectsInspector.Read([(pe, "loop.dll")], new() { Method = "Carry" });
+            Assert.IsTrue(report.Methods.Single().PureInScannedAssemblies);
+        }
+
+        private static MemoryStream CreateLoopPe()
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("Loop.dll"), metadata.GetOrAddGuid(new Guid("0d7a0f5e-7c3b-4a57-9a35-6a3f0c1d2e4b")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("Loop"), new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0), default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            TypeReferenceHandle Reference(string name) => metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString(name));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("Loops"),
+                Reference("Object"), MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var code = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            var (loop, first, second) = (code.DefineLabel(), code.DefineLabel(), code.DefineLabel());
+            code.LoadArgument(0);
+            code.MarkLabel(loop);
+            code.OpCode(ILOpCode.Pop);
+            code.LoadArgument(2);
+            code.Branch(ILOpCode.Brtrue, first);
+            code.LoadArgument(2);
+            code.Branch(ILOpCode.Brfalse, second);
+            code.OpCode(ILOpCode.Ret);
+            code.MarkLabel(first);
+            code.LoadArgument(0);
+            code.Branch(ILOpCode.Br, loop);
+            code.MarkLabel(second);
+            code.LoadArgument(1);
+            code.Branch(ILOpCode.Br, loop);
+
+            var signature = new BlobBuilder();
+            new BlobEncoder(signature).MethodSignature().Parameters(3, result => result.Void(), parameters =>
+            {
+                parameters.AddParameter().Type().Type(Reference("Version"), isValueType: false);
+                parameters.AddParameter().Type().Type(Reference("Uri"), isValueType: false);
+                parameters.AddParameter().Type().Boolean();
+            });
+            var bodies = new BlobBuilder();
+            var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL, metadata.GetOrAddString("Carry"),
+                metadata.GetOrAddBlob(signature), offset, MetadataTokens.ParameterHandle(1));
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return new(output.ToArray());
+        }
+
         [TestMethod]
         public void Read_RejectsUnknownEffectCategory()
         {
             var ex = Assert.ThrowsExactly<InspectionException>(() =>
-                EffectsInspector.Read([TestAssemblyPath], forbidCategories: ["telepathy"]));
+                EffectsInspector.Read([TestAssemblyPath], new() { Forbidden = ["telepathy"] }));
             Assert.AreEqual("invalid-argument", ex.Code);
         }
 

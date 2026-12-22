@@ -18,6 +18,10 @@ internal sealed record IlInstruction(int Offset, ILOpCode Instruction, IlOperand
 
 internal sealed record IlCall(int Offset, ILOpCode Instruction, int Token);
 
+// One decoded instruction. Operand is the token, the variable index, the constant's low bits, or for a branch the
+// absolute target offset; Targets holds the absolute targets of a switch.
+internal readonly record struct IlOperation(int Offset, ILOpCode Code, int Operand, int[]? Targets);
+
 internal static class IlReader
 {
     public static IReadOnlyList<IlCall> Calls(ReadOnlySpan<byte> bytes)
@@ -35,6 +39,18 @@ internal static class IlReader
     public static IReadOnlyList<IlInstruction> Read(ReadOnlySpan<byte> bytes)
     {
         var instructions = new List<IlInstruction>();
+        foreach (var operation in Decode(bytes))
+        {
+            var kind = ClassifyOperand((int)operation.Code);
+            if (kind != IlOperandKind.None)
+                instructions.Add(new(operation.Offset, operation.Code, kind, kind == IlOperandKind.Unsafe ? 0 : operation.Operand));
+        }
+        return instructions;
+    }
+
+    public static IReadOnlyList<IlOperation> Decode(ReadOnlySpan<byte> bytes)
+    {
+        var operations = new List<IlOperation>(bytes.Length / 2);
         var position = 0;
         while (position < bytes.Length)
         {
@@ -54,21 +70,31 @@ internal static class IlReader
                 position += 4;
                 if (count < 0 || count > (bytes.Length - position) / 4)
                     throw new BadImageFormatException($"Invalid switch operand at IL_{offset:x4}.");
-                position += count * 4;
+                var targets = new int[count];
+                var next = position + count * 4;
+                for (var i = 0; i < count; i++)
+                    targets[i] = next + BinaryPrimitives.ReadInt32LittleEndian(bytes[(position + i * 4)..]);
+                position = next;
+                operations.Add(new(offset, instruction, 0, targets));
                 continue;
             }
             var size = OperandSize(code);
             Require(bytes, position, size);
-            var kind = ClassifyOperand(code);
-            if (kind != IlOperandKind.None)
+            var operand = size switch
             {
-                var token = size == 4 ? BinaryPrimitives.ReadInt32LittleEndian(bytes[position..]) : 0;
-                instructions.Add(new(offset, instruction, kind, token));
-            }
+                1 => IsBranch(code) ? (sbyte)bytes[position] : bytes[position],
+                2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes[position..]),
+                4 => BinaryPrimitives.ReadInt32LittleEndian(bytes[position..]),
+                _ => 0
+            };
             position += size;
+            operations.Add(new(offset, instruction, IsBranch(code) ? position + operand : operand, null));
         }
-        return instructions;
+        return operations;
     }
+
+    // br.s to blt.un.s, br to blt.un, leave and leave.s.
+    private static bool IsBranch(int code) => code is >= 0x2b and <= 0x44 or 0xdd or 0xde;
 
     private static IlOperandKind ClassifyOperand(int code) => code switch
     {

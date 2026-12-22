@@ -74,6 +74,16 @@ and `ConditionalAttributeScanner` (over `CSharpText`) to classify direct referen
 commands take from the machine: processes, the cache folder, the Rider installation and the release index; tests
 replace it.
 
+`EffectsInspector` answers `ref effects`. `EffectProgram` opens the scanned assemblies together and resolves tokens,
+overrides and interface implementations. `MethodEffects` interprets one method body: it follows each value along the
+control flow to the objects it can be, keeps what those objects hold for the whole body, and condenses the result into an
+`EffectSummary`, which says which paths from a parameter are written and what is returned. `EffectSolver` reads
+callees before their callers, repeats the ones that call each other in circles, and then searches the shortest way
+from each method to each effect. What code outside the scan does is known by name alone, in `EffectCatalog` (clock,
+files, culture and the like) and `ExternalCalls` (what it writes to and hands back). Summaries, circles and the fan-out of one
+call are bounded. Each bound drops knowledge, so it can hide an effect and doesn't invent one. `CallGraphBuilder` is the simpler graph
+that `ref shapes` uses for reachability.
+
 ## Report serialization and usage analysis
 
 `RefTraceJsonContext` generates the JSON serializers for CLI report envelopes. Some
@@ -97,6 +107,7 @@ fails on any warning or error of Rider.
 | What does a DLL declare/reference? | PE/ECMA-335 metadata | Identity, attributes, static references, declared/forwarded types |
 | What API does a package version declare? | Package bytes from the source, PE metadata | Declared public and protected signatures of one framework folder; not behavior |
 | Where are known reflection APIs referenced? | Method-body IL | Static calls/delegate targets at exact offsets; not execution or reachability |
+| What does a method touch, and is it pure? | Method-body IL of the scanned assemblies, portable PDBs | Paths by which code can reach an effect or write to memory it does not own; not that it runs, and nothing about code outside the scan beyond the catalogue |
 | What loaded in this process? | EventPipe + completed rundown | Observed assemblies/modules over a recorded interval; not an atomic snapshot |
 | Does this configured app publish with Native AOT? | Explicit SDK publish | That command's SDK, RID, output, compiler diagnostics and exit status |
 | Which warnings do the build and Rider report? | The warning and error events of a full rebuild into a separate folder, and InspectCode's SARIF report | The findings of that SDK, that jb version and the repository's settings for the files on disk; not what another jb version or a machine's personal Rider settings would show |

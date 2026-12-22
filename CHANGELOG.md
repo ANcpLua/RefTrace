@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.25.0
+
+* `ref effects` says what a method touches precisely enough to enforce a pure core from the compiled DLL. 0.24.0 called a
+  method pure that added to a list it was handed, read a static field that changes, hashed a string, formatted a
+  `double` in the current culture or read the clock through an interface.
+  * It follows each value back to its owner. New categories: `mutates-argument` and `mutates-state`, and `database`
+    for ADO.NET. `mutable-static` now covers writing to the object in a `static readonly` field and reading a static
+    field that can change. Writing to an object the method made is no effect, also through a helper that fills it.
+  * No longer reported: static fields that only their type's initializer writes, `readonly` fields of another assembly
+    or of a generic type, a `stackalloc` held by a span, and the helpers and caches the compiler and the
+    System.Text.Json source generator write.
+  * Interface and virtual calls are followed to the scanned implementations, and the path marks the step as possible.
+  * `--pure` forbids every category. Violations are printed as `file(line,column): error effects-<category>: …`, which
+    MSBuild takes as errors from an `Exec` task. A `--type` or `--method` that selects nothing now fails a gate with
+    exit code 2, and `--type` can be repeated.
+  * `--since <old.dll>`, repeatable or a folder, lists the methods that gained or lost effects, with the path for each
+    gained one.
+  * Each report ends with methods, pure methods and their share per assembly. The command prints the same text in a
+    terminal and in a pipe; with `--pure` or `--forbid` it lists the violations and no other findings.
+  * JSON gains `purity`, `changes`, and on findings `isPossible` and `location`; `catalogVersion` is `2`.
+  * Methods of `file` types are reported; they counted as generated code. A source generator's own still do.
+  * Measured 2026-12-22 on nami's five Release assemblies (8,580 methods): 1.2 s of CPU time.
+* `ref unused` finds dead, over-scoped, leaking and bloated NuGet dependencies of a solution, and `--gate` fails on
+  them (#70, #72). When only the source could show that a package is used and a source file can't be read, it exits
+  with code 2 (`unreadable-source`) and names the file (#90).
+* `ref api` prints `this` before the first parameter of an extension method (#90).
+* `ref warnings` names jb 2026.3.2 as the version that reads C# 15 `with(...)` in collection expressions correctly.
+
 ## 0.24.0
 
 * `ref warnings --rider-only` runs Rider's inspections without the rebuild that lists the build's warnings and

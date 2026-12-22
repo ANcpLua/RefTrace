@@ -40,7 +40,9 @@ ref reflection path/to/library.dll --json
 ref reflection path/to/library.dll --fail-on-findings
 ref layers path/to/library.dll --forbid 'MyApp.Domain.*=>MyApp.Infrastructure.*' --cycles
 ref layers path/to/a.dll path/to/b.dll --types --json
-ref effects path/to/library.dll --type 'MyApp.Domain.*' --forbid filesystem --forbid network --forbid sync-over-async
+ref effects path/to/library.dll --type 'MyApp.Domain.*' --pure
+ref effects path/to/new/library.dll --since path/to/old/library.dll
+ref effects path/to/library.dll --forbid filesystem --forbid network --json
 ref shapes path/to/App.dll --fail-on captive-dependency --fail-on ctor-cycle
 ref shapes path/to/App.dll --gate-call 'MyApp.FeatureFlags.IsEnabled' --json
 ref aot inspect path/to/library.dll
@@ -143,15 +145,86 @@ matched against both namespace and metadata type name. Namespace cycles (and typ
 detected cycle into an exit-1 policy failure. Reflection, dynamic loading, and string-based DI
 lookups are outside static metadata and IL evidence.
 
-`effects` builds a static call graph across one or more managed DLL/EXE files, folds compiler-generated
-async/iterator state machines back onto their declaring methods, and classifies catalogued IL effects
-(`async-void`, `environment`, `filesystem`, `locking`, `mutable-static`, `network`, `non-determinism`,
-`process`, `reflection`, `sync-over-async`, `unsafe`). Effects propagate backwards across the static
-call graph via reverse BFS so each method receives the shortest witness call path to each reachable
-effect category; `--direct-only` restricts output to direct IL sites. `--forbid <category>` returns
-exit 1 when any matching method reaches a forbidden category. Compiler-generated awaiter `GetResult()`
-calls inside state-machine `MoveNext` bodies are excluded from `sync-over-async`. Absence of findings
-is scoped strictly to the scanned assemblies and static call graph.
+`effects` says for each method what it touches, from the IL of one or more managed DLL/EXE files. It follows every
+value of a method body back to its owner: a parameter, `this`, a static field, or an object the method made itself.
+Writing to what the method made is no effect, so filling a local list and returning it is pure. The categories:
+
+| Category | The method |
+| --- | --- |
+| `mutates-argument` | writes to memory it reaches through a parameter; an `out` parameter is a second return value and doesn't count |
+| `mutates-state` | writes through `this`, outside constructors and `init` accessors |
+| `mutable-static` | writes through a static field, or reads one that can change: it is not `readonly`, and something other than its type's own initializer writes it or code outside the scan could |
+| `non-determinism` | reads the clock, randomness, a timer or a hash code that differs per process |
+| `environment` | reads or writes environment variables, the console, a log, the current directory, the current `Activity` or the current culture |
+| `filesystem`, `network`, `database`, `process` | calls an API of that kind; `database` is ADO.NET by its member names |
+| `locking`, `sync-over-async`, `async-void`, `reflection`, `unsafe` | uses that construct |
+
+- **Calls.** What a scanned method does to its parameters counts for the caller by owner: a method that fills the list
+  it is handed is `mutates-argument`, and a caller that hands it a list of its own stays pure. Everything else a callee
+  touches counts for its callers too. `--direct-only` leaves calls out.
+- **Generated code.** Lambdas and local functions, closures, async and iterator state machines, delegate caches and
+  the caches of a `JsonSerializerContext` belong to the method they are written in and are no state of the program. A
+  lambda counts where it is created. A `GetHashCode` and a record's generated `ToString` don't answer for a seeded hash
+  or the culture themselves; a method that calls them does.
+- **Interface and virtual calls** are followed to the scanned implementations. Such a step is marked
+  `(possible: IClock.get_Now)` in the path, unless the receiver's own type is known, and a path without one is preferred.
+  Interfaces and base types of .NET itself (`IDisposable`, `IEnumerable<T>`, `object`) are followed only from a
+  receiver whose type is known, and a call with more than 32 possible targets is not followed: either would tie every
+  caller to every implementation.
+- **Culture.** `d.ToString()` and `$"{d}"` count for `double`, `float`, `decimal` and dates, not for integers, whose
+  negative sign alone depends on the culture, nor with a culture passed or a round-trip format such as `O`. With
+  `System.Globalization.Invariant` in the application's `.runtimeconfig.json` beside a scanned DLL, nothing depends on
+  the culture.
+- **Code outside the scan** is known by a catalogue of names. A method that returns nothing is taken to change what it
+  is called on; anything else that is not listed counts as leaving its arguments alone, because a false alarm costs the
+  reader more than a miss.
+
+`--pure` forbids every category and `--forbid <category>` (repeatable) one, for the methods that `--type` (repeatable)
+and `--method` select; a glob that selects nothing is exit 2, so that a misspelled gate can't pass. Each violation is one line in the
+format MSBuild reads as an error, with file and line from the PDB beside or inside the DLL, or the DLL's path without one:
+
+```text
+src/Orders.cs(12,9): error effects-non-determinism: Shop.Orders.Total(Shop.IClock) can have the effect non-determinism through Shop.SystemClock.get_Now (possible: Shop.IClock.get_Now): Reads the clock, … (src/Clock.cs:7)
+```
+
+A build target can therefore call it, and the build fails at the line:
+
+```xml
+<Target Name="PureCore" AfterTargets="Build">
+  <Exec Command="ref effects &quot;$(TargetPath)&quot; --type &quot;Shop.Core.*&quot; --pure" />
+</Target>
+```
+
+Name the DLLs that implement its interfaces as well, usually the application's, and those of the projects it calls: a
+call that ends outside the scanned files has no known effect beyond the catalogue.
+
+`--since <old.dll>` (repeatable, or a folder of old builds) reports only the methods whose effects differ from the old
+build: what each gained, with the path, and what it lost. Methods that have the new effect themselves come before the
+ones that only call them. A scanned assembly without an old build is new, and all its methods count as added; for the
+other assemblies it is read as it is now, so what they call there counts as unchanged. With
+`--pure` or `--forbid` only gained effects fail. Every report ends with the
+number of selected methods and the pure ones per assembly.
+
+An application of 8,580 methods took 1.2 s of CPU time on 2026-12-22 (nami's five assemblies, an M-series Mac). Code whose
+methods call each other in large circles takes longer: 39 s for the 16,330 methods of `System.Private.Xml` and two
+minutes for the 39,928 of Roslyn's C# compiler.
+
+What slips through:
+
+- A call to an interface whose implementations are not scanned, or into an assembly that is not. The catalogue covers
+  .NET itself and what follows from a name or a signature.
+- A delegate that comes from outside the scan, or is stored and invoked elsewhere. When a scanned method invokes a
+  function it was passed, what the function does to its own argument is not carried back.
+- What a static initializer does when a method triggers it. It is listed as a method of its own, `.cctor`.
+- A call with more than 32 possible targets, and objects more than three fields deep.
+
+What is reported although it can't happen:
+
+- An effect in a branch that the caller's arguments rule out.
+- A write to an own object inside a collection that also holds objects of an argument: the collection is one place.
+- A write to an own object in a field that first held an argument's: `box.Tags = other.Tags; box.Tags = box.Tags.ToList();
+  box.Tags.Add("a")`. Fields are read regardless of order. The variables of a closure and of an async method or iterator
+  that is compiled to a state machine are fields too, so `items = items.ToList()` doesn't help there.
 
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
@@ -834,7 +907,7 @@ Exit codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, no suppression that fails, or no failing dependency finding from `unused` |
-| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` forbidden categories, `shapes` hazards matching `--fail-on`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, a suppression that fails, or a failing dependency finding from `unused` |
+| 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` that `--pure` or `--forbid` forbids (with `--since`, gained ones), `shapes` hazards matching `--fail-on`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, a suppression that fails, or a failing dependency finding from `unused` |
 | 2 | Invalid input, unsupported artifact, failed restore, missing build output (`build-required`), ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup`, `suppressions` or `unused` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
