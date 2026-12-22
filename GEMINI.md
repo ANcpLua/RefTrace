@@ -10,13 +10,13 @@ When a fact here changes, change it in both files.
 ## Where to work
 
 - Leave the clone `~/RiderProjects/RefTrace` on a clean `main` and work in a worktree
-  (`git worktree add ../RefTrace-wt-<topic> -b <branch> origin/main`). agy reads the `debug-trace` skill from
-  that clone's files: `~/.gemini/config/skills.json` points at `~/.claude/skills`, where `debug-trace` links
+  (`git worktree add ../RefTrace-wt-<topic> -b <branch> origin/main`). agy reads the `ref` skill from
+  that clone's files: `~/.gemini/config/skills.json` points at `~/.claude/skills`, where `ref` links
   into the clone (read 2026-12-21), and Claude Code reads it the same way, so an edit or a branch there
   changes the skill every open session sees.
 - Try a change on the working tree: `dotnet run --project src/RefTrace.Cli -- <command> ...`, or `make audit`
   to run `review` on this repository's packages. The installed `ref` is a published release, not your
-  change, so the debug-trace skill's advice to run the installed `ref` does not hold here.
+  change, so the `ref` skill's advice to run the installed `ref` does not hold here.
 - `dotnet-tools.json` pins only InspectCode (`jb`). With RefTrace pinned there, `dotnet tool run ref` would
   start a release instead of your change, and every release would need a commit raising the pin.
 
@@ -40,7 +40,7 @@ When a fact here changes, change it in both files.
   and the branch. A merge that adds commands, agents, hooks or MCP servers takes effect in Claude Code only
   after a restart; name it in your report.
 - A merge that changes `plugins/debug-trace/skills` runs `.github/workflows/gemini-web-export.yml`, whose
-  artifact `gemini-web-skills` holds `debug-trace.zip`; the workflow builds it with the exporter of
+  artifact `gemini-web-skills` holds `ref.zip`; the workflow builds it with the exporter of
   `ANcpLua/claude-skills` at the commit in `EXPORTER_SHA`, so raise that pin when the exporter changes.
   Replacing the skill in Gemini Web needs a browser, and agy's `/browser` does not run on this Mac: it starts
   `chrome-devtools-mcp` with `npx` and there is no Node.js here, Chrome's remote debugging is off, and only

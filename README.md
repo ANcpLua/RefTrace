@@ -138,10 +138,9 @@ agents that read that file), for example:
 Type names are metadata names: `+` joins nested types, and a backtick with the number of type parameters marks a
 generic type, as in ``System.Collections.Generic.List`1``.
 
-Agents can select the [`debug-trace` skill](plugins/debug-trace/skills/debug-trace/SKILL.md) when debugging
-a failure or tracing a request or dependency in .NET. It uses `ref` for .NET evidence, and it sends
-questions about a solution's warnings, code style and pinned versions to `ref warnings`, `ref cleanup` and
-`ref outdated`. This repository is also its plugin marketplace.
+Agents have the [`ref` skill](plugins/debug-trace/skills/ref/SKILL.md): it says which command answers which .NET
+question (a wrong result, a package's API, what a method touches, warnings, dependencies) and how to read the answer.
+A test keeps its commands and options in step with the tool. This repository is also its plugin marketplace.
 
 - In Claude Code, run `claude plugin marketplace add ANcpLua/RefTrace` and
   `claude plugin install debug-trace@reftrace --scope user`. In `/plugin` → **Marketplaces**,
