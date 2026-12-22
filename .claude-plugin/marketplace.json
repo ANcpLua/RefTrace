@@ -3,12 +3,12 @@
   "owner": {
     "name": "ANcpLua"
   },
-  "description": "The debug-trace skill for Claude, which debugs .NET with the RefTrace tool (command ref).",
+  "description": "The ref skill for Claude, which answers .NET questions with the RefTrace tool (command ref).",
   "plugins": [
     {
       "name": "debug-trace",
       "source": "./plugins/debug-trace",
-      "description": "Debug wrong results, crashes, hangs, failing tests and misleading diagnostics in .NET, and trace requests and dependencies. Says what a method touches, whether it is pure, and which side effects a change adds. Uses RefTrace for NuGet, managed assemblies and CLR loader events, and for a .NET solution's warnings (the build and Rider), suppressions, Rider's cleanup of named files, outdated versions, and unused, over-scoped or bloated dependencies."
+      "description": "Answers .NET questions with proof through the RefTrace tool (command ref): wrong results, crashes and hangs; what a method touches and which side effects a change adds; the API a NuGet package really has and what changed between versions; dependencies, loaded assemblies, unused and outdated packages; the warnings of the build and Rider, suppressions and cleanup; Native AOT."
     }
   ]
 }

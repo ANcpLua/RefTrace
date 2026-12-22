@@ -1,7 +1,7 @@
-name: Export debug-trace for Gemini Web
+name: Export the ref skill for Gemini Web
 
 # Gemini Web has no marketplace sync (2026-12-06): a changed skill reaches it only through the skill's
-# More > Replace skill. On every push to main that changes the debug-trace skill, this exports it with the
+# More > Replace skill. On every push to main that changes the ref skill, this exports it with the
 # exporter of ANcpLua/claude-skills, which holds the measured Gemini Web upload rules, and uploads the zip
 # as the gemini-web-skills artifact. The exporter is pinned to a claude-skills commit; raise the pin when
 # that exporter changes (claude-skills .github/workflows/gemini-web-export.yml runs on such a change).
@@ -39,7 +39,7 @@ jobs:
       - name: Export for Gemini Web
         run: |
           python3 .exporter/scripts/export_gemini_web.py \
-            --skills-root "$GITHUB_WORKSPACE/plugins/debug-trace/skills" --skills debug-trace \
+            --skills-root "$GITHUB_WORKSPACE/plugins/debug-trace/skills" --skills ref \
             --output "$RUNNER_TEMP/gemini-web-skills" --manifest "$RUNNER_TEMP/gemini-web-skills/manifest.json" \
             --wrap-examples --drop-harnesses --zip
       - name: Upload the archive
@@ -47,7 +47,7 @@ jobs:
         with:
           name: gemini-web-skills
           path: |
-            ${{ runner.temp }}/gemini-web-skills/debug-trace.zip
+            ${{ runner.temp }}/gemini-web-skills/ref.zip
             ${{ runner.temp }}/gemini-web-skills/manifest.json
           if-no-files-found: error
           retention-days: 30
@@ -56,12 +56,12 @@ jobs:
           python3 - "$RUNNER_TEMP/gemini-web-skills/manifest.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
           import json, os, sys
           s = json.load(open(sys.argv[1]))["skills"][0]
-          print("## debug-trace for Gemini Web\n")
+          print("## ref for Gemini Web\n")
           print("On Alexander's Mac, a Claude Code session with Claude in Chrome syncs this via the Mac skill "
                 "`gemini-web-skill-sync` (it hashes Gemini Web's copy, replaces it if stale, and verifies; "
                 "`agy` mails a Claude Code session with `Report to:`).\n")
           print("Manual fallback: download the `gemini-web-skills` artifact of this run. In Gemini Web, open Skills, then "
-                "debug-trace > More > Replace skill, upload `debug-trace.zip`, then debug-trace > More > Install, "
+                "ref > More > Replace skill, upload `ref.zip`, then ref > More > Install, "
                 "because Replace takes it out of Installed. Reload after about 10 seconds to see the change.\n")
           print(f"RefTrace `{os.environ['GITHUB_SHA'][:7]}`, exporter `{os.environ['EXPORTER_SHA'][:7]}`: "
                 f"{s['exportedFiles']} of {s['sourceFiles']} files, {len(s['danglingLinks'])} dangling links.")

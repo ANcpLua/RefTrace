@@ -9,7 +9,7 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
 
 - Try your changes with the working tree: `dotnet run --project src/RefTrace.Cli -- <command> …`, or
   `make audit` to run `review` on this repository's packages. An installed `ref` is a published release,
-  not your changes, so the debug-trace skill's advice to use the installed or pinned `ref` doesn't apply here.
+  not your changes, so the `ref` skill's advice to use the installed or pinned `ref` doesn't apply here.
 - `dotnet-tools.json` pins only InspectCode (`jb`). Don't add RefTrace to it: every release would need a
   manual commit to raise the pin, and `dotnet tool run ref` would start that release instead of your changes.
 - Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and `make warnings`
@@ -28,16 +28,16 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
   repository is the claude.ai marketplace of the debug-trace plugin, and claude.ai syncs it when a pull
   request merges (3 s on 2026-12-01), not on a push (`e212ccf` was not synced 15 minutes later).
 - Whoever merges runs `git pull --ff-only` in `~/RiderProjects/RefTrace` at once: since 2026-12-13
-  Claude Code on the Mac reads the `debug-trace` skill from that clone through a link in
+  Claude Code on the Mac reads the plugin's one skill, `ref` (`debug-trace` until 2026-12-22), from that clone through a link in
   `~/.claude/skills`, with `debug-trace@synced` off, and open sessions pick up the edit live; the
   other Claude surfaces load the account copy. A skill change needs no word to Alexander; a merge
   that adds commands, agents, hooks or MCP servers, which load at start, is told to them with a
   restart (dotfiles `docs/mac/skills.md`, After a merge).
-  agy reads the debug-trace skill from that clone's files through `~/.gemini/config/skills.json`
+  agy reads the `ref` skill from that clone's files through `~/.gemini/config/skills.json`
   (read 2026-12-08). For the same reason, work on a branch in a worktree and leave that clone on a
   clean `main`.
 - Gemini Web has no marketplace sync (2026-12-06). A merge that changes `plugins/debug-trace/skills` runs
-  `.github/workflows/gemini-web-export.yml`; its `gemini-web-skills` artifact holds `debug-trace.zip` for
+  `.github/workflows/gemini-web-export.yml`; its `gemini-web-skills` artifact holds `ref.zip` for
   Gemini Web's More > Replace skill. On the Mac, a Claude Code session with Claude in Chrome runs
   Replace and Install via the Mac skill `gemini-web-skill-sync` (`agy` mails a Claude Code session with
   `Report to:`). The workflow uses the exporter of `ANcpLua/claude-skills` at the commit in
