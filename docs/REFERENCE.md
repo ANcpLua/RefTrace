@@ -196,7 +196,7 @@ A build target can therefore call it, and the build fails at the line:
 ```
 
 Name the DLLs that implement its interfaces as well, usually the application's, and those of the projects it calls: a
-call that ends outside the scanned files has no known effect.
+call that ends outside the scanned files has no known effect beyond the catalogue.
 
 `--since <old.dll>` (repeatable, or a folder of old builds) reports only the methods whose effects differ from the old
 build: what each gained, with the path, and what it lost. Methods that have the new effect themselves come before the

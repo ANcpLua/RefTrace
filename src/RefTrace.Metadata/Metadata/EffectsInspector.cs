@@ -224,13 +224,17 @@ public static class EffectsInspector
                 if (files.ContainsKey(summary.Assembly)) before.TryAdd(identity, summary);
             var changes = new List<MethodEffectChange>();
             var changed = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var (identity, now) in methods)
+            var pairs = methods.Select(m => (m.Identity, Now: m.Summary, Then: before.Remove(m.Identity, out var then) ? then : null)).ToArray();
+            // What is left can be a method of a file-local type from another checkout.
+            var moved = before.Keys.GroupBy(EffectMethod.WithoutFileHash, StringComparer.Ordinal).ToDictionary(g => g.Key, g => new Queue<string>(g), StringComparer.Ordinal);
+            foreach (var (identity, now, same) in pairs)
             {
-                var known = before.Remove(identity, out var then);
+                var then = same;
+                if (then is null && moved.TryGetValue(EffectMethod.WithoutFileHash(identity), out var candidates) && candidates.TryDequeue(out var formerly)) before.Remove(formerly, out then);
                 MethodEffectFinding[] gained = [.. now.Findings.Where(f => then is null || then.Findings.All(o => o.Category != f.Category))];
                 MethodEffectFinding[] lost = [.. (then?.Findings ?? []).Where(o => now.Findings.All(f => f.Category != o.Category))];
                 if (gained.Length + lost.Length == 0) continue;
-                changes.Add(new(now.Assembly, now.Type, now.Method, now.Signature, known ? "changed" : "added", gained, lost));
+                changes.Add(new(now.Assembly, now.Type, now.Method, now.Signature, then is null ? "added" : "changed", gained, lost));
                 changed.Add(identity);
             }
             changes.AddRange(before.Values.Where(m => m.Findings.Count > 0)

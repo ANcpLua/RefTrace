@@ -91,9 +91,11 @@ internal sealed partial class EffectMethod(int index, EffectTypeDefinition type,
 
     public string DisplayName => Type.Name + "." + Name;
     public string Signature { get; } = $"{type.Name}.{name}({reportSignature})";
-    // The same for two builds of one source, and different for overloads that Signature spells alike, because it leaves
-    // out generic arguments. The name of a file-local type holds a hash of its file's path, which differs per checkout.
-    public string Identity => FileHash().Replace(Type.Assembly.Name + "|" + Type.Name + "|" + Key, "");
+    // Tells overloads apart that Signature spells alike, because it leaves out generic arguments.
+    public string Identity => Type.Assembly.Name + "|" + Type.Name + "|" + Key;
+
+    // The name of a file-local type holds a hash of its file's path, which differs between two checkouts of one source.
+    public static string WithoutFileHash(string identity) => FileHash().Replace(identity, "");
 
     [GeneratedRegex("(?<=<[^<>|]*>F)[0-9A-Fa-f]{16,}(?=__)")]
     private static partial Regex FileHash();

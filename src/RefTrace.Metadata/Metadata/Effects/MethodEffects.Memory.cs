@@ -224,7 +224,12 @@ internal sealed partial class MethodEffects
         SummaryTarget TargetOf(int id)
         {
             var node = _nodes[id];
-            if (OwnerOf(node) is { } owner) return new(SummaryTargetKind.Owned, owner, node.Kind == EffectNodeKind.Cell && node.Holder!.Kind == EffectNodeKind.Owned ? node.Field : null);
+            if (OwnerOf(node) is { } owner)
+            {
+                // The address of a part of a struct counts as the address of the struct.
+                while (node.Kind == EffectNodeKind.Cell && node.Holder!.Kind == EffectNodeKind.Cell) node = node.Holder;
+                return new(SummaryTargetKind.Owned, owner, node.Kind == EffectNodeKind.Cell ? node.Field : null);
+            }
             if (node.Kind == EffectNodeKind.Unknown) return new(SummaryTargetKind.Unknown);
             if (visited.Add(id)) pending.Enqueue(id);
             return new(results.Contains(id) ? SummaryTargetKind.Result : SummaryTargetKind.Interior);

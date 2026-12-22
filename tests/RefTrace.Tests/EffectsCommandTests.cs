@@ -171,6 +171,10 @@ public sealed partial class EffectsCommandTests(TestContext context)
     }
 
     [TestMethod]
+    public void Since_FindsNoChangeInTheSameAssembly()
+        => Assert.IsEmpty(EffectsInspector.Read([Fixture], new() { Since = [Fixture] }).Changes!.Methods);
+
+    [TestMethod]
     public void Since_KeepsTheEffectsOfAssembliesWithoutAnOldBuild()
     {
         // The tests call into RefTrace.Metadata. With an old build of the tests alone, what they call there is unchanged.

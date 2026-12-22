@@ -30,6 +30,7 @@ public static class SetOnce
     private static int s_byReference = 3;
     private static Position s_position;
     private static int s_slot;
+    private static Position s_pair;
     private static int s_covered;
     private static SpinWait s_spin;
 #pragma warning restore IDE0044
@@ -44,6 +45,9 @@ public static class SetOnce
     [Effects("mutable-static")] public static ref int Slot() => ref s_slot;
     [Effects("mutable-static")] public static void WriteSlot() => Slot() = 3;
     [Effects("mutable-static")] public static int ReadSlot() => s_slot;
+    [Effects("mutable-static")] public static ref int PartOf() => ref s_pair.X;
+    [Effects("mutable-static")] public static void WritePartOf() => PartOf() = 1;
+    [Effects("mutable-static")] public static int ReadPair() => s_pair.X;
     [Effects("mutable-static")] public static void WriteCovered() => MemoryMarshal.CreateSpan(ref s_covered, 1)[0] = 1;
     [Effects("mutable-static")] public static int ReadCovered() => s_covered;
     [Effects("mutable-static")] public static void Spin() => s_spin.SpinOnce();
@@ -209,6 +213,7 @@ public static class Reviewed
     [Effects("environment")] public static void SortStrings()
     {
         var names = new[] { "b", "a" };
+        // ReSharper disable once DefaultStringComparerUsage // fixture: the culture-sensitive order that ref effects has to find
         Array.Sort(names);
     }
 
