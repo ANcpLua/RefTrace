@@ -1,23 +1,26 @@
 using System.IO.Enumeration;
-using System.Reflection;
-using System.Reflection.Metadata;
-using System.Reflection.Metadata.Ecma335;
-using System.Reflection.PortableExecutable;
+using System.Text.Json;
 using RefTrace.Core;
 
 namespace RefTrace.Metadata;
 
 public static class EffectsInspector
 {
-    public const string CatalogVersion = "1";
+    public const string CatalogVersion = "2";
+    internal const string MutableStatic = "mutable-static";
+    private const string MutatesArgument = "mutates-argument";
+    private const string MutatesState = "mutates-state";
 
     public static IReadOnlyList<string> Categories { get; } =
     [
         "async-void",
+        "database",
         "environment",
         "filesystem",
         "locking",
-        "mutable-static",
+        MutableStatic,
+        MutatesArgument,
+        MutatesState,
         "network",
         "non-determinism",
         "process",
@@ -28,17 +31,9 @@ public static class EffectsInspector
 
     private static readonly HashSet<string> ValidCategories = new(Categories, StringComparer.Ordinal);
 
-    public static EffectsReport Read(
-        IReadOnlyList<string> paths,
-        string? typeFilter = null,
-        string? methodFilter = null,
-        IReadOnlyList<string>? forbidCategories = null,
-        bool directOnly = false)
+    public static EffectsReport Read(IReadOnlyList<string> paths, EffectsQuery query)
     {
-        if (paths.Count == 0)
-            throw new InspectionException("invalid-argument", "Specify at least one managed DLL or EXE.");
-        var forbidden = ValidateCategories(forbidCategories);
-        var opened = new List<(FileStream Stream, string Path)>(paths.Count);
+        var opened = new List<(Stream Stream, string Path)>(paths.Count);
         try
         {
             foreach (var path in paths)
@@ -46,302 +41,247 @@ public static class EffectsInspector
                 var fullPath = Path.GetFullPath(path);
                 opened.Add((File.OpenRead(fullPath), fullPath));
             }
-            return ReadCore(opened.Select(item => ((Stream)item.Stream, item.Path)).ToArray(),
-                typeFilter, methodFilter, forbidden, directOnly);
+            return Read(opened, query);
         }
         finally
         {
-            foreach (var item in opened) item.Stream.Dispose();
+            foreach (var (stream, _) in opened) stream.Dispose();
         }
     }
 
-    public static EffectsReport Read(
-        IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
-        string? typeFilter = null,
-        string? methodFilter = null,
-        IReadOnlyList<string>? forbidCategories = null,
-        bool directOnly = false)
+    public static EffectsReport Read(IReadOnlyList<(Stream Stream, string SourcePath)> inputs, EffectsQuery query)
     {
         if (inputs.Count == 0)
             throw new InspectionException("invalid-argument", "Specify at least one managed DLL or EXE.");
-        return ReadCore(inputs, typeFilter, methodFilter, ValidateCategories(forbidCategories), directOnly);
+        var forbidden = query.Pure ? Categories : ValidateCategories(query.Forbidden);
+        var cultureIsFixed = inputs.Any(i => IsCultureInvariant(i.SourcePath));
+
+        using var program = new EffectProgram(inputs);
+        using var locations = new EffectLocations();
+        var methods = Summaries(program, cultureIsFixed, query, locations);
+        // A gate over a misspelled name would pass without having looked at anything.
+        if (forbidden.Count > 0)
+        {
+            foreach (var glob in query.Types.Where(glob => !methods.Any(m => MatchesFilter(m.Summary.Type, glob))))
+                throw new InspectionException("invalid-argument", $"No scanned method matches --type '{glob}'{(query.Method is null ? "" : $" and --method '{query.Method}'")}.");
+            if (methods.Count == 0)
+                throw new InspectionException("invalid-argument", query.Method is null ? "The scanned assemblies have no methods." : $"No scanned method matches --method '{query.Method}'.");
+        }
+
+        var (changes, changed) = query.Since.Count == 0 ? (null, null) : Compare(program, methods, cultureIsFixed, query);
+        var judged = changes is null
+            ? methods.Select(m => m.Summary).SelectMany(m => m.Findings, (m, f) => (m.Assembly, m.Type, m.Method, m.Signature, Finding: f))
+            : changes.Methods.SelectMany(m => m.Gained, (m, f) => (m.Assembly, m.Type, m.Method, m.Signature, Finding: f));
+        var forbiddenSet = forbidden.ToHashSet(StringComparer.Ordinal);
+        EffectViolation[] violations =
+        [
+            .. judged.Where(item => forbiddenSet.Contains(item.Finding.Category)).Select(item => new EffectViolation(item.Finding.Category, item.Assembly,
+                item.Type, item.Method, item.Signature, item.Finding.IsDirect, item.Finding.WitnessPath, item.Finding.Evidence)
+            {
+                IsPossible = item.Finding.IsPossible,
+                Location = item.Finding.Location
+            })
+        ];
+        return new([.. program.Assemblies.Select(a => a.SourcePath)], [.. program.Assemblies.Select(a => a.Name)], methods.Count,
+            program.Methods.Count(m => m.HasBody), CatalogVersion, query.DirectOnly, violations.Length == 0, forbidden,
+            [.. methods.Where(m => changed is null || changed.Contains(m.Identity)).Select(m => m.Summary)], violations,
+            [
+                "Reads compiled IL of the scanned assemblies; a path shows that code can run, not that it does.",
+                "A step marked possible is one of the implementations that an interface or virtual call can reach; interfaces and base types of .NET itself are followed only from a receiver whose type is known.",
+                "Not seen: what a delegate does that comes from outside the scan or is stored and invoked elsewhere (a lambda counts where it is created), what a static initializer does when a method triggers it, and writes by methods outside the scan that the catalogue does not list.",
+                .. cultureIsFixed ? ["The application sets System.Globalization.Invariant, so nothing depends on the current culture."] : Array.Empty<string>()
+            ])
+        {
+            Purity =
+            [
+                .. methods.Select(m => m.Summary).GroupBy(m => m.Assembly, StringComparer.Ordinal)
+                    .Select(g => new AssemblyPurity(g.Key, g.Count(), g.Count(m => m.PureInScannedAssemblies)))
+            ],
+            Changes = changes
+        };
     }
 
-    private static string[] ValidateCategories(IReadOnlyList<string>? forbidCategories)
+    private static IReadOnlyList<string> ValidateCategories(IReadOnlyList<string> categories)
     {
-        if (forbidCategories is null || forbidCategories.Count == 0) return [];
-        var normalized = new List<string>(forbidCategories.Count);
-        foreach (var raw in forbidCategories)
+        var known = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var raw in categories)
         {
             var category = raw.Trim();
             if (!ValidCategories.Contains(category))
                 throw new InspectionException("invalid-argument",
                     $"Unknown effect category '{raw}'. Valid categories: {string.Join(", ", Categories)}.");
-            if (!normalized.Contains(category, StringComparer.Ordinal))
-                normalized.Add(category);
+            known.Add(category);
         }
-        return [.. normalized.OrderBy(c => c, StringComparer.Ordinal)];
-    }
-
-    private static EffectsReport ReadCore(
-        IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
-        string? typeFilter,
-        string? methodFilter,
-        string[] forbidden,
-        bool directOnly)
-    {
-        // Rewind seekable streams after building the call graph so direct-effect scanning can resolve tokens per PE.
-        var graph = CallGraphBuilder.Build(inputs);
-        var directByMethod = new Dictionary<MethodId, List<DirectEffect>>();
-
-        foreach (var (id, node) in graph.Methods)
-        {
-            var list = new List<DirectEffect>();
-            if (node.IsAsyncVoid)
-            {
-                list.Add(new("async-void", id.DisplayName, node.Token, 0, "MethodSignature",
-                    id.Assembly, id.Type, id.Name, "Async method returns void; unhandled exceptions cannot be awaited by callers."));
-            }
-            if (node.Attributes.HasFlag(MethodAttributes.PinvokeImpl))
-            {
-                list.Add(new("unsafe", id.DisplayName, node.Token, 0, "PInvoke",
-                    id.Assembly, id.Type, id.Name, "Declares a P/Invoke native call."));
-            }
-            else if (node.HasPointerSignature)
-            {
-                list.Add(new("unsafe", id.DisplayName, node.Token, 0, "MethodSignature",
-                    id.Assembly, id.Type, id.Name, "Method signature uses an unmanaged pointer type."));
-            }
-            foreach (var body in node.Bodies)
-            {
-                if (body.HasPointerLocals)
-                {
-                    list.Add(new("unsafe", body.CallerLocation, body.CallerToken, 0, "LocalSignature",
-                        id.Assembly, id.Type, id.Name, "Method declares an unmanaged pointer local variable."));
-                }
-            }
-            if (list.Count > 0) directByMethod[id] = list;
-        }
-
-        // Second pass over each PE's metadata tables to classify IL tokens from already-decoded CallGraphMethod.Bodies.
-        var byAssembly = graph.Methods.Values.GroupBy(m => m.Id.Assembly, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
-
-        foreach (var (stream, _) in inputs)
-        {
-            if (stream.CanSeek) stream.Position = 0;
-            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
-            var reader = pe.GetMetadataReader();
-            var names = new MetadataNames(reader);
-            if (!byAssembly.TryGetValue(names.AssemblyName, out var assemblyMethods)) continue;
-
-            foreach (var node in assemblyMethods)
-            {
-                foreach (var body in node.Bodies)
-                {
-                    foreach (var ins in body.Instructions)
-                    {
-                        if (ins.Kind == IlOperandKind.Unsafe)
-                        {
-                            AddDirect(directByMethod, node.Id, new("unsafe", body.CallerLocation, body.CallerToken,
-                                ins.Offset, ins.Instruction.ToString(), node.Id.Assembly, node.Id.Type, node.Id.Name,
-                                $"Executes unmanaged memory opcode {ins.Instruction}."));
-                            continue;
-                        }
-                        if (ins.Kind == IlOperandKind.Field && ins.Instruction is ILOpCode.Stsfld or ILOpCode.Ldsflda)
-                        {
-                            var fieldHandle = MetadataTokens.EntityHandle(ins.Token);
-                            var field = names.Field(fieldHandle);
-                            if (!field.IsInitOnly && !IsCompilerGeneratedStaticCache(field.Type, field.Name))
-                            {
-                                AddDirect(directByMethod, node.Id, new("mutable-static", body.CallerLocation, body.CallerToken,
-                                    ins.Offset, ins.Instruction.ToString(), field.Assembly, field.Type, field.Name,
-                                    ins.Instruction == ILOpCode.Stsfld
-                                        ? "Writes to a non-initonly static field."
-                                        : "Takes the address of a non-initonly static field."));
-                            }
-                            continue;
-                        }
-                        if (ins.Kind != IlOperandKind.Method) continue;
-
-                        var target = names.Method(MetadataTokens.EntityHandle(ins.Token));
-                        var classified = ClassifyCall(target.Assembly, target.Type, target.Member, body.IsStateMachineBody);
-                        if (classified is null) continue;
-                        AddDirect(directByMethod, node.Id, new(classified.Value.Category, body.CallerLocation, body.CallerToken,
-                            ins.Offset, ins.Instruction.ToString(), target.Assembly, target.Type, target.Member, classified.Value.Reason));
-                    }
-                }
-            }
-        }
-
-        // Propagate effects via reverse BFS from direct-effect methods to compute shortest witness paths.
-        var findingsByMethod = new Dictionary<MethodId, Dictionary<string, MethodEffectFinding>>();
-        foreach (var (methodId, directs) in directByMethod)
-        {
-            var perCategory = new Dictionary<string, MethodEffectFinding>(StringComparer.Ordinal);
-            foreach (var direct in directs
-                .OrderBy(d => d.Category, StringComparer.Ordinal)
-                .ThenBy(d => d.IlOffset)
-                .ThenBy(d => d.TargetType, StringComparer.Ordinal)
-                .ThenBy(d => d.TargetMember, StringComparer.Ordinal))
-            {
-                perCategory.TryAdd(direct.Category, new(direct.Category, true, [methodId.DisplayName], direct));
-            }
-            findingsByMethod[methodId] = perCategory;
-        }
-
-        if (!directOnly)
-        {
-            foreach (var category in Categories)
-            {
-                var queue = new Queue<(MethodId Node, MethodEffectFinding Finding)>();
-                foreach (var (methodId, map) in findingsByMethod.OrderBy(kv => kv.Key.FullDisplayName, StringComparer.Ordinal))
-                {
-                    if (map.TryGetValue(category, out var directFinding))
-                        queue.Enqueue((methodId, directFinding));
-                }
-
-                while (queue.Count > 0)
-                {
-                    var (currentId, currentFinding) = queue.Dequeue();
-                    if (!graph.Methods.TryGetValue(currentId, out var currentNode)) continue;
-
-                    foreach (var callerId in currentNode.Callers.OrderBy(c => c.FullDisplayName, StringComparer.Ordinal))
-                    {
-                        if (!findingsByMethod.TryGetValue(callerId, out var callerMap))
-                        {
-                            callerMap = new(StringComparer.Ordinal);
-                            findingsByMethod[callerId] = callerMap;
-                        }
-                        if (callerMap.ContainsKey(category)) continue;
-
-                        string[] witness = [callerId.DisplayName, .. currentFinding.WitnessPath];
-                        var propagated = new MethodEffectFinding(category, false, witness, currentFinding.Evidence);
-                        callerMap[category] = propagated;
-                        queue.Enqueue((callerId, propagated));
-                    }
-                }
-            }
-        }
-
-        var forbiddenSet = new HashSet<string>(forbidden, StringComparer.Ordinal);
-        var summaries = new List<MethodEffectSummary>();
-        var violations = new List<EffectViolation>();
-
-        foreach (var node in graph.Methods.Values
-            .Where(m => !m.IsCompilerGenerated && (m.Bodies.Count > 0 || m.IsAsyncVoid || m.Attributes.HasFlag(MethodAttributes.PinvokeImpl)))
-            .Where(m => MatchesFilter(m.Id.Type, typeFilter) && MatchesFilter(m.Id.Name, methodFilter))
-            .OrderBy(m => m.Id.Assembly, StringComparer.Ordinal)
-            .ThenBy(m => m.Id.Type, StringComparer.Ordinal)
-            .ThenBy(m => m.Id.Name, StringComparer.Ordinal)
-            .ThenBy(m => m.Id.ParameterSignature, StringComparer.Ordinal))
-        {
-            var findings = findingsByMethod.TryGetValue(node.Id, out var map)
-                ? map.Values.OrderBy(f => f.Category, StringComparer.Ordinal).ToArray()
-                : [];
-            var directCats = findings.Where(f => f.IsDirect).Select(f => f.Category).ToArray();
-            var transitiveCats = findings.Where(f => !f.IsDirect).Select(f => f.Category).ToArray();
-            var pure = findings.Length == 0;
-
-            summaries.Add(new(node.Id.Assembly, node.Id.Type, node.Id.Name, node.Id.FullDisplayName,
-                node.Token, pure, directCats, transitiveCats, findings));
-
-            foreach (var finding in findings)
-            {
-                if (!forbiddenSet.Contains(finding.Category)) continue;
-                violations.Add(new(finding.Category, node.Id.Assembly, node.Id.Type, node.Id.Name,
-                    node.Id.FullDisplayName, finding.IsDirect, finding.WitnessPath, finding.Evidence));
-            }
-        }
-
-        return new(graph.SourcePaths, graph.Assemblies, summaries.Count, graph.MethodBodiesScanned,
-            CatalogVersion, directOnly, violations.Count == 0, forbidden, summaries, violations,
-            ["Static IL call-graph effect catalog across the scanned assemblies only; presence does not prove runtime execution.",
-             "No catalogued effects observed ('pureInScannedAssemblies: true') does not exclude side effects behind virtual/interface dispatch, delegates to external assemblies, or reflection.",
-             "Compiler-generated async/iterator state machines are folded into their declaring methods; Roslyn's awaiter GetResult() glue inside MoveNext is excluded from sync-over-async."]);
-    }
-
-    private static void AddDirect(Dictionary<MethodId, List<DirectEffect>> map, MethodId id, DirectEffect effect)
-    {
-        if (!map.TryGetValue(id, out var list))
-        {
-            list = [];
-            map[id] = list;
-        }
-        list.Add(effect);
+        return [.. known];
     }
 
     private static bool MatchesFilter(string value, string? pattern)
         => pattern is null || FileSystemName.MatchesSimpleExpression(pattern, value, ignoreCase: false);
 
-    private static bool IsCompilerGeneratedStaticCache(string declaringType, string fieldName)
-        => declaringType.Contains("+<>", StringComparison.Ordinal)
-           || declaringType.StartsWith("<>", StringComparison.Ordinal)
-           || declaringType.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal)
-           || fieldName.StartsWith("<>", StringComparison.Ordinal);
-
-    internal static (string Category, string Reason)? ClassifyCall(string assembly, string type, string member, bool isStateMachineBody)
+    // App.runtimeconfig.json beside App.dll: with InvariantGlobalization every culture is the invariant one.
+    private static bool IsCultureInvariant(string sourcePath)
     {
-        if (ReflectionInspector.Classify(assembly, type, member) is { } reflection)
-            return ("reflection", reflection.Reason);
+        var configuration = Path.ChangeExtension(sourcePath, ".runtimeconfig.json");
+        if (!File.Exists(configuration)) return false;
+        using var json = JsonDocument.Parse(File.ReadAllBytes(configuration), new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        return json.RootElement.TryGetProperty("runtimeOptions", out var options)
+            && options.TryGetProperty("configProperties", out var properties)
+            && properties.TryGetProperty("System.Globalization.Invariant", out var invariant)
+            && invariant.ValueKind is JsonValueKind.True;
+    }
 
-        if (type is "System.IO.File" or "System.IO.Directory" or "System.IO.FileStream" or "System.IO.FileInfo"
-                or "System.IO.DirectoryInfo" or "System.IO.FileSystemWatcher" or "System.IO.DriveInfo" or "System.IO.RandomAccess"
-            || (type == "System.IO.Path" && member == "GetTempFileName"))
-            return ("filesystem", $"Calls filesystem API {type}.{member}.");
+    private static List<(string Identity, MethodEffectSummary Summary)> Summaries(EffectProgram program, bool cultureIsFixed, EffectsQuery query, EffectLocations? locations)
+    {
+        var solver = new EffectSolver(program, cultureIsFixed);
+        return
+        [
+            .. program.Methods.Where(IsReported)
+                .Where(m => (query.Types.Count == 0 || query.Types.Any(t => MatchesFilter(m.Type.Name, t))) && MatchesFilter(m.Name, query.Method))
+                .OrderBy(m => m.Assembly.Name, StringComparer.Ordinal).ThenBy(m => m.Type.Name, StringComparer.Ordinal)
+                .ThenBy(m => m.Name, StringComparer.Ordinal).ThenBy(m => m.Key, StringComparer.Ordinal)
+                .Select(m => (m.Identity, Summarize(m, solver.EffectsOf(m), query.DirectOnly, locations)))
+        ];
+    }
 
-        if (type is "System.Net.Http.HttpClient" or "System.Net.Http.SocketsHttpHandler" or "System.Net.Http.HttpMessageInvoker"
-                or "System.Net.Dns" or "System.Net.HttpListener" or "System.Net.Mail.SmtpClient"
-                or "System.Net.NetworkInformation.Ping" or "System.Net.NetworkInformation.NetworkInterface"
-            || type.StartsWith("System.Net.Sockets.", StringComparison.Ordinal)
-            || type.StartsWith("System.Net.WebSockets.", StringComparison.Ordinal))
-            return ("network", $"Calls network API {type}.{member}.");
+    // Lambdas, local functions, state machines and closures belong to the method they are written in, and a record's
+    // PrintMembers to its ToString.
+    private static bool IsReported(EffectMethod method)
+        => !method.Type.IsGenerated && !method.IsNestedFunction && method.Name != "<Main>" && (method.HasBody || method.IsPInvoke)
+           && !(method.IsCompilerGenerated && method.Name == "PrintMembers");
 
-        if ((type == "System.Diagnostics.Process" && member is "Start" or "Kill" or "GetProcesses" or "GetProcessesByName" or "GetCurrentProcess")
-            || (type == "System.Environment" && member is "Exit" or "FailFast" or "SetEnvironmentVariable"))
-            return ("process", $"Calls process-control API {type}.{member}.");
+    private static MethodEffectSummary Summarize(EffectMethod method, IEnumerable<EffectFact> effects, bool directOnly, EffectLocations? locations)
+    {
+        MethodEffectFinding[] findings =
+        [
+            .. effects.Select(e => (Category: CategoryOf(method, e), Effect: e))
+                .Where(e => e.Category is not null && (!directOnly || e.Effect.IsDirect))
+                .GroupBy(e => e.Category!, StringComparer.Ordinal)
+                .OrderBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => Finding(g.Key, g.MinBy(e => (!e.Effect.IsDirect, e.Effect.PossibleSteps, e.Effect.Length, e.Effect.Leaf.Offset)).Effect, locations))
+        ];
+        return new(method.Assembly.Name, method.Type.Name, method.Name, method.Signature, method.Token, findings.Length == 0,
+            [.. findings.Where(f => f.IsDirect).Select(f => f.Category)], [.. findings.Where(f => !f.IsDirect).Select(f => f.Category)], findings);
+    }
 
-        if (type == "System.Console"
-            || (type == "System.Environment" && member is "GetEnvironmentVariable" or "GetEnvironmentVariables"
-                or "ExpandEnvironmentVariables" or "GetFolderPath" or "get_CurrentDirectory" or "set_CurrentDirectory"
-                or "get_CommandLine" or "GetCommandLineArgs" or "get_MachineName" or "get_UserName")
-            || (type == "System.IO.Path" && member == "GetTempPath"))
-            return ("environment", $"Reads or writes host environment/console via {type}.{member}.");
+    // The category an effect has for this method, or null when it is no effect of its own.
+    private static string? CategoryOf(EffectMethod method, EffectFact effect)
+    {
+        if (effect.Owner is { } owner)
+        {
+            // A constructor and an init accessor fill the object that is being made.
+            if (method.HasThis && owner.Origin.Argument == 0) return method.IsConstructor || method.IsInitAccessor ? null : MutatesState;
+            // An out parameter is a second return value.
+            return owner.Parent is null && method.IsOut(owner.Argument) ? null : MutatesArgument;
+        }
+        return effect.Kind switch
+        {
+            // A hash code is made for this process alone, and a record's own ToString is written by the compiler:
+            // both count for the method that calls them.
+            EffectKind.HashSeed when method.Name == "GetHashCode" || method.Name.EndsWith(".GetHashCode", StringComparison.Ordinal) => null,
+            EffectKind.CultureRead when method is { IsCompilerGenerated: true, Name: "ToString" } => null,
+            _ => EffectCatalog.CategoryOf(effect.Kind)
+        };
+    }
 
-        if ((type == "System.DateTime" && member is "get_Now" or "get_UtcNow" or "get_Today")
-            || (type == "System.DateTimeOffset" && member is "get_Now" or "get_UtcNow")
-            || (type == "System.TimeProvider" && member == "get_System")
-            || (type == "System.Guid" && member is "NewGuid" or "CreateVersion7")
-            || type == "System.Random"
-            || type == "System.Security.Cryptography.RandomNumberGenerator"
-            || (type == "System.Diagnostics.Stopwatch" && member == "GetTimestamp")
-            || (type == "System.Environment" && member is "get_TickCount" or "get_TickCount64"))
-            return ("non-determinism", $"Reads wall clock or randomness via {type}.{member}.");
+    private static MethodEffectFinding Finding(string category, EffectFact effect, EffectLocations? locations)
+    {
+        var path = new List<string> { effect.Method.DisplayName };
+        var origin = effect;
+        while (origin is { Call.IsFolded: true, Next: { } body }) origin = body;
+        for (var step = effect; step is { Next: { } next, Call: { } call }; step = next)
+        {
+            if (call.IsFolded) continue;
+            var name = (next.Method.StateMachineOwner ?? next.Method).DisplayName;
+            path.Add(call.Declared is null ? name : $"{name} (possible: {call.Declared})");
+        }
+        var leaf = effect.Leaf;
+        var leafMethod = effect.LeafMethod;
+        return new(category, effect.IsDirect, path, new(category, leafMethod.DisplayName, leafMethod.Token, leaf.Offset, leaf.Instruction,
+            leaf.Target.Assembly, leaf.Target.Type, leaf.Target.Member, leaf.Reason) { Location = locations?.Find(leafMethod, leaf.Offset) })
+        {
+            IsPossible = effect.PossibleSteps > 0,
+            Location = locations?.Find(origin.Method, origin.Call?.Offset ?? origin.Leaf.Offset)
+        };
+    }
 
-        if ((type == "System.Threading.Monitor" && member is "Enter" or "TryEnter" or "Wait" or "Pulse" or "PulseAll")
-            || (type == "System.Threading.Lock" && member is "Enter" or "TryEnter" or "EnterScope")
-            || (type == "System.Threading.SemaphoreSlim" && member is "Wait" or "WaitAsync")
-            || type is "System.Threading.ReaderWriterLockSlim" or "System.Threading.Mutex" or "System.Threading.SpinLock" or "System.Threading.Interlocked")
-            return ("locking", $"Uses synchronization primitive {type}.{member}.");
+    // --- Since -------------------------------------------------------------------------------------------------
 
-        if (!isStateMachineBody && (
-            (type == "System.Threading.Tasks.Task" && member is "Wait" or "WaitAll" or "WaitAny")
-            || (type is "System.Threading.Tasks.Task`1" or "System.Threading.Tasks.ValueTask`1" && member == "get_Result")
-            || (type is "System.Runtime.CompilerServices.TaskAwaiter"
-                    or "System.Runtime.CompilerServices.TaskAwaiter`1"
-                    or "System.Runtime.CompilerServices.ValueTaskAwaiter"
-                    or "System.Runtime.CompilerServices.ValueTaskAwaiter`1"
-                    or "System.Runtime.CompilerServices.ConfiguredTaskAwaitable+ConfiguredTaskAwaiter"
-                    or "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter"
-                    or "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable+ConfiguredValueTaskAwaiter"
-                    or "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1+ConfiguredValueTaskAwaiter"
-                && member == "GetResult")))
-            return ("sync-over-async", $"Blocks synchronously on an async operation via {type}.{member}.");
+    private static (EffectChanges Changes, HashSet<string> Changed) Compare(EffectProgram program, List<(string Identity, MethodEffectSummary Summary)> methods, bool cultureIsFixed, EffectsQuery query)
+    {
+        var scanned = program.Assemblies.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
+        var files = OldAssemblies(query.Since, scanned);
+        var opened = new List<(Stream Stream, string Path)>(files.Count);
+        try
+        {
+            foreach (var file in files) opened.Add((File.OpenRead(file), file));
+            using var old = new EffectProgram(opened);
+            var before = Summaries(old, cultureIsFixed, query, locations: null).ToDictionary(m => m.Identity, m => m.Summary, StringComparer.Ordinal);
+            var oldNames = old.Assemblies.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
+            var changes = new List<MethodEffectChange>();
+            var changed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (identity, now) in methods)
+            {
+                if (!oldNames.Contains(now.Assembly)) continue;
+                var known = before.Remove(identity, out var then);
+                MethodEffectFinding[] gained = [.. now.Findings.Where(f => then is null || then.Findings.All(o => o.Category != f.Category))];
+                MethodEffectFinding[] lost = [.. (then?.Findings ?? []).Where(o => now.Findings.All(f => f.Category != o.Category))];
+                if (gained.Length + lost.Length == 0) continue;
+                changes.Add(new(now.Assembly, now.Type, now.Method, now.Signature, known ? "changed" : "added", gained, lost));
+                changed.Add(identity);
+            }
+            changes.AddRange(before.Values.Where(m => m.Findings.Count > 0)
+                .Select(m => new MethodEffectChange(m.Assembly, m.Type, m.Method, m.Signature, "removed", [], m.Findings)));
+            // The method that has the new effect itself comes before the ones that only call it.
+            return (new(files, [.. scanned.Except(oldNames, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+                [.. changes.OrderBy(c => c.Gained.Count == 0).ThenBy(c => c.Gained.Select(g => g.WitnessPath.Count).DefaultIfEmpty().Min())
+                    .ThenBy(c => c.Assembly, StringComparer.Ordinal).ThenBy(c => c.Type, StringComparer.Ordinal).ThenBy(c => c.Signature, StringComparer.Ordinal)]), changed);
+        }
+        finally
+        {
+            foreach (var (stream, _) in opened) stream.Dispose();
+        }
+    }
 
-        if (type is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.Marshal"
-            or "System.Runtime.InteropServices.NativeMemory")
-            return ("unsafe", $"Uses low-level unmanaged/unsafe API {type}.{member}.");
+    // A file has to be the old build of a scanned assembly; from a folder the ones that are count.
+    private static List<string> OldAssemblies(IReadOnlyList<string> since, HashSet<string> scanned)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        void Add(string file, string name)
+        {
+            if (!found.TryAdd(name, file) && !string.Equals(found[name], file, StringComparison.Ordinal))
+                throw new InspectionException("invalid-argument", $"--since names two old builds of {name}: {found[name]} and {file}.");
+        }
+        foreach (var item in since)
+        {
+            var path = Path.GetFullPath(item);
+            if (Directory.Exists(path))
+            {
+                foreach (var file in Directory.EnumerateFiles(path).Where(f => Path.GetExtension(f) is ".dll" or ".exe").Order(StringComparer.Ordinal))
+                    if (AssemblyNameOf(file) is { } name && scanned.Contains(name)) Add(file, name);
+                continue;
+            }
+            var assembly = AssemblyNameOf(path) ?? throw new InspectionException("unsupported-artifact", $"--since needs a managed assembly: {path}");
+            if (!scanned.Contains(assembly))
+                throw new InspectionException("invalid-argument", $"--since {path} is {assembly}, which is not among the scanned assemblies: {string.Join(", ", scanned.Order(StringComparer.Ordinal))}.");
+            Add(path, assembly);
+        }
+        return found.Count > 0 ? [.. found.Values]
+            : throw new InspectionException("invalid-argument", $"--since holds no old build of {string.Join(", ", scanned.Order(StringComparer.Ordinal))}.");
+    }
 
-        return null;
+    private static string? AssemblyNameOf(string file)
+    {
+        using var stream = File.OpenRead(file);
+        using var pe = new System.Reflection.PortableExecutable.PEReader(stream);
+        try
+        {
+            if (!pe.HasMetadata) return null;
+            var reader = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+            return reader.IsAssembly ? new MetadataNames(reader).AssemblyName : null;
+        }
+        catch (BadImageFormatException)
+        {
+            return null;
+        }
     }
 }

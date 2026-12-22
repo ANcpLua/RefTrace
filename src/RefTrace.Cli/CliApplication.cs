@@ -243,7 +243,7 @@ public static partial class CliApplication
         root.Subcommands.Add(runtime);
 
         AddLayersCommand(root, json, plain, output, error);
-        AddEffectsCommand(root, json, plain, output, error);
+        AddEffectsCommand(root, json, output, error);
         AddShapesCommand(root, json, plain, output, error);
         AddApiCommand(root, json, plain, output, error, packageSource);
         AddReviewCommand(root, json, plain, output, error);

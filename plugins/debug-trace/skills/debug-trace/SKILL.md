@@ -19,7 +19,7 @@ When asked to upgrade RefTrace 0.12.0 or later, use `update` through the same co
 | Which dependencies violate a project boundary? | `ref check <project> --forbid-package 'Legacy.*' --forbid-project '*.Tests.csproj' --json` | Repeat either option to check all patterns against the same restore. Each violation records the matching pattern and the shortest path when reachable. |
 | Which API or reflection call is in this DLL? | `ref assembly <dll> --type 'Namespace.Type' --json` or `ref reflection <dll> --json` | Declared signatures or static IL call sites in a managed assembly. |
 | Do namespaces or types violate layer boundaries or form cycles? | `ref layers <dll>... --forbid 'From=>To' --cycles --json` | Metadata signatures, attributes, fields and IL references; Tarjan SCC cycles. |
-| What side effects does a method or type reach directly or transitively? | `ref effects <dll>... --type 'Namespace.*' --forbid filesystem --json` | Static IL call graph and effect catalog with shortest witness call paths. |
+| Is this code pure, what does a method touch, or which effects does a change add? | `ref effects <dll>... --type 'App.Core.*' --pure`, or `ref effects <new.dll> --since <old.dll>` for a review (0.25.0) | Values in the IL followed back to their owner, calls to the scanned implementations. Each finding names its path and source line; a step marked `possible` is one implementation of an interface call. |
 | Which dead methods, DI lifetime traps, decorators or feature-flag gate keys are in these DLLs? | `ref shapes <dll>... --fail-on captive-dependency --fail-on ctor-cycle --json` | Static reachability, DI registrations + constructor graph, decorator delegation and `ldstr` gate calls. |
 | Which assembly did this process load? | `ref processes --json`, then `ref runtime --pid <pid> --seconds 1 --json` | CLR loader events and rundown for the selected PID. This also works for a foreign host that exposes compatible .NET diagnostics. |
 | Which SDK was selected? | `ref sdk <directory> --json` | The .NET SDK selected in that directory. This can succeed in a pure Node or Python project. |
@@ -33,7 +33,7 @@ Read the exit status alongside `schemaVersion`, `kind`, and `data`. In schema 2,
 
 ## Warnings, suppressions, code style, versions and unused dependencies of a .NET solution
 
-Five RefTrace commands answer solution-wide questions for a `.slnx` or `.sln` solution; `warnings`, `outdated`, `suppressions` and `unused` also take a project. Run them in the solution's folder or name the solution. Check `ref version`: `warnings` shipped in 0.16.0 (the header's project notes in 0.19.0), `outdated` and `cleanup` in 0.17.0, `suppressions` in 0.20.0 (`fixture:` in 0.23.2), `warnings --rider-only` in 0.24.0, and `unused` on `main` (next release after 0.24.0).
+Five RefTrace commands answer solution-wide questions for a `.slnx` or `.sln` solution; `warnings`, `outdated`, `suppressions` and `unused` also take a project. Run them in the solution's folder or name the solution. Check `ref version`: `warnings` shipped in 0.16.0 (the header's project notes in 0.19.0), `outdated` and `cleanup` in 0.17.0, `suppressions` in 0.20.0 (`fixture:` in 0.23.2), `warnings --rider-only` in 0.24.0, and `unused` in 0.25.0.
 
 | Question | Command | Evidence |
 | --- | --- | --- |

@@ -19,8 +19,7 @@ namespace RefTrace.Tests
         {
             var report = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.PureMath",
-                forbidCategories: ["filesystem", "network", "non-determinism", "mutable-static", "sync-over-async"]);
+                new() { Types = ["RefTrace.EffectFixtures.PureMath"], Forbidden = ["filesystem", "network", "non-determinism", "mutable-static", "sync-over-async"] });
 
             Assert.IsTrue(report.Passed);
             var add = report.Methods.Single(m => m.Method == "Add");
@@ -28,7 +27,7 @@ namespace RefTrace.Tests
             Assert.IsEmpty(add.Findings);
 
             var modelReport = EffectsInspector.Read([typeof(GraphQueries).Assembly.Location],
-                typeFilter: "RefTrace.Core.GraphQueries", forbidCategories: ["mutable-static"]);
+                new() { Types = ["RefTrace.Core.GraphQueries"], Forbidden = ["mutable-static"] });
             Assert.IsTrue(modelReport.Passed, "Roslyn <>O method-group delegate caches must not be reported as mutable-static.");
         }
 
@@ -37,8 +36,7 @@ namespace RefTrace.Tests
         {
             var report = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.Pipeline",
-                forbidCategories: ["filesystem", "non-determinism"]);
+                new() { Types = ["RefTrace.EffectFixtures.Pipeline"], Forbidden = ["filesystem", "non-determinism"] });
 
             Assert.IsFalse(report.Passed);
             var entry = report.Methods.Single(m => m.Method == "Entry");
@@ -62,10 +60,7 @@ namespace RefTrace.Tests
 
             var directOnly = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.Pipeline",
-                methodFilter: "Entry",
-                forbidCategories: ["filesystem"],
-                directOnly: true);
+                new() { Types = ["RefTrace.EffectFixtures.Pipeline"], Method = "Entry", Forbidden = ["filesystem"], DirectOnly = true });
             Assert.IsTrue(directOnly.Passed);
         }
 
@@ -74,7 +69,7 @@ namespace RefTrace.Tests
         {
             var report = EffectsInspector.Read(
                 [TestAssemblyPath],
-                typeFilter: "RefTrace.EffectFixtures.Hazards");
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"] });
 
             Assert.IsTrue(report.Methods.Single(m => m.Method == "MutateSharedCounter")
                 .DirectCategories.Contains("mutable-static"));
@@ -93,12 +88,12 @@ namespace RefTrace.Tests
                 .TransitiveCategories.Contains("filesystem"));
 
             using var runtimeAsyncVoidPe = CreateAsyncVoidPe(runtimeAsync: true);
-            var runtimeAsyncReport = EffectsInspector.Read([(runtimeAsyncVoidPe, "runtime-async-void.dll")], forbidCategories: ["async-void"]);
+            var runtimeAsyncReport = EffectsInspector.Read([(runtimeAsyncVoidPe, "runtime-async-void.dll")], new() { Forbidden = ["async-void"] });
             Assert.IsFalse(runtimeAsyncReport.Passed);
             Assert.IsTrue(runtimeAsyncReport.Methods.Single(m => m.Method == "FireAndForget").DirectCategories.Contains("async-void"));
 
             using var stateMachineAsyncVoidPe = CreateAsyncVoidPe(runtimeAsync: false);
-            var stateMachineReport = EffectsInspector.Read([(stateMachineAsyncVoidPe, "sm-async-void.dll")], forbidCategories: ["async-void"]);
+            var stateMachineReport = EffectsInspector.Read([(stateMachineAsyncVoidPe, "sm-async-void.dll")], new() { Forbidden = ["async-void"] });
             Assert.IsFalse(stateMachineReport.Passed);
             Assert.IsTrue(stateMachineReport.Methods.Single(m => m.Method == "FireAndForget").DirectCategories.Contains("async-void"));
         }
@@ -149,7 +144,7 @@ namespace RefTrace.Tests
         public void Read_RejectsUnknownEffectCategory()
         {
             var ex = Assert.ThrowsExactly<InspectionException>(() =>
-                EffectsInspector.Read([TestAssemblyPath], forbidCategories: ["telepathy"]));
+                EffectsInspector.Read([TestAssemblyPath], new() { Forbidden = ["telepathy"] }));
             Assert.AreEqual("invalid-argument", ex.Code);
         }
 

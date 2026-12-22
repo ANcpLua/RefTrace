@@ -429,7 +429,7 @@ public static class ShapesInspector
 
         var results = new List<UnreachableMethod>();
         foreach (var node in graph.Methods.Values
-            .Where(m => !m.IsCompilerGenerated && m.Bodies.Count > 0 && !reachable.Contains(m.Id))
+            .Where(m => !m.IsCompilerGenerated && m.HasBody && !reachable.Contains(m.Id))
             .Where(m => !m.CustomAttributes.Contains("System.Runtime.CompilerServices.CompilerGeneratedAttribute")
                 && !m.CustomAttributes.Contains("System.CodeDom.Compiler.GeneratedCodeAttribute"))
             .Where(m => m.Id.Name is not (".cctor" or "Finalize" or "<Clone>$"))

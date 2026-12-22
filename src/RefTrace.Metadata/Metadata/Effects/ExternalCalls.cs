@@ -1,0 +1,229 @@
+namespace RefTrace.Metadata;
+
+// What a method outside the scan does to its arguments and what it hands back. Nothing here is read from the
+// method's own code: a name that is not listed counts as leaving its arguments alone, because a missed write costs
+// the reader less than a wrong one.
+internal static class ExternalCalls
+{
+    internal enum Result
+    {
+        // A new object that shares nothing with the arguments.
+        New,
+        // The receiver or the first argument itself, or a view of it.
+        Same,
+        // Something the receiver or the first argument holds.
+        Element,
+        // A new object that holds what the arguments hold.
+        Contents,
+        // A new object that holds what the function arguments return.
+        Projected,
+        // A property of the receiver: part of it.
+        Property,
+        Unknown
+    }
+
+    private const StringComparison Ordinal = StringComparison.Ordinal;
+
+    private static bool IsImmutable(string type)
+        => (type.StartsWith("System.Collections.Immutable.", Ordinal) || type.StartsWith("System.Collections.Frozen.", Ordinal))
+           && !type.EndsWith("+Builder", Ordinal)
+           || type is "System.String" or "System.Type" or "System.Uri" or "System.Version" or "System.Delegate" or "System.MulticastDelegate";
+
+    private static bool IsCollection(string type)
+        => type.StartsWith("System.Collections.", Ordinal) || type.StartsWith("Google.Protobuf.Collections.", Ordinal)
+           || type.StartsWith("System.Text.Json.Nodes.", Ordinal) || type.StartsWith("System.Threading.Channels.", Ordinal)
+           || type.EndsWith("Collection", Ordinal);
+
+    // A parameter or a return type that stands for its elements, not for itself.
+    public static bool HoldsElements(EffectType type)
+        => type.Kind == EffectTypeKind.Array || type.Kind == EffectTypeKind.Named
+           && (type.Name.StartsWith("System.Collections.", Ordinal) || type.Name.StartsWith("System.Linq.", Ordinal)
+               || type.Name.StartsWith("System.Threading.Tasks.", Ordinal)
+               || type.Name is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1" or "System.ArraySegment`1"
+                   or "System.Nullable`1" or "System.Lazy`1");
+
+    // What a container of one kind of object holds; null where the type leaves it open, as for a dictionary.
+    public static EffectType? ElementOf(EffectType? container)
+        => container is null ? null : container.Kind == EffectTypeKind.Array || container.Arguments.Length == 1 && HoldsElements(container) ? container.Arguments[0] : null;
+
+    // Wraps one value or a pair without being a container of its own: reading through it gives the value itself.
+    public static bool IsTransparent(string type) => type is "System.Collections.Generic.KeyValuePair`2" or "System.Nullable`1";
+
+    public static bool IsFunction(EffectType type)
+        => type.Name.StartsWith("System.Func`", Ordinal) || type.Name.StartsWith("System.Action", Ordinal)
+           || type.Name is "System.Predicate`1" or "System.Comparison`1" or "System.Converter`2";
+
+    private static bool IsSink(string type)
+        => type is "System.Text.Json.Utf8JsonWriter" or "System.Buffers.IBufferWriter`1" or "System.Text.StringBuilder" or "System.IO.TextWriter"
+            or "System.IO.Pipelines.PipeWriter" or "System.IO.Stream" or "System.Xml.XmlWriter" or "Google.Protobuf.CodedOutputStream";
+
+    private static bool WritesTo(EffectType parameter, string member)
+        => IsSink(parameter.Name) && (member.StartsWith("Write", Ordinal) || member.StartsWith("Serialize", Ordinal) || member.StartsWith("CopyTo", Ordinal)
+            || member.StartsWith("Append", Ordinal) || member.StartsWith("Encode", Ordinal) || member.StartsWith("Save", Ordinal));
+
+    // XDocument.Load(stream) and JsonSerializer.Deserialize(stream) move the stream they read.
+    private static bool ReadsFrom(EffectType parameter, string member)
+        => IsSource(parameter.Name) && (member.StartsWith("Load", Ordinal) || member.StartsWith("Read", Ordinal) || member.StartsWith("Parse", Ordinal)
+            || member.StartsWith("Deserialize", Ordinal) || member.StartsWith("CopyTo", Ordinal) || member.StartsWith("HashData", Ordinal)
+            || member.StartsWith("ComputeHash", Ordinal) || member.StartsWith("Merge", Ordinal));
+
+    // Arguments that steer a call and don't end up in what it returns or fills.
+    public static bool IsOption(EffectType type)
+        => IsFunction(type) || type.Name is "System.Threading.CancellationToken" or "System.IFormatProvider" or "System.TimeProvider"
+           || type.Name.Contains("Comparer", Ordinal);
+
+    private static bool IsSource(string type)
+        => type is "System.IO.Stream" or "System.IO.TextReader" or "System.Xml.XmlReader" or "System.IO.Pipelines.PipeReader" or "System.IO.BinaryReader";
+
+    // Reading or writing through such an object moves or fills the one it was made from.
+    public static bool Wraps(EffectType type) => IsSink(type.Name) || IsSource(type.Name);
+
+    // entry.Open(), request.BodyReader.AsStream(): the stream moves with the object it came from.
+    public static bool ReturnsWrapper(EffectMethodReference called)
+        => IsSource(called.Return.Name) || called.Return.Name is "System.IO.StreamReader" or "System.IO.StreamWriter" || called.Return.IsVoid is false && IsSink(called.Return.Name)
+            && called.Return.Name != "System.Text.StringBuilder";
+
+    private static bool LeavesReceiver(string member)
+        => member is "Invoke" or "BeginInvoke" or "CopyTo" or "TryCopyTo" or "Wait" or "GetResult" or "OnCompleted" or "UnsafeOnCompleted" or "GetObjectData"
+               or "Deconstruct" or "Log" or "Finalize" or "ForEach" or "WriteTo" or "WriteContentTo" or "Return" or ".ctor"
+           || member.StartsWith("get_", Ordinal) || member.StartsWith("ThrowIf", Ordinal) || member.StartsWith("Validate", Ordinal)
+           || member.StartsWith("Verify", Ordinal) || member.StartsWith("Assert", Ordinal);
+
+    private static bool IsCollectionVerb(string member)
+        => member is "Add" or "TryAdd" or "AddOrUpdate" or "GetOrAdd" or "Remove" or "RemoveAll" or "RemoveWhere" or "TryRemove" or "TryUpdate"
+            or "Push" or "Pop" or "TryPop" or "TryPopRange" or "Enqueue" or "Dequeue" or "TryDequeue" or "EnqueueDequeue" or "DequeueEnqueue"
+            or "TryTake" or "Take" or "AddFirst" or "AddLast" or "AddBefore" or "AddAfter" or "EnsureCapacity" or "MoveNext" or "Clear"
+            or "TryWrite" or "WriteAsync" or "TryRead" or "ReadAsync" or "TryComplete";
+
+    // TrySetResult, TryAddWithoutValidation, TryWrite: a change that may not happen.
+    private static bool IsAttempt(string rest)
+        => rest.StartsWith("Set", Ordinal) || rest.StartsWith("Add", Ordinal) || rest.StartsWith("Remove", Ordinal) || rest.StartsWith("Update", Ordinal)
+           || rest.StartsWith("Write", Ordinal) || rest.StartsWith("Enqueue", Ordinal) || rest.StartsWith("Dequeue", Ordinal) || rest.StartsWith("Push", Ordinal)
+           || rest.StartsWith("Pop", Ordinal) || rest is "Take" or "Complete";
+
+    private static bool IsFluentVerb(string member)
+        => member.StartsWith("Set", Ordinal) || member.StartsWith("Add", Ordinal) || member.StartsWith("Append", Ordinal) || member.StartsWith("Use", Ordinal)
+           || member.StartsWith("Configure", Ordinal) || member.StartsWith("Insert", Ordinal) || member.StartsWith("Clear", Ordinal)
+           || member.StartsWith("Remove", Ordinal) || member.StartsWith("Map", Ordinal) || member.StartsWith("Enrich", Ordinal);
+
+    public static bool MutatesReceiver(EffectMethodReference called, EffectType on, bool receiverIsStruct)
+    {
+        var member = called.Name[(called.Name.LastIndexOf('.') is > 0 and var dot ? dot + 1 : 0)..];
+        if (!called.HasThis || IsImmutable(on.Name) || LeavesReceiver(member)) return false;
+        if (receiverIsStruct)
+        {
+            return member.StartsWith("set_", Ordinal) || member == "MoveNext"
+                || on.Name == "System.HashCode" && member.StartsWith("Add", Ordinal)
+                || on.Name.EndsWith("Reader", Ordinal) && (member.StartsWith("Read", Ordinal) || member.StartsWith("Skip", Ordinal) || member is "TrySkip" or "Align")
+                || on.Name == "System.Buffers.SequenceReader`1" && (member.StartsWith("Advance", Ordinal) || member.StartsWith("Try", Ordinal))
+                || EffectCatalog.IsInterpolationHandler(on.Name);
+        }
+        // converter.Write(writer, value) changes the writer and not the converter.
+        if (ReturnsNothing(called, on)) return !called.Parameters.Any(p => WritesTo(p, member));
+        if (member is "MoveNext" or "MoveNextAsync" or "DisposeAsync" or "CancelAsync" or "TryReset") return true;
+        if (member.StartsWith("Try", Ordinal) && IsAttempt(member[3..])) return true;
+        if (IsCollection(on.Name)) return IsCollectionVerb(member);
+        if (on.Name.StartsWith("System.IO.", Ordinal) || on.Name is "System.Xml.XmlReader" or "System.Xml.XmlWriter")
+            return member.StartsWith("Read", Ordinal) || member.StartsWith("Write", Ordinal) || member.StartsWith("Flush", Ordinal)
+                || member is "Seek" or "CopyToAsync" or "Advance";
+        if (on.Name == "System.Text.StringBuilder") return member is "Replace" or "EnsureCapacity" || IsFluentVerb(member);
+        // Fluent setters: they return the object they were called on.
+        return called.Return is { Kind: EffectTypeKind.Named, IsValueType: false } && string.Equals(called.Return.Name, on.Name, Ordinal) && IsFluentVerb(member);
+    }
+
+    // A call that hands nothing back, or a Task without a value, is made for what it does.
+    private static bool ReturnsNothing(EffectMethodReference called, EffectType on)
+        => called.Return.IsVoid || called.Return.Name is "System.Threading.Tasks.Task" or "System.Threading.Tasks.ValueTask"
+            && !on.Name.StartsWith("System.Threading.", Ordinal);
+
+    // A method of a struct that changes what the struct holds and not the struct: Fill and Clear of a span write to
+    // the memory it covers, context.ReportDiagnostic(…) hands the diagnostic to whoever made the context.
+    public static bool MutatesThroughStruct(EffectMethodReference called, EffectType on)
+        => on.Name == "System.Span`1" ? called.Name is "Fill" or "Clear"
+            : ReturnsNothing(called, on) && !IsImmutable(on.Name) && !LeavesReceiver(called.Name) && !called.Name.StartsWith("set_", Ordinal)
+              && !MutatesReceiver(called, on, receiverIsStruct: true) && !called.Parameters.Any(p => WritesTo(p, called.Name));
+
+    // Indexes into the declared parameters whose target the call writes to.
+    public static IEnumerable<int> MutatedParameters(EffectMethodReference called, EffectType on)
+    {
+        var type = on.Name;
+        var member = called.Name;
+        var parameters = called.Parameters;
+        if (member == ".ctor" || member.StartsWith("get_", Ordinal) || member.StartsWith("op_", Ordinal)) yield break;
+        switch (type)
+        {
+            case "System.Array":
+                if (member is "Sort" or "Reverse" or "Fill" or "Clear") yield return 0;
+                else if (member is "Copy" or "ConstrainedCopy") yield return parameters.Length == 3 ? 1 : 2;
+                yield break;
+            case "System.MemoryExtensions":
+                if (member is "Sort" or "Reverse" or "Shuffle" || member is "Replace" && parameters.Length == 3) yield return 0;
+                else if (member is "CopyTo" or "TryCopyTo") yield return 1;
+                yield break;
+            case "System.Buffer":
+                if (member == "BlockCopy") yield return 2;
+                yield break;
+            case "System.Collections.Generic.CollectionExtensions":
+                if (member is "AddRange" or "InsertRange" or "TryAdd" or "Remove") yield return 0;
+                yield break;
+            case "System.Runtime.InteropServices.CollectionsMarshal":
+                if (member is "SetCount" or "GetValueRefOrAddDefault") yield return 0;
+                yield break;
+            case "System.Runtime.CompilerServices.RuntimeHelpers":
+                if (member == "InitializeArray") yield return 0;
+                yield break;
+            case "System.Runtime.InteropServices.MemoryMarshal" or "System.Runtime.CompilerServices.Unsafe" or "System.GC":
+                yield break;
+        }
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var parameter = parameters[i];
+            var fills = parameter.Name is "System.Span`1" or "System.Memory`1" && parameter.Kind == EffectTypeKind.Named
+                || parameter.Kind == EffectTypeKind.Array && (member is "CopyTo" or "NextBytes" || member.StartsWith("Read", Ordinal)
+                    || member is "GetBytes" && parameter.Name == "System.Byte" || member is "GetChars" && parameter.Name == "System.Char");
+            if (fills || WritesTo(parameter, member) || ReadsFrom(parameter, member)) yield return i;
+        }
+        if (called.HasThis || parameters.Length == 0 || parameters[0].IsImmutableLeaf) yield break;
+        // services.AddX(), app.MapX(), builder.UseX(): extension methods that change and return their first argument.
+        var isFluent = type.StartsWith("Microsoft.", Ordinal)
+            && (IsFluentVerb(member) || member is "Replace" || member.StartsWith("TryAdd", Ordinal) || member.StartsWith("PostConfigure", Ordinal))
+            && (string.Equals(called.Return.Name, parameters[0].Name, Ordinal) || type.EndsWith("Extensions", Ordinal));
+        // logger.LogInformation(…) is an effect on the log, which the catalogue names, and none on the logger.
+        var isDone = type.EndsWith("Extensions", Ordinal) && ReturnsNothing(called, on) && !LeavesReceiver(member) && type != "Microsoft.Extensions.Logging.LoggerExtensions";
+        if (isFluent || isDone) yield return 0;
+    }
+
+    // By-reference arguments of these are read, or passed on to code that the scan sees by itself.
+    public static bool OnlyReadsReferences(EffectMethodReference called, EffectType on)
+        => on.Name is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.MemoryMarshal" or "System.Runtime.CompilerServices.RuntimeHelpers"
+               or "System.Nullable" or "System.Span`1" or "System.ReadOnlySpan`1"
+           || on.Name.StartsWith("System.Runtime.CompilerServices.Async", Ordinal)
+           || on.Name is "System.Threading.Volatile" or "System.Threading.Interlocked" && called.Name == "Read";
+
+    public static Result ResultOf(EffectMethodReference called, EffectType on)
+    {
+        var type = on.Name;
+        var member = called.Name[(called.Name.LastIndexOf('.') is > 0 and var dot ? dot + 1 : 0)..];
+        if (member is "AsSpan" or "AsMemory" or "Slice" or "ConfigureAwait" or "GetAwaiter" or "AsTask" or "AsEnumerable" or "AsReadOnly" or "op_Implicit"
+                or "op_Explicit" or "AsRef" or "AsBytes" or "AsArray" or "CreateSpan" or "CreateReadOnlySpan" or "WithCancellation" or "Preserve"
+                or "GetReference" or "GetArrayDataReference" or "get_Span" or "get_Memory" or "get_Keys" or "get_Values" or "AsQueryable"
+            || type == "System.Runtime.CompilerServices.Unsafe" || type == "System.Runtime.InteropServices.MemoryMarshal"
+            || type == "System.MemoryExtensions" && member.StartsWith("Trim", Ordinal)
+            || type == "System.Text.StringBuilder" && called.HasThis)
+            return Result.Same;
+        if (member is "Select" or "ConvertAll" or "ContinueWith" or "SelectMany" && IsFunction(called.Parameters.LastOrDefault() ?? called.Return)) return Result.Projected;
+        if (member is "get_Item" or "get_Current" or "get_Value" or "get_Key" or "get_Result" or "get_First" or "get_Last" or "First" or "FirstOrDefault"
+                or "Last" or "LastOrDefault" or "Single" or "SingleOrDefault" or "ElementAt" or "ElementAtOrDefault" or "Peek" or "Pop" or "Dequeue"
+                or "Find" or "FindLast" or "Min" or "Max" or "MinBy" or "MaxBy" or "GetResult" or "Await" or "GetValueOrDefault" or "GetOrAdd"
+                or "AddOrUpdate" or "Aggregate" or "GetValueRefOrNullRef" or "GetValueRefOrAddDefault" or "GetPinnableReference" or "ItemRef")
+            return Result.Element;
+        if (called.HasThis && member.StartsWith("get_", Ordinal)) return Result.Property;
+        if (!called.HasThis && member.StartsWith("get_", Ordinal)) return Result.Unknown;
+        if (type.StartsWith("System.Collections.", Ordinal) || type.StartsWith("System.Linq.", Ordinal) || type.StartsWith("System.Threading.Tasks.", Ordinal)
+            || type is "System.Array" or "System.Tuple" or "System.ValueTuple" or "System.MemoryExtensions" or "System.Threading.Volatile" or "System.Threading.Interlocked"
+                or "System.Collections.Generic.KeyValuePair" || type.StartsWith("System.Threading.Channels.", Ordinal)
+            || member is "GetEnumerator" or "GetAsyncEnumerator" or "Clone" or "ToArray" or "ToList")
+            return Result.Contents;
+        return Result.New;
+    }
+}

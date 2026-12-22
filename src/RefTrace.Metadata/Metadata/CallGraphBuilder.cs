@@ -14,37 +14,20 @@ internal sealed record MethodId(string Assembly, string Type, string Name, strin
     public string FullDisplayName => ParameterSignature.Length == 0 ? $"{Type}.{Name}()" : $"{Type}.{Name}({ParameterSignature})";
 }
 
-internal sealed record MethodBodyScan(
-    MethodDefinitionHandle Handle,
-    string CallerLocation,
-    string CallerToken,
-    bool IsStateMachineBody,
-    bool HasPointerLocals,
-    IReadOnlyList<IlInstruction> Instructions);
-
 internal sealed class CallGraphMethod(
     MethodId id,
     string token,
     MethodAttributes attributes,
-    MethodImplAttributes implAttributes,
-    string returnType,
     bool isCompilerGenerated,
-    bool isAsyncVoid,
-    bool hasPointerSignature,
     IReadOnlyList<string> customAttributes)
 {
     public MethodId Id { get; } = id;
     public string Token { get; } = token;
     public MethodAttributes Attributes { get; } = attributes;
-    public MethodImplAttributes ImplAttributes { get; } = implAttributes;
-    public string ReturnType { get; } = returnType;
     public bool IsCompilerGenerated { get; } = isCompilerGenerated;
-    public bool IsAsyncVoid { get; } = isAsyncVoid;
-    public bool HasPointerSignature { get; } = hasPointerSignature;
     public IReadOnlyList<string> CustomAttributes { get; } = customAttributes;
-    public List<MethodBodyScan> Bodies { get; } = [];
+    public bool HasBody { get; set; }
     public HashSet<MethodId> Callees { get; } = [];
-    public HashSet<MethodId> Callers { get; } = [];
 }
 
 internal sealed class StaticCallGraph(
@@ -67,8 +50,6 @@ internal sealed class StaticCallGraph(
 
 internal static class CallGraphBuilder
 {
-    private const int RuntimeAsyncImplFlag = 0x2000;
-
     public static StaticCallGraph Build(IReadOnlyList<(Stream Stream, string SourcePath)> inputs, bool captureUserStrings = false)
     {
         if (inputs.Count == 0)
@@ -94,7 +75,6 @@ internal static class CallGraphBuilder
                 throw new InspectionException("unsupported-artifact", $"Expected an assembly manifest: {sourcePath}");
 
             var names = new MetadataNames(reader);
-            var collector = new TypeCollector(reader, names);
             var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
             assemblies.Add(names.AssemblyName);
 
@@ -128,25 +108,11 @@ internal static class CallGraphBuilder
                     if (methodName == "MoveNext" && stateMachines.ContainsKey(typeName))
                         continue;
 
-                    var attrs = new List<string>();
-                    var hasAsyncStateMachine = false;
-                    foreach (var attrHandle in methodDef.GetCustomAttributes())
-                    {
-                        var attrType = names.Method(reader.GetCustomAttribute(attrHandle).Constructor).Type;
-                        attrs.Add(attrType);
-                        if (attrType == "System.Runtime.CompilerServices.AsyncStateMachineAttribute")
-                            hasAsyncStateMachine = true;
-                    }
-
-                    var isRuntimeAsync = ((int)methodDef.ImplAttributes & RuntimeAsyncImplFlag) != 0;
-                    var isAsyncVoid = sig.ReturnType == "Void" && (hasAsyncStateMachine || isRuntimeAsync);
-                    _ = collector.CollectFromMethodSignature(methodDef);
-                    var hasPointerSig = collector.SawPointerType;
+                    var attrs = methodDef.GetCustomAttributes()
+                        .Select(a => names.Method(reader.GetCustomAttribute(a).Constructor).Type).ToList();
                     var tokenText = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8", CultureInfo.InvariantCulture);
 
-                    var node = new CallGraphMethod(id, tokenText, methodDef.Attributes, methodDef.ImplAttributes,
-                        sig.ReturnType, isGen, isAsyncVoid, hasPointerSig, attrs);
-                    methods[id] = node;
+                    methods[id] = new(id, tokenText, methodDef.Attributes, isGen, attrs);
 
                     if (entryPointToken != 0 && MetadataTokens.GetToken(methodHandle) == entryPointToken)
                         entryPoints.Add(id);
@@ -172,12 +138,8 @@ internal static class CallGraphBuilder
                     if (!methods.TryGetValue(ownerId, out var ownerNode)) continue;
 
                     var body = pe.GetMethodBody(methodDef.RelativeVirtualAddress);
-                    _ = collector.CollectFromLocalSignature(body.LocalSignature);
-                    var hasPointerLocals = collector.SawPointerType;
                     var instructions = IlReader.Read(body.GetILContent().AsSpan());
-                    var callerLocation = typeName + "." + methodName;
-                    var callerToken = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8", CultureInfo.InvariantCulture);
-                    ownerNode.Bodies.Add(new(methodHandle, callerLocation, callerToken, isStateMachineBody, hasPointerLocals, instructions));
+                    ownerNode.HasBody = true;
 
                     List<string>? strings = captureUserStrings ? [] : null;
                     foreach (var ins in instructions)
@@ -215,11 +177,8 @@ internal static class CallGraphBuilder
 
         foreach (var (caller, callee) in pendingEdges)
         {
-            if (methods.TryGetValue(caller, out var callerNode) && methods.TryGetValue(callee, out var calleeNode))
-            {
+            if (methods.TryGetValue(caller, out var callerNode) && methods.ContainsKey(callee))
                 callerNode.Callees.Add(callee);
-                calleeNode.Callers.Add(caller);
-            }
         }
 
         return new(sourcePaths, assemblies, totalBodies, methods, typeParents, entryPoints, userStrings);
