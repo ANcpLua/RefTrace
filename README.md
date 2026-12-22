@@ -139,7 +139,7 @@ Type names are metadata names: `+` joins nested types, and a backtick with the n
 generic type, as in ``System.Collections.Generic.List`1``.
 
 Agents can select the [`debug-trace` skill](plugins/debug-trace/skills/debug-trace/SKILL.md) when debugging
-a failure or tracing a request or dependency in any language. It uses `ref` for .NET evidence, and it sends
+a failure or tracing a request or dependency in .NET. It uses `ref` for .NET evidence, and it sends
 questions about a solution's warnings, code style and pinned versions to `ref warnings`, `ref cleanup` and
 `ref outdated`. This repository is also its plugin marketplace.
 

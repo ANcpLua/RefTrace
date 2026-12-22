@@ -1,11 +1,9 @@
 ---
 name: debug-trace
-description: Debug wrong results, crashes, hangs, failing tests, and misleading or missing diagnostics. Trace execution, requests, unexpected loads, or dependencies in any language, including problems found mid-task. Use RefTrace for NuGet, managed assemblies, and CLR loader events. Also use when a question about a .NET solution concerns its warnings, suppressions, code style, pinned versions, or dependency hygiene - which engine reports a warning (the build or Rider, jb inspectcode), why Rider shows something the build does not, dead or unjustified suppressions, Rider's cleanup of changed files (jb cleanupcode, reformat), outdated packages/tools/SDKs, or dead PackageReference, unused CPM PackageVersion, over-scoped Directory.Build.props, helper-library fan-out, and SDK or transitive NuGet bloat (ref unused).
+description: Use when .NET code gives wrong results, crashes, hangs or fails its tests, when a compiler or analyzer diagnostic is misleading or missing, or to trace the execution, requests, assembly loads or dependencies of a .NET program, including problems found mid-task. Use RefTrace for NuGet, managed assemblies, and CLR loader events. Also use when a question about a .NET solution concerns its warnings, suppressions, code style, pinned versions, or dependency hygiene - which engine reports a warning (the build or Rider, jb inspectcode), why Rider shows something the build does not, dead or unjustified suppressions, Rider's cleanup of changed files (jb cleanupcode, reformat), outdated packages/tools/SDKs, or dead PackageReference, unused CPM PackageVersion, over-scoped Directory.Build.props, helper-library fan-out, and SDK or transitive NuGet bloat (ref unused).
 ---
 
 # Debug and trace
-
-Outside .NET, use that runtime's own debugger, traces and package manager; RefTrace answers for NuGet, managed assemblies and CLR loader events.
 
 For a misleading or missing diagnostic, run the affected checker on a valid input that should report and a neighboring input that should stay silent. Compare the diagnostic ID, count, and location before and after the fix. When equivalent source spellings give different results, compile them with the same settings and inspect the bound symbol, operation, and source span. Check a claim about runtime behavior by varying the input or setting it depends on.
 
