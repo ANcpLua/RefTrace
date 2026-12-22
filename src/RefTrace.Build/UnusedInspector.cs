@@ -85,7 +85,7 @@ public static partial class UnusedInspector
 
         var packageMetaCache = new Dictionary<string, PackageAssemblyMetadata?>(SolutionFolder.PathComparer);
         var functionalBuildCache = new Dictionary<string, bool>(SolutionFolder.PathComparer);
-        var sourceCache = new Dictionary<string, IReadOnlyList<ConditionalAttributeScanner.SourceFile>>(SolutionFolder.PathComparer);
+        var sourceCache = new Dictionary<string, CompiledSources>(SolutionFolder.PathComparer);
 
         List<ProjectSnapshot> snapshots = [];
         foreach (var eval in evaluations)
@@ -389,7 +389,7 @@ public static partial class UnusedInspector
         string root,
         Dictionary<string, PackageAssemblyMetadata?> packageMetaCache,
         Dictionary<string, bool> functionalBuildCache,
-        Dictionary<string, IReadOnlyList<ConditionalAttributeScanner.SourceFile>> sourceCache)
+        Dictionary<string, CompiledSources> sourceCache)
     {
         var asmUsage = snapshot.AssemblyUsage!;
         var graph = snapshot.Assets.Graph;
@@ -421,11 +421,13 @@ public static partial class UnusedInspector
 
         // 3. Compile-time-stripped [Conditional] attribute packages (e.g. JetBrains.Annotations).
         var conditionalAttrs = CollectConditionalAttributes(pkgAssets, transitivePackages, reachableWithoutPkg, snapshot.Assets, packageMetaCache);
+        IReadOnlyList<UnreadSource> unread = [];
         if (conditionalAttrs.Count > 0)
         {
             var sources = LoadCompiledSources(snapshot.Eval, root, sourceCache);
-            if (ConditionalAttributeScanner.FindFirstMatch(sources, snapshot.Eval.GlobalUsings, snapshot.Eval.GlobalUsingAliases, conditionalAttrs) is { } match)
+            if (ConditionalAttributeScanner.FindFirstMatch(sources.Files, snapshot.Eval.GlobalUsings, snapshot.Eval.GlobalUsingAliases, conditionalAttrs) is { } match)
                 return new ConditionalAttributeUsage(match.File, match.Line, match.AttributeName, match.Conditions);
+            unread = sources.Unread;
         }
 
         // 4. Honest non-code asset checks (analyzers, functional build/buildTransitive targets, contentFiles, native/runtime-only).
@@ -498,14 +500,10 @@ public static partial class UnusedInspector
                 }
                 var cpmShown = snapshot.Eval.DirectoryPackagesPropsPath is { Length: > 0 } cpm
                     ? SolutionFolder.Shown(cpm, root) : "Directory.Packages.props";
-                return new UnusedPackageUsage(
-                    "no code, attribute, analyzer, build, or native asset usage",
-                    $"transitive dependency of {parentLabel} ({sampleParent.RequestedVersion}) is already pinned to {pkgAssets.Version} by CentralPackageTransitivePinningEnabled in {cpmShown}");
+                return Unused($"transitive dependency of {parentLabel} ({sampleParent.RequestedVersion}) is already pinned to {pkgAssets.Version} by CentralPackageTransitivePinningEnabled in {cpmShown}");
             }
 
-            return new UnusedPackageUsage(
-                "no code, attribute, analyzer, build, or native asset usage",
-                $"already supplied transitively by {parentLabel} ({sampleParent.RequestedVersion})");
+            return Unused($"already supplied transitively by {parentLabel} ({sampleParent.RequestedVersion})");
         }
 
         // 4g. Non-private dependency of an explicitly packable NuGet library (may intentionally flow to external package consumers).
@@ -513,7 +511,14 @@ public static partial class UnusedInspector
         if (snapshot.Eval.ExplicitlyPackable && !IsPrivateAll(pkgRef.PrivateAssets) && !isGlobalRef)
             return new NonCodePackageUsage("packable-dependency", "IsPackable=true with non-PrivateAssets=all; may export to NuGet consumers");
 
-        return new UnusedPackageUsage("no code, attribute, analyzer, build, or native asset usage");
+        return Unused();
+
+        // The attributes looked for in step 3 leave no trace in the assembly: a source file that was not read can hold the only use.
+        UnusedPackageUsage Unused(string? redundantPinNote = null) => unread.Count == 0
+            ? new("no code, attribute, analyzer, build, or native asset usage", redundantPinNote)
+            : throw new InspectionException("unreadable-source",
+                $"Cannot tell whether '{snapshot.ShownProject}' ({snapshot.Eval.Framework}) uses {pkgAssets.Id}: only its source shows the package's attributes, "
+                + $"and {unread.Count} of its source files could not be read, first {unread[0].File}: {unread[0].Reason}", unread[0].Path);
     }
 
     private static void CheckUnusedCpmVersions(
@@ -1298,26 +1303,24 @@ public static partial class UnusedInspector
         return null;
     }
 
-    private static IReadOnlyList<ConditionalAttributeScanner.SourceFile> LoadCompiledSources(
-        ProjectEvaluation eval,
-        string root,
-        Dictionary<string, IReadOnlyList<ConditionalAttributeScanner.SourceFile>> cache)
+    private static CompiledSources LoadCompiledSources(ProjectEvaluation eval, string root, Dictionary<string, CompiledSources> cache)
     {
         var key = eval.ProjectPath + "|" + eval.Framework;
         if (cache.TryGetValue(key, out var cached)) return cached;
         List<ConditionalAttributeScanner.SourceFile> parsed = [];
+        List<UnreadSource> unread = [];
         foreach (var file in eval.CompileFiles.Distinct(SolutionFolder.PathComparer).Order(StringComparer.Ordinal))
         {
-            if (!File.Exists(file)) continue;
             try
             {
-                var content = File.ReadAllText(file);
-                parsed.Add(new(SolutionFolder.Shown(file, root), new CSharpText(content)));
+                parsed.Add(new(SolutionFolder.Shown(file, root), new CSharpText(File.ReadAllText(file))));
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                unread.Add(new(SolutionFolder.Shown(file, root), file, error.Message));
+            }
         }
-        cache[key] = parsed;
-        return parsed;
+        return cache[key] = new(parsed, unread);
     }
 
     private static string? FindActiveAnalyzerAsset(
@@ -1803,6 +1806,10 @@ public static partial class UnusedInspector
     private sealed record EvaluatedPackageVersion(string Id, string Version, string DefiningFile);
 
     private sealed record EvaluatedProjectReference(string FullPath, string ReferenceOutputAssembly, string OutputItemType);
+
+    private sealed record UnreadSource(string File, string Path, string Reason);
+
+    private sealed record CompiledSources(IReadOnlyList<ConditionalAttributeScanner.SourceFile> Files, IReadOnlyList<UnreadSource> Unread);
 
     private sealed record ProjectEvaluation(
         string ProjectPath,
