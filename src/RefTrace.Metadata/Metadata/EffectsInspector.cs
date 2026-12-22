@@ -221,7 +221,6 @@ public static class EffectsInspector
             var changed = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (identity, now) in methods)
             {
-                if (!oldNames.Contains(now.Assembly)) continue;
                 var known = before.Remove(identity, out var then);
                 MethodEffectFinding[] gained = [.. now.Findings.Where(f => then is null || then.Findings.All(o => o.Category != f.Category))];
                 MethodEffectFinding[] lost = [.. (then?.Findings ?? []).Where(o => now.Findings.All(f => f.Category != o.Category))];

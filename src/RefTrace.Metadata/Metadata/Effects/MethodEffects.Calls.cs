@@ -67,6 +67,8 @@ internal sealed partial class MethodEffects
     private EffectValue Call(EffectMethodReference called, EffectValue[] arguments, bool isVirtual, EffectType? constraint)
     {
         var on = constraint is { IsParameter: false } ? constraint : called.DeclaringType;
+        // grid[x, y] calls Get, Set and Address of the array type itself.
+        if (on.Kind == EffectTypeKind.Array) on = EffectType.SystemArray;
         var definition = called.Definition;
         if (definition is { Type.IsCompilerHelper: true }) return Helper(called, arguments);
 

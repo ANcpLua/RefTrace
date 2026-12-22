@@ -171,6 +171,17 @@ public sealed partial class EffectsCommandTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task Since_CountsAnAssemblyWithoutAnOldBuildAsNew()
+    {
+        // A gate that skipped a new project would pass without having looked at it.
+        var result = await Fixtures.RunCliAsync(context, "effects", OrdersPath("New"), Fixture, "--since", OrdersPath("Old"),
+            "--type", Namespace + "Printing", "--pure");
+        Assert.AreEqual(1, result.Exit);
+        Assert.Contains($"{Namespace}Printing.Read(String) (added)", result.Output);
+        Assert.Contains("--since has no old build of RefTrace.EffectsFixture, so every method there counts as added.", result.Output);
+    }
+
+    [TestMethod]
     public async Task Since_RefusesAnotherAssembly()
     {
         var other = await Fixtures.RunCliAsync(context, "effects", OrdersPath("New"), "--since", Fixture);

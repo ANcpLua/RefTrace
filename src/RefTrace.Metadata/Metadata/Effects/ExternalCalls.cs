@@ -153,7 +153,7 @@ internal static class ExternalCalls
         switch (type)
         {
             case "System.Array":
-                if (member is "Sort" or "Reverse" or "Fill" or "Clear") yield return 0;
+                if (member is "Sort" or "Reverse" or "Fill" or "Clear" or "CopyTo") yield return 0;
                 else if (member is "Copy" or "ConstrainedCopy") yield return parameters.Length == 3 ? 1 : 2;
                 yield break;
             case "System.MemoryExtensions":
@@ -215,7 +215,8 @@ internal static class ExternalCalls
         if (member is "get_Item" or "get_Current" or "get_Value" or "get_Key" or "get_Result" or "get_First" or "get_Last" or "First" or "FirstOrDefault"
                 or "Last" or "LastOrDefault" or "Single" or "SingleOrDefault" or "ElementAt" or "ElementAtOrDefault" or "Peek" or "Pop" or "Dequeue"
                 or "Find" or "FindLast" or "Min" or "Max" or "MinBy" or "MaxBy" or "GetResult" or "Await" or "GetValueOrDefault" or "GetOrAdd"
-                or "AddOrUpdate" or "Aggregate" or "GetValueRefOrNullRef" or "GetValueRefOrAddDefault" or "GetPinnableReference" or "ItemRef")
+                or "AddOrUpdate" or "Aggregate" or "GetValueRefOrNullRef" or "GetValueRefOrAddDefault" or "GetPinnableReference" or "ItemRef"
+            || type == "System.Array" && member == "Get")
             return Result.Element;
         if (called.HasThis && member.StartsWith("get_", Ordinal)) return Result.Property;
         if (!called.HasThis && member.StartsWith("get_", Ordinal)) return Result.Unknown;

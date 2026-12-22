@@ -118,6 +118,17 @@ public static class Harder
         return result;
     }
 
+    [Effects("mutates-argument")] public static void CopyInto(int[] from, int[] to) => from.CopyTo(to, 0);
+    [Effects("mutates-argument")] public static void WriteGrid(string[,] grid) => grid[0, 0] = "a";
+    [Effects("mutates-argument")] public static void WriteInGrid(Box[,] grid) => grid[0, 0].Value = 1;
+    [Effects] public static string ReadGrid(FileInfo?[,] grid) => grid[0, 0] is null ? "" : "file";
+    [Effects] public static int[,] OwnGrid(int size)
+    {
+        var grid = new int[size, size];
+        for (var i = 0; i < size; i++) grid[i, i] = 1;
+        return grid;
+    }
+
     [Effects("mutates-argument")] public static void SliceOfArgument(int[] numbers) => numbers.AsSpan(1).Clear();
     [Effects("mutates-argument")] public static void SpanOfList(List<int> list) => CollectionsMarshal.AsSpan(list)[0] = 1;
     [Effects] public static List<int> SpanOfOwnList(int count)

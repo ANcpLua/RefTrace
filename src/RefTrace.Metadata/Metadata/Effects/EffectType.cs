@@ -45,6 +45,7 @@ internal sealed class EffectType(EffectTypeKind kind, string name, string assemb
         _ => Arguments.IsEmpty ? Name : Name + "<" + string.Join(",", Arguments.Select(a => a.Display)) + ">"
     };
 
+    public static EffectType SystemArray { get; } = new(EffectTypeKind.Named, "System.Array", "System.Runtime");
     public static EffectType Primitive(string name) => new(EffectTypeKind.Primitive, name);
     public static EffectType ArrayOf(EffectType element) => new(EffectTypeKind.Array, element.Name, arguments: [element]);
     public static EffectType ReferenceTo(EffectType element) => new(EffectTypeKind.ByReference, element.Name, arguments: [element]);

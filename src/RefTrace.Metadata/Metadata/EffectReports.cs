@@ -70,6 +70,7 @@ public sealed record MethodEffectChange(
 
 public sealed record EffectChanges(
     IReadOnlyList<string> SourcePaths,
+    // Nothing to compare with: every method of these counts as added.
     IReadOnlyList<string> AssembliesWithoutOld,
     IReadOnlyList<MethodEffectChange> Methods);
 

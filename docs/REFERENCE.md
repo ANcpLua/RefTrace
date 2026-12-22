@@ -197,13 +197,16 @@ A build target can therefore call it, and the build fails at the line:
 
 `--since <old.dll>` (repeatable, or a folder of old builds) reports only the methods whose effects differ from the old
 build: what each gained, with the path, and what it lost. Methods that have the new effect themselves come before the
-ones that only call them. With `--pure` or `--forbid` only gained effects fail. Every report ends with the
+ones that only call them. A scanned assembly without an old build is new, and all its methods count as added. With
+`--pure` or `--forbid` only gained effects fail. Every report ends with the
 number of selected methods and the pure ones per assembly.
 
 What slips through: a delegate that comes from outside the scan or is stored and invoked elsewhere; a write that a
 passed function does to its own argument, when a scanned method calls it; what a static initializer does when a method triggers it (it is
 listed as its own method, `.cctor`); effects of code outside the scan that returns a value and is not in the catalogue; object graphs more
-than three fields deep. In the other direction, a branch that the caller's arguments rule out still counts.
+than three fields deep. In the other direction, a branch that the caller's arguments rule out still
+counts, and a collection is one place: once it holds objects of an argument, changing one it got from the method
+itself reads as `mutates-argument` too.
 
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered

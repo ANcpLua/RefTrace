@@ -108,7 +108,7 @@ internal static class EffectsText
             lines.AddRange(method.Lost.Select(f => $"  - {f.Category}"));
         }
         lines.Add($"{changes.Methods.Count(m => m.Gained.Count > 0)} methods gained effects, {changes.Methods.Count(m => m.Lost.Count > 0)} lost some, compared with {string.Join(", ", changes.SourcePaths)}.");
-        if (changes.AssembliesWithoutOld.Count > 0) lines.Add($"Not compared, because --since has no old build: {string.Join(", ", changes.AssembliesWithoutOld)}.");
+        if (changes.AssembliesWithoutOld.Count > 0) lines.Add($"--since has no old build of {string.Join(", ", changes.AssembliesWithoutOld)}, so every method there counts as added.");
     }
 
     private static string Finding(MethodEffectFinding finding)
