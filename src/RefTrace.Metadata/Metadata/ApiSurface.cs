@@ -174,7 +174,8 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             members.Add(Member(nameOfMethod, nameOfMethod is ".ctor" or ".cctor" ? "constructor" : "method", [method.Attributes],
                 signature.ReturnType.Text, Parameters(signature.ParameterTypes, method.GetParameters()),
                 Generics(method.GetGenericParameters(), methodContext), [], RequiresUnsafe([method.GetCustomAttributes()]),
-                extension, StabilityOf([method.GetCustomAttributes()]).Under(ofType)));
+                extension, StabilityOf([method.GetCustomAttributes()]).Under(ofType),
+                isExtensionMethod: extension is null && HasExtensionAttribute(method.GetCustomAttributes())));
         }
         foreach (var fieldHandle in type.GetFields())
         {
@@ -234,9 +235,11 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
     private bool IsExtensionGrouping(TypeDefinitionHandle handle)
     {
         var type = reader.GetTypeDefinition(handle);
-        return IsUnspeakable(type, reader) && type.GetCustomAttributes()
-            .Any(h => _names.Method(reader.GetCustomAttribute(h).Constructor).Type == "System.Runtime.CompilerServices.ExtensionAttribute");
+        return IsUnspeakable(type, reader) && HasExtensionAttribute(type.GetCustomAttributes());
     }
+
+    private bool HasExtensionAttribute(CustomAttributeHandleCollection attributes)
+        => attributes.Any(h => _names.Method(reader.GetCustomAttribute(h).Constructor).Type == "System.Runtime.CompilerServices.ExtensionAttribute");
 
     // Grouping (<G>$...) and marker (<M>$...) types are compiler scaffolding for extension blocks.
     private bool IsExtensionScaffolding(TypeDefinitionHandle handle)
@@ -473,14 +476,14 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
 
     private static ApiMember Member(string name, string kind, IEnumerable<MethodAttributes> attributes, string type,
         IReadOnlyList<DeclaredParameter> parameters, IReadOnlyList<ApiGenericParameter> generics, IReadOnlyList<string> accessors,
-        bool? requiresUnsafe, Extension? extension, Stability stability)
+        bool? requiresUnsafe, Extension? extension, Stability stability, bool isExtensionMethod = false)
     {
         var flags = attributes.ToArray();
         var accessibility = flags.Any(f => (f & MethodAttributes.MemberAccessMask) == MethodAttributes.Public) ? "public"
             : flags.Any(f => (f & MethodAttributes.MemberAccessMask) == MethodAttributes.FamORAssem) ? "protected-internal" : "protected";
         var isStatic = flags.Any(f => (f & MethodAttributes.Static) != 0);
         var genericText = generics.Count == 0 ? "" : "<" + string.Join(", ", generics.Select(g => g.Name)) + ">";
-        var parametersText = string.Join(", ", parameters.Select(p =>
+        var parametersText = (isExtensionMethod ? "this " : "") + string.Join(", ", parameters.Select(p =>
             p.Declaration + (p.Report.DefaultValue is null ? p.Report.Optional ? " [optional]" : "" : " = " + p.Report.DefaultValue)));
         var suffix = kind is "method" or "constructor" ? "(" + parametersText + ")"
             : parameters.Count != 0 ? "[" + parametersText + "]" : "";

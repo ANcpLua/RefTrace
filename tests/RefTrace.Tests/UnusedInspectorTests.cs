@@ -341,6 +341,43 @@ public sealed class UnusedInspectorTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task SourceFileThatCannotBeRead_IsReportedInsteadOfCallingItsPackageUnused()
+    {
+        var repo = CreateWorkspace("unreadable-source");
+        WriteFile(repo, "src/App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Fake.Annotations" Version="1.0.0" PrivateAssets="all" />
+                <Compile Include="../Shared/Annotated.cs" />
+              </ItemGroup>
+            </Project>
+            """);
+        // The package's only use, which the compiler strips from the assembly.
+        WriteFile(repo, "src/Shared/Annotated.cs", "using Fake.Annotations; [PublicAPI] public sealed class Annotated { }");
+        var project = Path.Combine(repo, "src/App/App.csproj");
+        var annotated = Path.Combine(repo, "src/Shared/Annotated.cs");
+        await BuildSolutionAsync(repo, "src/App/App.csproj");
+        var readable = await UnusedInspector.RunAsync(new(project), IsolatedHost(repo), context.CancellationToken);
+        Assert.AreEqual("conditional-attribute", readable.Classified.Single(c => c.Package == "Fake.Annotations").Classification);
+
+        await using (new FileStream(annotated, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            await AssertUnreadAsync();
+        File.Delete(annotated);
+        await AssertUnreadAsync();
+
+        async Task AssertUnreadAsync()
+        {
+            var error = await Assert.ThrowsExactlyAsync<InspectionException>(
+                () => UnusedInspector.RunAsync(new(project), IsolatedHost(repo), context.CancellationToken));
+            Assert.AreEqual("unreadable-source", error.Code);
+            Assert.AreEqual(PathSpelling.RealPath(annotated), error.Input);
+            Assert.Contains("uses Fake.Annotations", error.Message);
+            Assert.Contains("Annotated.cs", error.Message);
+        }
+    }
+
+    [TestMethod]
     public async Task HelperLibraryFanOutBloat_Catches1Of3LeakingTransitivesAndRespectsPackableAndPrivateAssets()
     {
         var repo = CreateWorkspace("fanout-bloat");

@@ -100,6 +100,16 @@ public sealed class ApiSignatureTests
     }
 
     [TestMethod]
+    public void Read_MarksTheReceiverOfAnExtensionMethod()
+    {
+        var members = AssemblyInspector.Read(typeof(Enumerable).Assembly.Location, "System.Linq.Enumerable").Types.Single().Members;
+        Assert.AreEqual("public static System.Collections.Generic.IEnumerable`1<TSource> Append<TSource>(this System.Collections.Generic.IEnumerable`1<TSource> source, TSource element)",
+            members.Single(m => m.Name == "Append").Signature);
+        Assert.AreEqual("public static System.Collections.Generic.IEnumerable`1<System.Int32> Range(System.Int32 start, System.Int32 count)",
+            members.Single(m => m.Name == "Range").Signature);
+    }
+
+    [TestMethod]
     public void Read_ReportsConstructorsIndexersEventsFieldsAndAccessorVisibility()
     {
         var members = Read().Members;
