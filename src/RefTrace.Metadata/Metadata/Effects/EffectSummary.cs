@@ -162,7 +162,9 @@ internal sealed record EffectTarget(string Assembly, string Type, string Member)
 
 // An effect that an instruction of the method has by itself. Owner is null for what touches the outside, else the
 // path of the memory it writes to.
-internal sealed record DirectFact(EffectKind Kind, OwnerPath? Owner, int Offset, string Instruction, EffectTarget Target, string Reason);
+// Reads names the static field that is only read here: no effect if it turns out that nothing changes the field.
+internal sealed record DirectFact(EffectKind Kind, OwnerPath? Owner, int Offset, string Instruction, EffectTarget Target, string Reason,
+    EffectFieldReference? Reads = null);
 
 // A call into a scanned method. Declared names the member called when the callee is one of its possible targets.
 internal sealed record CallFact(EffectMethod Callee, int Offset, string? Declared, bool IsFolded);
@@ -175,6 +177,8 @@ internal sealed class MethodFacts
     public List<DirectFact> Direct { get; } = [];
     public List<CallFact> Calls { get; } = [];
     public List<WriteThroughCall> Writes { get; } = [];
+    // Static fields that get another value here, outside their own type's initializer.
+    public HashSet<(string Assembly, string Field)> StaticWrites { get; } = [];
     private readonly HashSet<(EffectKind, int Owner, int Offset, string Member)> _direct = [];
     private readonly HashSet<(int Callee, int Offset)> _calls = [];
     private readonly HashSet<(int Owner, int CalleePath, int Callee, int Offset)> _writes = [];
@@ -184,6 +188,7 @@ internal sealed class MethodFacts
         Direct.Clear();
         Calls.Clear();
         Writes.Clear();
+        StaticWrites.Clear();
         _direct.Clear();
         _calls.Clear();
         _writes.Clear();

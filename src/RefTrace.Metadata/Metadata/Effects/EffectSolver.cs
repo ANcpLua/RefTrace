@@ -19,8 +19,8 @@ internal sealed class EffectSolver
 {
     // Methods that call each other in circles are read again until nothing changes. After a few rounds only what they
     // write and return may still grow, and after more nothing.
-    private const int ObjectRounds = 4;
-    private const int MaxRounds = 10;
+    private const int ObjectRounds = 3;
+    private const int MaxRounds = 6;
     private const int OwnedKeys = 1000;
 
     private readonly EffectProgram _program;
@@ -63,23 +63,28 @@ internal sealed class EffectSolver
     private void Summarize()
     {
         var order = CalleesFirst();
-        var rank = new int[order.Length];
-        for (var i = 0; i < order.Length; i++) rank[order[i]] = i;
         var rounds = new int[order.Length];
-        var pending = new SortedSet<int>(Enumerable.Range(0, order.Length));
-        while (pending.Count > 0)
+        var isStale = new bool[order.Length];
+        Array.Fill(isStale, true);
+        // Sweeps in that order, so that a method in a circle is read once for all that changed since the last sweep.
+        for (var goesOn = true; goesOn;)
         {
-            var next = pending.Min;
-            pending.Remove(next);
-            _current = order[next];
-            var method = _program.Methods[_current];
-            if (!method.HasBody || method.Type.IsCompilerHelper) continue;
-            var (summary, facts) = new MethodEffects(_program, _paths, _types, SummaryOf, _cultureIsFixed, method).Run();
-            _facts[_current] = facts;
-            if (++rounds[_current] > ObjectRounds) summary = summary.WithObjectsOf(_summaries[_current]);
-            if (summary.SameAs(_summaries[_current]) || rounds[_current] > MaxRounds) continue;
-            _summaries[_current] = summary;
-            foreach (var dependent in _dependents[_current]) pending.Add(rank[dependent]);
+            goesOn = false;
+            foreach (var index in order)
+            {
+                if (!isStale[index]) continue;
+                isStale[index] = false;
+                var method = _program.Methods[index];
+                if (!method.HasBody || method.Type.IsCompilerHelper) continue;
+                _current = index;
+                var (summary, facts) = new MethodEffects(_program, _paths, _types, SummaryOf, _cultureIsFixed, method).Run();
+                _facts[index] = facts;
+                if (++rounds[index] > ObjectRounds) summary = summary.WithObjectsOf(_summaries[index]);
+                if (summary.SameAs(_summaries[index]) || rounds[index] > MaxRounds) continue;
+                _summaries[index] = summary;
+                foreach (var dependent in _dependents[index]) isStale[dependent] = true;
+                goesOn = true;
+            }
         }
     }
 
@@ -141,11 +146,12 @@ internal sealed class EffectSolver
                 pending.Enqueue(fact, (fact.PossibleSteps, fact.Length, sequence++));
         }
 
+        var written = _facts.Where(f => f is not null).SelectMany(f => f!.StaticWrites).ToHashSet();
         foreach (var method in _program.Methods)
         {
             foreach (var fact in DeclaredEffects(method)) Reach(new(method, fact.Kind, null, null, null, fact, 0, 1));
             if (_facts[method.Index] is not { } facts) continue;
-            foreach (var fact in facts.Direct) Reach(new(method, fact.Kind, fact.Owner, null, null, fact, 0, 1));
+            foreach (var fact in facts.Direct.Where(f => f.Reads is null || !EffectProgram.IsSettled(f.Reads, written))) Reach(new(method, fact.Kind, fact.Owner, null, null, fact, 0, 1));
             foreach (var call in facts.Calls) (callers[call.Callee.Index] ??= []).Add((method, call));
             foreach (var write in facts.Writes)
             {

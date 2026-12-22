@@ -61,6 +61,9 @@ internal sealed class EffectTypeDefinition(EffectAssembly assembly, TypeDefiniti
     public List<EffectMethod> Methods { get; } = [];
     public Dictionary<string, EffectMethod> MethodsByKey { get; } = new(StringComparer.Ordinal);
     public List<(EffectMethodReference Declaration, EffectMethod Body)> ExplicitImplementations { get; } = [];
+    // Asked for with every value that is read from an object, so worked out once.
+    public HashSet<string>? SupertypeNames { get; set; }
+    public bool? HasUnknownBase { get; set; }
 }
 
 internal sealed class EffectMethod(int index, EffectTypeDefinition type, MethodDefinitionHandle handle, string name, MethodDefinition definition,
@@ -143,6 +146,8 @@ internal sealed class EffectMethodReference(string assembly, EffectType declarin
     public ImmutableArray<EffectType> Parameters { get; } = [.. signature.ParameterTypes.Select(p => p.Substitute(declaringType.Arguments, methodArguments))];
     public EffectType Return { get; } = signature.ReturnType.Substitute(declaringType.Arguments, methodArguments);
     public string DisplayName => DeclaringType.Name + "." + Name;
+    // What is known of the method when it lies outside the scan, for a call on its declaring type.
+    public ExternalCall Known => field ??= new(this, DeclaringType);
     // Reference assemblies and the ones that ship with .NET and ASP.NET Core.
     public bool IsFramework { get; } = assembly is "mscorlib" or "netstandard" or "System" or "WindowsBase"
         || assembly.StartsWith("System.", StringComparison.Ordinal) || assembly.StartsWith("Microsoft.", StringComparison.Ordinal);
@@ -202,7 +207,8 @@ internal sealed class EffectProgram : IDisposable
     private void Load(Stream stream, string path)
     {
         if (stream.CanSeek) stream.Position = 0;
-        var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+        // Read as a whole, because --since reads an assembly without an old build a second time from the same stream.
+        var pe = new PEReader(stream, PEStreamOptions.LeaveOpen | PEStreamOptions.PrefetchEntireImage);
         _readers.Add(pe);
         if (!pe.HasMetadata)
             throw new InspectionException("unsupported-artifact", $"IL analysis requires a managed PE with metadata: {path}");
@@ -228,10 +234,9 @@ internal sealed class EffectProgram : IDisposable
         {
             var definition = reader.GetTypeDefinition(handle);
             var name = assembly.Names.Type(handle);
-            var logical = MetadataOwners.LogicalDeclaredType(reader, assembly.Names, handle, stateMachines);
             var baseType = definition.BaseType.IsNil ? null : assembly.TypeOf(definition.BaseType);
             var type = new EffectTypeDefinition(assembly, handle, name, definition.Attributes, baseType?.Name is "System.ValueType" or "System.Enum",
-                !string.Equals(logical, name, StringComparison.Ordinal) || EffectTypeDefinition.IsCoverage(name), baseType,
+                IsGenerated(reader, assembly.Names, handle, stateMachines) || EffectTypeDefinition.IsCoverage(name), baseType,
                 [.. definition.GetInterfaceImplementations().Select(i => assembly.TypeOf(reader.GetInterfaceImplementation(i).Interface))]);
             _types[(assembly.Name, name)] = type;
             foreach (var methodHandle in definition.GetMethods())
@@ -262,6 +267,24 @@ internal sealed class EffectProgram : IDisposable
             }
         }
     }
+
+    // Written by the compiler, or nested in something that is.
+    private static bool IsGenerated(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle, Dictionary<string, StateMachineOwner> stateMachines)
+    {
+        for (var current = handle; !current.IsNil; current = reader.GetTypeDefinition(current).GetDeclaringType())
+        {
+            if (stateMachines.ContainsKey(names.Type(current))) return true;
+            if (MetadataOwners.IsCompilerGenerated(reader, names, current) && !IsFileLocal(reader.GetString(reader.GetTypeDefinition(current).Name))) return true;
+        }
+        return false;
+    }
+
+    // `file class Deleter` is compiled as <Orders>F1B2…__Deleter: the angle brackets hold its file's name.
+    private static bool IsFileLocal(string name)
+        => name.StartsWith('<') && name.IndexOf(">F", StringComparison.Ordinal) is > 0 and var hash
+           && name.IndexOf("__", hash, StringComparison.Ordinal) is var end && end > hash + 2 && name.AsSpan(hash + 2, end - hash - 2).IndexOfAnyExcept(s_hexadecimal) < 0;
+
+    private static readonly System.Buffers.SearchValues<char> s_hexadecimal = System.Buffers.SearchValues.Create("0123456789ABCDEFabcdef");
 
     private void LinkStateMachines(EffectAssembly assembly)
     {
@@ -357,9 +380,7 @@ internal sealed class EffectProgram : IDisposable
                 }
             }
         }
-        var generated = name.StartsWith("<>", StringComparison.Ordinal) || typeName.StartsWith("<", StringComparison.Ordinal)
-            || typeName.Contains("+<", StringComparison.Ordinal) || declaringType is { IsSerializerContext: true }
-            || EffectTypeDefinition.IsCoverage(typeName);
+        var generated = name.StartsWith("<>", StringComparison.Ordinal) || declaringType is { IsGenerated: true } or { IsSerializerContext: true };
         return assembly.FieldReferences[token] = new(scope, typeName, name, type,
             definition is null || definition.Value.Attributes.HasFlag(FieldAttributes.InitOnly),
             definition is not null && IsVisible(owner.Reader, definition.Value), generated);
@@ -389,28 +410,10 @@ internal sealed class EffectProgram : IDisposable
         return true;
     }
 
-    // A static field that nothing changes once its type is initialized: readonly, or written by its own type's
-    // initializer alone and out of reach for code outside the scan.
-    public bool IsSettled(EffectFieldReference field)
-        => field.IsReadOnly || field.IsGenerated || !field.IsOpen && !WrittenStatics.Contains((field.Assembly, field.Key));
-
-    private HashSet<(string Assembly, string Field)> WrittenStatics => field ??= FindWrittenStatics();
-
-    private HashSet<(string Assembly, string Field)> FindWrittenStatics()
-    {
-        var written = new HashSet<(string Assembly, string Field)>();
-        foreach (var method in Methods)
-        {
-            if (!method.HasBody) continue;
-            foreach (var operation in method.Operations)
-            {
-                if (operation.Code is not (ILOpCode.Stsfld or ILOpCode.Ldsflda)) continue;
-                var field = FieldOf(method.Assembly, MetadataTokens.EntityHandle(operation.Operand));
-                if (!IsOwnInitializer(method, field)) written.Add((field.Assembly, field.Key));
-            }
-        }
-        return written;
-    }
+    // A static field that nothing changes once its type is initialized: readonly, or out of reach for code outside the
+    // scan and written by nothing in it but its own type's initializer.
+    public static bool IsSettled(EffectFieldReference field, IReadOnlySet<(string Assembly, string Field)> written)
+        => field.IsReadOnly || field.IsGenerated || !field.IsOpen && !written.Contains((field.Assembly, field.Key));
 
     public static bool IsOwnInitializer(EffectMethod method, EffectFieldReference field)
         => method.IsStaticConstructor && string.Equals(method.Type.Name, field.DeclaringType, StringComparison.Ordinal);
@@ -438,11 +441,12 @@ internal sealed class EffectProgram : IDisposable
     }
 
     public bool IsSubtype(EffectTypeDefinition type, string superName)
-        => string.Equals(type.Name, superName, StringComparison.Ordinal) || Supertypes(type).Any(s => string.Equals(s.Name, superName, StringComparison.Ordinal));
+        => string.Equals(type.Name, superName, StringComparison.Ordinal)
+           || (type.SupertypeNames ??= Supertypes(type).Select(s => s.Name).ToHashSet(StringComparer.Ordinal)).Contains(superName);
 
     // Whether a base type or an interface of the type lies outside the scan, so that its own bases are unknown.
     public bool HasUnknownBase(EffectTypeDefinition type)
-        => Supertypes(type).Any(s => s.Name is not ("System.Object" or "System.ValueType" or "System.Enum") && FindType(s) is null);
+        => type.HasUnknownBase ??= Supertypes(type).Any(s => s.Name is not ("System.Object" or "System.ValueType" or "System.Enum") && FindType(s) is null);
 
     // The method that runs when the call reaches an object of exactly this type.
     public EffectMethod? Implementation(EffectTypeDefinition type, EffectMethodReference called)

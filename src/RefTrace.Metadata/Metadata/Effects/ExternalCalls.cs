@@ -1,5 +1,19 @@
 namespace RefTrace.Metadata;
 
+// What ExternalCalls and EffectCatalog know of one method by its name and signature, worked out once: a program calls
+// the same few methods over and over.
+internal sealed class ExternalCall(EffectMethodReference called, EffectType on)
+{
+    public EffectType On { get; } = on;
+    public bool MutatesReceiver { get; } = ExternalCalls.MutatesReceiver(called, on, receiverIsStruct: false);
+    public bool MutatesStruct { get; } = ExternalCalls.MutatesReceiver(called, on, receiverIsStruct: true);
+    public bool MutatesThroughStruct { get; } = ExternalCalls.MutatesThroughStruct(called, on);
+    public IReadOnlyList<int> MutatedParameters { get; } = [.. ExternalCalls.MutatedParameters(called, on)];
+    public bool OnlyReadsReferences { get; } = ExternalCalls.OnlyReadsReferences(called, on);
+    public ExternalCalls.Result Result { get; } = ExternalCalls.ResultOf(called, on);
+    public (EffectKind Kind, string Reason)? Effect { get; } = EffectCatalog.Classify(called, on, isStateMachineBody: false);
+}
+
 // What a method outside the scan does to its arguments and what it hands back. Nothing here is read from the
 // method's own code: a name that is not listed counts as leaving its arguments alone, because a missed write costs
 // the reader less than a wrong one.
@@ -42,9 +56,21 @@ internal static class ExternalCalls
                || type.Name is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1" or "System.ArraySegment`1"
                    or "System.Nullable`1" or "System.Lazy`1");
 
-    // What a container of one kind of object holds; null where the type leaves it open, as for a dictionary.
+    // What a container holds, as its own type says it; null where that is left open.
     public static EffectType? ElementOf(EffectType? container)
-        => container is null ? null : container.Kind == EffectTypeKind.Array || container.Arguments.Length == 1 && HoldsElements(container) ? container.Arguments[0] : null;
+        => container is null ? null
+            : container.Kind == EffectTypeKind.Array || container.Arguments.Length == 1 && HoldsElements(container) ? container.Arguments[0]
+            : container.Arguments.Length == 2 && container.Name.StartsWith("System.Collections.", Ordinal) && container.Name.EndsWith("Dictionary`2", Ordinal)
+                ? new(EffectTypeKind.Named, "System.Collections.Generic.KeyValuePair`2", "System.Runtime", isValueType: true, arguments: container.Arguments)
+            : null;
+
+    // Only these give a by-reference argument something the receiver holds, as TryGetValue(key, out value) does.
+    public static bool HandsOut(EffectType collection, EffectType? element)
+        => (collection.Name.StartsWith("System.Collections.", Ordinal) || IsCollection(collection.Name))
+           && element is not null && collection.Arguments.Any(a => string.Equals(a.Display, element.Display, Ordinal));
+
+    // Each element of the result holds elements of the source: groups, chunks, and the pairs of Zip.
+    public static bool IsNested(string member) => member is "GroupBy" or "ToLookup" or "Chunk" or "Zip" or "Index";
 
     // Wraps one value or a pair without being a container of its own: reading through it gives the value itself.
     public static bool IsTransparent(string type) => type is "System.Collections.Generic.KeyValuePair`2" or "System.Nullable`1";
@@ -57,8 +83,9 @@ internal static class ExternalCalls
         => type is "System.Text.Json.Utf8JsonWriter" or "System.Buffers.IBufferWriter`1" or "System.Text.StringBuilder" or "System.IO.TextWriter"
             or "System.IO.Pipelines.PipeWriter" or "System.IO.Stream" or "System.Xml.XmlWriter" or "Google.Protobuf.CodedOutputStream";
 
-    private static bool WritesTo(EffectType parameter, string member)
-        => IsSink(parameter.Name) && (member.StartsWith("Write", Ordinal) || member.StartsWith("Serialize", Ordinal) || member.StartsWith("CopyTo", Ordinal)
+    // own.Append(other) and writer.Write(text) read the StringBuilder they are handed.
+    private static bool WritesTo(EffectMethodReference called, EffectType on, EffectType parameter, string member)
+        => IsSink(parameter.Name) && !(parameter.Name == "System.Text.StringBuilder" && called.HasThis && (IsSink(on.Name) || on.Name.StartsWith("System.IO.", Ordinal))) && (member.StartsWith("Write", Ordinal) || member.StartsWith("Serialize", Ordinal) || member.StartsWith("CopyTo", Ordinal)
             || member.StartsWith("Append", Ordinal) || member.StartsWith("Encode", Ordinal) || member.StartsWith("Save", Ordinal));
 
     // XDocument.Load(stream) and JsonSerializer.Deserialize(stream) move the stream they read.
@@ -119,7 +146,7 @@ internal static class ExternalCalls
                 || EffectCatalog.IsInterpolationHandler(on.Name);
         }
         // converter.Write(writer, value) changes the writer and not the converter.
-        if (ReturnsNothing(called, on)) return !called.Parameters.Any(p => WritesTo(p, member));
+        if (ReturnsNothing(called, on)) return !called.Parameters.Any(p => WritesTo(called, on, p, member));
         if (member is "MoveNext" or "MoveNextAsync" or "DisposeAsync" or "CancelAsync" or "TryReset") return true;
         if (member.StartsWith("Try", Ordinal) && IsAttempt(member[3..])) return true;
         if (IsCollection(on.Name)) return IsCollectionVerb(member);
@@ -127,9 +154,12 @@ internal static class ExternalCalls
             return member.StartsWith("Read", Ordinal) || member.StartsWith("Write", Ordinal) || member.StartsWith("Flush", Ordinal)
                 || member is "Seek" or "CopyToAsync" or "Advance";
         if (on.Name == "System.Text.StringBuilder") return member is "Replace" or "EnsureCapacity" || IsFluentVerb(member);
-        // Fluent setters: they return the object they were called on.
-        return called.Return is { Kind: EffectTypeKind.Named, IsValueType: false } && string.Equals(called.Return.Name, on.Name, Ordinal) && IsFluentVerb(member);
+        // A builder's fluent setters return the builder. AddX of any other type that returns its own type is as likely
+        // to hand back a changed copy, as Roslyn's syntax nodes and IPAddress.MapToIPv4 do.
+        return IsBuilder(on.Name) && string.Equals(called.Return.Name, on.Name, Ordinal) && IsFluentVerb(member);
     }
+
+    private static bool IsBuilder(string type) => type.EndsWith("Builder", Ordinal) || type.EndsWith("Builder`1", Ordinal) || type == "System.Diagnostics.Activity";
 
     // A call that hands nothing back, or a Task without a value, is made for what it does.
     private static bool ReturnsNothing(EffectMethodReference called, EffectType on)
@@ -141,7 +171,7 @@ internal static class ExternalCalls
     public static bool MutatesThroughStruct(EffectMethodReference called, EffectType on)
         => on.Name == "System.Span`1" ? called.Name is "Fill" or "Clear"
             : ReturnsNothing(called, on) && !IsImmutable(on.Name) && !LeavesReceiver(called.Name) && !called.Name.StartsWith("set_", Ordinal)
-              && !MutatesReceiver(called, on, receiverIsStruct: true) && !called.Parameters.Any(p => WritesTo(p, called.Name));
+              && !MutatesReceiver(called, on, receiverIsStruct: true) && !called.Parameters.Any(p => WritesTo(called, on, p, called.Name));
 
     // Indexes into the declared parameters whose target the call writes to.
     public static IEnumerable<int> MutatedParameters(EffectMethodReference called, EffectType on)
@@ -181,11 +211,11 @@ internal static class ExternalCalls
             var fills = parameter.Name is "System.Span`1" or "System.Memory`1" && parameter.Kind == EffectTypeKind.Named
                 || parameter.Kind == EffectTypeKind.Array && (member is "CopyTo" or "NextBytes" || member.StartsWith("Read", Ordinal)
                     || member is "GetBytes" && parameter.Name == "System.Byte" || member is "GetChars" && parameter.Name == "System.Char");
-            if (fills || WritesTo(parameter, member) || ReadsFrom(parameter, member)) yield return i;
+            if (fills || WritesTo(called, on, parameter, member) || ReadsFrom(parameter, member)) yield return i;
         }
         if (called.HasThis || parameters.Length == 0 || parameters[0].IsImmutableLeaf) yield break;
         // services.AddX(), app.MapX(), builder.UseX(): extension methods that change and return their first argument.
-        var isFluent = type.StartsWith("Microsoft.", Ordinal)
+        var isFluent = (type.StartsWith("Microsoft.Extensions.", Ordinal) || type.StartsWith("Microsoft.AspNetCore.", Ordinal) || type.StartsWith("OpenTelemetry.", Ordinal))
             && (IsFluentVerb(member) || member is "Replace" || member.StartsWith("TryAdd", Ordinal) || member.StartsWith("PostConfigure", Ordinal))
             && (string.Equals(called.Return.Name, parameters[0].Name, Ordinal) || type.EndsWith("Extensions", Ordinal));
         // logger.LogInformation(…) is an effect on the log, which the catalogue names, and none on the logger.
@@ -211,7 +241,11 @@ internal static class ExternalCalls
             || type == "System.MemoryExtensions" && member.StartsWith("Trim", Ordinal)
             || type == "System.Text.StringBuilder" && called.HasThis)
             return Result.Same;
-        if (member is "Select" or "ConvertAll" or "ContinueWith" or "SelectMany" && IsFunction(called.Parameters.LastOrDefault() ?? called.Return)) return Result.Projected;
+        var functions = called.Parameters.Count(IsFunction);
+        if (member is "Select" or "ConvertAll" or "ContinueWith" or "SelectMany" or "Zip" or "Join" or "GroupJoin" or "LeftJoin" or "RightJoin" && functions > 0
+            // With an element selector the result holds what that returns, and no longer the elements themselves.
+            || member is "ToDictionary" or "ToImmutableDictionary" or "ToImmutableSortedDictionary" or "ToFrozenDictionary" && functions > 1)
+            return Result.Projected;
         if (member is "get_Item" or "get_Current" or "get_Value" or "get_Key" or "get_Result" or "get_First" or "get_Last" or "First" or "FirstOrDefault"
                 or "Last" or "LastOrDefault" or "Single" or "SingleOrDefault" or "ElementAt" or "ElementAtOrDefault" or "Peek" or "Pop" or "Dequeue"
                 or "Find" or "FindLast" or "Min" or "Max" or "MinBy" or "MaxBy" or "GetResult" or "Await" or "GetValueOrDefault" or "GetOrAdd"

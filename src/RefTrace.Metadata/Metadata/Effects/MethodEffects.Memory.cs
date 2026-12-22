@@ -86,16 +86,17 @@ internal sealed partial class MethodEffects
                 foreach (var id in _frame.Variables[node.Variable]) result = NodeSets.Union(result, LoadOne(_nodes[id], field, type, depth + 1));
                 return result;
             case EffectNodeKind.Cell:
-                var held = LoadOne(node.Holder!, node.Field, node.Type, depth + 1);
-                if (field == EffectFields.Target) return held;
+                var values = LoadOne(node.Holder!, node.Field, node.Type, depth + 1);
+                if (field == EffectFields.Target) return values;
                 result = [];
-                foreach (var id in held) result = NodeSets.Union(result, LoadOne(_nodes[id], field, type, depth + 1));
+                foreach (var id in values) result = NodeSets.Union(result, LoadOne(_nodes[id], field, type, depth + 1));
                 return result;
             case EffectNodeKind.Owned:
                 result = node[field];
                 if (node.IsAddress && field != EffectFields.Target)
                     foreach (var id in node[EffectFields.Target]) result = NodeSets.Union(result, LoadOne(_nodes[id], field, type, depth + 1));
-                if (!node.StartsEmpty) result = NodeSets.Union(result, [Owned(_paths.Field(node.Path!, field, type ?? (field == EffectFields.Contents ? ExternalCalls.ElementOf(node.Type) : null))).Id]);
+                var held = type ?? (field == EffectFields.Contents ? ExternalCalls.ElementOf(node.Type) : null);
+                if (!node.StartsEmpty && held is not { IsImmutableLeaf: true }) result = NodeSets.Union(result, [Owned(_paths.Field(node.Path!, field, held)).Id]);
                 break;
             default:
                 result = node[field];
@@ -191,9 +192,17 @@ internal sealed partial class MethodEffects
         return node.Path;
     }
 
+    // A write through the address of a static field, or of a part of the struct in it, changes the field.
+    private void NoteStaticWrite(EffectNode node)
+    {
+        for (; node.Kind == EffectNodeKind.Cell; node = node.Holder!)
+            if (node.Field == EffectFields.Target && node.Holder!.Path?.Static is { } field) _facts.StaticWrites.Add((field.Assembly, field.Key));
+    }
+
     private Action<EffectNode> DirectWrite(ILOpCode instruction, EffectTarget target, string verb) => node =>
     {
         if (OwnerOf(node) is not { } owner || !IsReported(owner)) return;
+        NoteStaticWrite(node);
         _ownWrites.Add(owner.Id);
         _facts.Add(new DirectFact(EffectKind.MutableStatic, owner.IsStatic ? null : owner, _offset, instruction.ToString(), target,
             $"{verb} {(owner.IsStatic ? "static " : "")}{Describe(node)}."));

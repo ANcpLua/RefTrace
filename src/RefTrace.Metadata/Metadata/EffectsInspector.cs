@@ -68,7 +68,7 @@ public static class EffectsInspector
                 throw new InspectionException("invalid-argument", query.Method is null ? "The scanned assemblies have no methods." : $"No scanned method matches --method '{query.Method}'.");
         }
 
-        var (changes, changed) = query.Since.Count == 0 ? (null, null) : Compare(program, methods, cultureIsFixed, query);
+        var (changes, changed) = query.Since.Count == 0 ? (null, null) : Compare(program, inputs, methods, cultureIsFixed, query);
         var judged = changes is null
             ? methods.Select(m => m.Summary).SelectMany(m => m.Findings, (m, f) => (m.Assembly, m.Type, m.Method, m.Signature, Finding: f))
             : changes.Methods.SelectMany(m => m.Gained, (m, f) => (m.Assembly, m.Type, m.Method, m.Signature, Finding: f));
@@ -88,6 +88,7 @@ public static class EffectsInspector
             [
                 "Reads compiled IL of the scanned assemblies; a path shows that code can run, not that it does.",
                 "A step marked possible is one of the implementations that an interface or virtual call can reach; interfaces and base types of .NET itself are followed only from a receiver whose type is known.",
+                "A call to an interface or an assembly whose code is not among the scanned files has no known effect beyond the catalogue: scan the files together.",
                 "Not seen: what a delegate does that comes from outside the scan or is stored and invoked elsewhere (a lambda counts where it is created), what a static initializer does when a method triggers it, and writes by methods outside the scan that the catalogue does not list.",
                 .. cultureIsFixed ? ["The application sets System.Globalization.Invariant, so nothing depends on the current culture."] : Array.Empty<string>()
             ])
@@ -206,17 +207,21 @@ public static class EffectsInspector
 
     // --- Since -------------------------------------------------------------------------------------------------
 
-    private static (EffectChanges Changes, HashSet<string> Changed) Compare(EffectProgram program, List<(string Identity, MethodEffectSummary Summary)> methods, bool cultureIsFixed, EffectsQuery query)
+    private static (EffectChanges Changes, HashSet<string> Changed) Compare(EffectProgram program, IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
+        List<(string Identity, MethodEffectSummary Summary)> methods, bool cultureIsFixed, EffectsQuery query)
     {
         var scanned = program.Assemblies.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
         var files = OldAssemblies(query.Since, scanned);
         var opened = new List<(Stream Stream, string Path)>(files.Count);
         try
         {
-            foreach (var file in files) opened.Add((File.OpenRead(file), file));
-            using var old = new EffectProgram(opened);
-            var before = Summaries(old, cultureIsFixed, query, locations: null).ToDictionary(m => m.Identity, m => m.Summary, StringComparer.Ordinal);
-            var oldNames = old.Assemblies.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
+            foreach (var file in files.Values) opened.Add((File.OpenRead(file), file));
+            // An assembly without an old build is read as it is now: without it every call into it would seem to have
+            // gained what the method there does.
+            using var old = new EffectProgram([.. opened, .. inputs.Where((_, i) => !files.ContainsKey(program.Assemblies[i].Name))]);
+            var before = new Dictionary<string, MethodEffectSummary>(StringComparer.Ordinal);
+            foreach (var (identity, summary) in Summaries(old, cultureIsFixed, query, locations: null))
+                if (files.ContainsKey(summary.Assembly)) before.TryAdd(identity, summary);
             var changes = new List<MethodEffectChange>();
             var changed = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (identity, now) in methods)
@@ -231,7 +236,7 @@ public static class EffectsInspector
             changes.AddRange(before.Values.Where(m => m.Findings.Count > 0)
                 .Select(m => new MethodEffectChange(m.Assembly, m.Type, m.Method, m.Signature, "removed", [], m.Findings)));
             // The method that has the new effect itself comes before the ones that only call it.
-            return (new(files, [.. scanned.Except(oldNames, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            return (new([.. files.Values], [.. scanned.Where(name => !files.ContainsKey(name)).Order(StringComparer.Ordinal)],
                 [.. changes.OrderBy(c => c.Gained.Count == 0).ThenBy(c => c.Gained.Select(g => g.WitnessPath.Count).DefaultIfEmpty().Min())
                     .ThenBy(c => c.Assembly, StringComparer.Ordinal).ThenBy(c => c.Type, StringComparer.Ordinal).ThenBy(c => c.Signature, StringComparer.Ordinal)]), changed);
         }
@@ -242,7 +247,7 @@ public static class EffectsInspector
     }
 
     // A file has to be the old build of a scanned assembly; from a folder the ones that are count.
-    private static List<string> OldAssemblies(IReadOnlyList<string> since, HashSet<string> scanned)
+    private static Dictionary<string, string> OldAssemblies(IReadOnlyList<string> since, HashSet<string> scanned)
     {
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
         void Add(string file, string name)
@@ -264,7 +269,7 @@ public static class EffectsInspector
                 throw new InspectionException("invalid-argument", $"--since {path} is {assembly}, which is not among the scanned assemblies: {string.Join(", ", scanned.Order(StringComparer.Ordinal))}.");
             Add(path, assembly);
         }
-        return found.Count > 0 ? [.. found.Values]
+        return found.Count > 0 ? found
             : throw new InspectionException("invalid-argument", $"--since holds no old build of {string.Join(", ", scanned.Order(StringComparer.Ordinal))}.");
     }
 

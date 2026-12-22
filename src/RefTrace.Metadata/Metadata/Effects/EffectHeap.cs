@@ -103,6 +103,12 @@ internal sealed class TypeRelations(EffectProgram program)
             return IsKnownClass(other) || program.FindType(other) is { IsInterface: false };
         }
         if (stored.Kind != EffectTypeKind.Named || wanted.Kind != EffectTypeKind.Named) return false;
+        // A pair stands for its key and its value, as dictionary.Values hands them out without it.
+        if (!string.Equals(stored.Name, wanted.Name, StringComparison.Ordinal))
+        {
+            if (ExternalCalls.IsTransparent(stored.Name)) return stored.Arguments.All(a => a.IsImmutableLeaf || Excludes(a, false, wanted));
+            if (ExternalCalls.IsTransparent(wanted.Name)) return wanted.Arguments.All(a => a.IsImmutableLeaf || Excludes(stored, isExact, a));
+        }
         // A struct is no class, and a class no struct; a generic struct such as KeyValuePair stands for what it holds.
         if (wanted is { IsValueType: true, Arguments.IsEmpty: true } && !stored.IsValueType && program.FindType(stored) is { IsInterface: false, IsValueType: false }) return true;
         if (stored.IsValueType && !wanted.IsValueType && program.FindType(wanted) is { IsInterface: false, IsValueType: false }) return true;
@@ -118,7 +124,7 @@ internal sealed class TypeRelations(EffectProgram program)
         }
         if (storedDefinition is not null)
             return !program.IsSubtype(storedDefinition, wanted.Name) && !program.HasUnknownBase(storedDefinition)
-                && (isExact || storedDefinition.IsSealed || IsKnownClass(wanted)) && !ExternalCalls.IsTransparent(wanted.Name);
+                && (isExact || storedDefinition.IsSealed || IsKnownClass(wanted));
         if (wantedDefinition is not null)
             return !program.IsSubtype(wantedDefinition, stored.Name) && !program.HasUnknownBase(wantedDefinition) && IsKnownClass(stored);
         return IsKnownClass(stored) && IsKnownClass(wanted);

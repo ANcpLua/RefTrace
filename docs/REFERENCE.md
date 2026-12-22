@@ -191,22 +191,35 @@ A build target can therefore call it, and the build fails at the line:
 
 ```xml
 <Target Name="PureCore" AfterTargets="Build">
-  <Exec Command="ref effects &quot;$(TargetPath)&quot; --type 'Shop.Core.*' --pure" />
+  <Exec Command="ref effects &quot;$(TargetPath)&quot; --type &quot;Shop.Core.*&quot; --pure" />
 </Target>
 ```
 
+Name the DLLs of the projects it calls into as well: a call to an interface or an assembly that is not scanned has no
+known effect.
+
 `--since <old.dll>` (repeatable, or a folder of old builds) reports only the methods whose effects differ from the old
 build: what each gained, with the path, and what it lost. Methods that have the new effect themselves come before the
-ones that only call them. A scanned assembly without an old build is new, and all its methods count as added. With
+ones that only call them. A scanned assembly without an old build is new, and all its methods count as added; for the
+other assemblies it is read as it is now, so what they call there counts as unchanged. With
 `--pure` or `--forbid` only gained effects fail. Every report ends with the
 number of selected methods and the pure ones per assembly.
 
-What slips through: a delegate that comes from outside the scan or is stored and invoked elsewhere; a write that a
-passed function does to its own argument, when a scanned method calls it; what a static initializer does when a method triggers it (it is
-listed as its own method, `.cctor`); effects of code outside the scan that returns a value and is not in the catalogue; object graphs more
-than three fields deep. In the other direction, a branch that the caller's arguments rule out still
-counts, and a collection is one place: once it holds objects of an argument, changing one it got from the method
-itself reads as `mutates-argument` too.
+What slips through:
+
+- A call to an interface whose implementations are not scanned, or into an assembly that is not. The catalogue covers
+  .NET itself and what follows from a name or a signature.
+- A delegate that comes from outside the scan, or is stored and invoked elsewhere. When a scanned method invokes a
+  function it was passed, what the function does to its own argument is not carried back.
+- What a static initializer does when a method triggers it. It is listed as a method of its own, `.cctor`.
+- A call with more than 32 possible targets, and objects more than three fields deep.
+
+What is reported although it can't happen:
+
+- An effect in a branch that the caller's arguments rule out.
+- A write to an own object inside a collection that also holds objects of an argument: the collection is one place.
+- In an async method, an iterator or a closure, a write to a parameter's own copy after `items = items.ToList()`. The
+  variable is a field there, and fields are read regardless of order.
 
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered

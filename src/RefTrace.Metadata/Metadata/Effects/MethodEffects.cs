@@ -42,6 +42,8 @@ internal sealed partial class MethodEffects
     private readonly Dictionary<int, int> _indexOf = [];
     private readonly List<int>?[] _handlersAt;
     private readonly Dictionary<int, EffectType?> _caught = [];
+    // Where the code goes on after each finally block, by the block's first instruction.
+    private readonly Dictionary<int, HashSet<int>> _afterFinally = [];
     private readonly Dictionary<int, Frame> _entries = [];
     private readonly SortedSet<int> _pending = [];
     private readonly MethodFacts _facts = new();
@@ -172,7 +174,8 @@ internal sealed partial class MethodEffects
         {
             var (left, right) = (entry.Stack[i], from.Stack[i]);
             var nodes = NodeSets.Union(left.Nodes, right.Nodes);
-            var type = left.Type is null || right.Type is null || string.Equals(left.Type.Display, right.Type.Display, StringComparison.Ordinal) ? left.Type ?? right.Type : null;
+            // From unknown to one type to mixed, and never back: a loop has to settle.
+            var type = left.Type is null ? right.Type : right.Type is null || string.Equals(left.Type.Display, right.Type.Display, StringComparison.Ordinal) ? left.Type : EffectType.Mixed;
             if (ReferenceEquals(nodes, left.Nodes) && ReferenceEquals(type, left.Type)) continue;
             entry.Stack[i] = new(nodes, type, null, left.Function ?? right.Function);
             changed = true;
@@ -210,6 +213,19 @@ internal sealed partial class MethodEffects
     {
         Flow(IndexAt(offset), _frame);
         return true;
+    }
+
+    // A variable that a finally block assigns has that value where the code goes on.
+    private void LeaveThroughFinally(IlOperation leave)
+    {
+        foreach (var region in _method.Body.ExceptionRegions)
+        {
+            bool Covers(int offset) => offset >= region.TryOffset && offset < region.TryOffset + region.TryLength;
+            if (region.Kind != ExceptionRegionKind.Finally || !Covers(leave.Offset) || Covers(leave.Operand)) continue;
+            var handler = IndexAt(region.HandlerOffset);
+            if (!_afterFinally.TryGetValue(handler, out var targets)) _afterFinally[handler] = targets = [];
+            if (targets.Add(IndexAt(leave.Operand)) && _entries.ContainsKey(handler)) _pending.Add(handler);
+        }
     }
 
     private void LoadVariable(int variable)
@@ -260,7 +276,8 @@ internal sealed partial class MethodEffects
                 return true;
 
             case >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i4:
-                Push(EffectValue.Of(EffectType.Primitive("System.Int32")));
+                // 0 and 1 are StringComparison.CurrentCulture and CurrentCultureIgnoreCase.
+                Push(new([], EffectType.Primitive("System.Int32"), code == ILOpCode.Ldc_i4_0 ? "0" : code == ILOpCode.Ldc_i4_1 ? "1" : null));
                 return true;
             case ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or ILOpCode.Ldnull or ILOpCode.Ldtoken or ILOpCode.Sizeof or ILOpCode.Arglist:
                 Push(EffectValue.None);
@@ -283,6 +300,12 @@ internal sealed partial class MethodEffects
             case ILOpCode.Leave or ILOpCode.Leave_s:
                 _frame.Stack.Clear();
                 Jump(operation.Operand);
+                LeaveThroughFinally(operation);
+                return false;
+            case ILOpCode.Endfinally:
+                foreach (var region in _method.Body.ExceptionRegions)
+                    if (region.Kind == ExceptionRegionKind.Finally && operation.Offset >= region.HandlerOffset && operation.Offset < region.HandlerOffset + region.HandlerLength)
+                        foreach (var target in _afterFinally.GetValueOrDefault(IndexAt(region.HandlerOffset)) ?? []) Flow(target, new(_frame.Variables, []));
                 return false;
             case ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
                 Pop();
@@ -301,7 +324,7 @@ internal sealed partial class MethodEffects
             case ILOpCode.Throw:
                 Pop();
                 return false;
-            case ILOpCode.Rethrow or ILOpCode.Endfinally or ILOpCode.Jmp:
+            case ILOpCode.Rethrow or ILOpCode.Jmp:
                 return false;
             case ILOpCode.Endfilter:
                 Pop();
@@ -480,26 +503,25 @@ internal sealed partial class MethodEffects
     private void Static(ILOpCode code, EffectFieldReference field)
     {
         var target = new EffectTarget(field.Assembly, field.DeclaringType, field.Name);
-        if (!_program.IsSettled(field) && !EffectProgram.IsOwnInitializer(_method, field))
-        {
-            _facts.Add(new DirectFact(EffectKind.MutableStatic, null, _offset, code.ToString(), target, code switch
-            {
-                ILOpCode.Stsfld => $"Writes static field {field.Key}.",
-                ILOpCode.Ldsflda => $"Takes the address of static field {field.Key}, which can change.",
-                _ => $"Reads static field {field.Key}, which can change."
-            }));
-        }
+        var isOwn = field.IsGenerated || EffectProgram.IsOwnInitializer(_method, field);
         if (code == ILOpCode.Stsfld)
         {
             Pop();
+            if (isOwn) return;
+            _facts.StaticWrites.Add((field.Assembly, field.Key));
+            _facts.Add(new DirectFact(EffectKind.MutableStatic, null, _offset, code.ToString(), target, $"Writes static field {field.Key}."));
             return;
         }
+        if (!isOwn && !field.IsReadOnly)
+            _facts.Add(new DirectFact(EffectKind.MutableStatic, null, _offset, code.ToString(), target, $"Reads static field {field.Key}, which can change.", field));
         if (field.IsGenerated)
         {
             Push([Unknown.Id], code == ILOpCode.Ldsflda ? EffectType.ReferenceTo(field.Type) : field.Type);
             return;
         }
-        var type = code == ILOpCode.Ldsflda ? EffectType.ReferenceTo(field.Type) : field.Type;
-        Push(field.Type.IsImmutableLeaf && code != ILOpCode.Ldsflda ? [] : [Owned(_paths.Static(field)).Id], type);
+        var held = Owned(_paths.Static(field));
+        // The address of the field itself: writing through it gives the field another value.
+        if (code == ILOpCode.Ldsflda) Push([Cell(held, EffectFields.Target, field.Type).Id], EffectType.ReferenceTo(field.Type));
+        else Push(field.Type.IsImmutableLeaf ? [] : [held.Id], field.Type);
     }
 }

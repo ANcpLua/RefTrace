@@ -14,20 +14,21 @@ internal sealed partial class MethodEffects
         var receiver = called.HasThis ? Dereference(arguments[0].Nodes, null) : arguments.Length > 0 ? Dereference(arguments[0].Nodes, null) : [];
         if (called.Name == ".ctor") return Construct(called, on, arguments, receiverIsStruct);
 
+        var known = KnownOf(called, on);
         var projected = InvokePassedFunctions(arguments, receiver);
-        if (ExternalCalls.MutatesReceiver(called, on, receiverIsStruct))
+        if (receiverIsStruct ? known.MutatesStruct : known.MutatesReceiver)
         {
             Changed(receiverIsStruct ? arguments[0].Nodes : receiver, write);
             Store(receiver, EffectFields.Contents, NodeSets.Union(Contributed(called, arguments, first), projected), null);
         }
-        if (receiverIsStruct && ExternalCalls.MutatesThroughStruct(called, on)) Changed(receiver, write);
-        foreach (var index in ExternalCalls.MutatedParameters(called, on))
+        if (receiverIsStruct && known.MutatesThroughStruct) Changed(receiver, write);
+        foreach (var index in known.MutatedParameters)
         {
             var changed = Dereference(arguments[index + first].Nodes, null);
             Changed(changed, write);
             Store(changed, EffectFields.Contents, Contributed(called, arguments, first + (index == 0 ? 1 : 0)), null);
         }
-        if (!ExternalCalls.OnlyReadsReferences(called, on)) WriteReferences(called, arguments, first, receiver, write);
+        if (!known.OnlyReadsReferences) WriteReferences(called, on, arguments, first, receiver, write);
         return ResultOf(called, on, arguments, receiver, projected);
     }
 
@@ -58,14 +59,16 @@ internal sealed partial class MethodEffects
         return result;
     }
 
-    private void WriteReferences(EffectMethodReference called, EffectValue[] arguments, int first, int[] receiver, Action<EffectNode> write)
+    private void WriteReferences(EffectMethodReference called, EffectType on, EffectValue[] arguments, int first, int[] receiver, Action<EffectNode> write)
     {
         for (var i = 0; i < called.Parameters.Length; i++)
         {
             if (called.Parameters[i] is not { Kind: EffectTypeKind.ByReference } reference) continue;
             var type = reference.Element;
-            var values = type is { IsImmutableLeaf: true } ? [] : Matching(NodeSets.Union(called.HasThis ? Load(receiver, EffectFields.Contents, type) : [],
-                Contributed(called, arguments, first)), type);
+            // Interlocked.Exchange(ref field, value) stores its other argument; any other method keeps its arguments to itself.
+            var values = type is { IsImmutableLeaf: true } ? []
+                : called.HasThis && ExternalCalls.HandsOut(on, type) ? HeldBy(receiver, on, type)
+                : on.Name.StartsWith("System.Threading.", StringComparison.Ordinal) ? Matching(Contributed(called, arguments, first), type) : [];
             if (values.Length == 0 && type is { IsImmutableLeaf: false }) values = [Made(Reference + i, type, isOpaque: true).Id];
             StoreThrough(arguments[i + first].Nodes, values, write, replaces: false);
         }
@@ -89,7 +92,7 @@ internal sealed partial class MethodEffects
                 foreach (var id in self) _nodes[id].IsSettled = true;
             if (ExternalCalls.IsFunction(declared)) InvokePassedFunctions(arguments, []);
             else if (on.Name.StartsWith("System.ValueTuple`", StringComparison.Ordinal) || on.Name.StartsWith("System.Tuple`", StringComparison.Ordinal))
-                Store(self, "Item" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), arguments[i].Nodes, null);
+                Store(self, "Item" + i.ToString(CultureInfo.InvariantCulture), arguments[i].Nodes, null);
             if (ExternalCalls.Wraps(declared)) Store(self, EffectFields.Wrapped, arguments[i].Nodes, null);
         }
         if (ExternalCalls.HoldsElements(on) || on.Name.StartsWith("System.ValueTuple`", StringComparison.Ordinal) || on.Name.StartsWith("System.Tuple`", StringComparison.Ordinal))
@@ -123,7 +126,7 @@ internal sealed partial class MethodEffects
                 }
                 candidates = NodeSets.Union(candidates, returned);
                 var passed = function.Parameters.Select(p => p.IsImmutableLeaf ? EffectValue.Of(p)
-                    : new EffectValue([.. candidates.Where(n => _types.Fits(_nodes[n].Type, p))], p)).ToArray();
+                    : new EffectValue([.. candidates.Where(n => _types.Fits(_nodes[n].Type, p) || ExternalCalls.IsTransparent(p.Name) && p.Arguments.Any(a => _types.Fits(_nodes[n].Type, a)))], p)).ToArray();
                 // An extension method used as a delegate has its first parameter bound already.
                 if (!function.HasThis && _nodes[id].FunctionTarget.Length > 0 && passed.Length > 0) passed = passed[1..];
                 returned = NodeSets.Union(returned, InvokeFunction(_nodes[id], passed));
@@ -132,11 +135,34 @@ internal sealed partial class MethodEffects
         return returned;
     }
 
+    // What the receiver holds. A dictionary's own keys and values stand for its pairs: KeyValuePair.Value of such an
+    // element is that element itself.
+    private int[] HeldBy(int[] receiver, EffectType on, EffectType? type)
+    {
+        if (!ExternalCalls.IsTransparent(on.Name)) return Load(receiver, EffectFields.Contents, type);
+        int[] held = [];
+        foreach (var id in receiver)
+            held = NodeSets.Union(held, _nodes[id].Type is { } own && ExternalCalls.IsTransparent(own.Name) ? Load([id], EffectFields.Contents, type) : [id]);
+        return Matching(held, type);
+    }
+
+    // A group, a chunk or a pair: made by the call, with the elements inside.
+    private EffectNode Nested(EffectValue[] arguments, int[] contents)
+    {
+        var nested = Made(Projected, null);
+        AddField(nested, EffectFields.Contents, contents);
+        for (var i = 0; i < arguments.Length; i++)
+            AddField(nested, "Item" + (i + 1).ToString(CultureInfo.InvariantCulture), Load(arguments[i].Nodes, EffectFields.Contents, null));
+        // Index() pairs each element with its number.
+        AddField(nested, "Item2", arguments.Length == 1 ? contents : []);
+        return nested;
+    }
+
     private int[] ResultOf(EffectMethodReference called, EffectType on, EffectValue[] arguments, int[] receiver, int[] projected)
     {
         var type = called.Return;
         if (type.IsVoid || type.IsImmutableLeaf) return [];
-        var kind = ExternalCalls.ResultOf(called, on);
+        var kind = KnownOf(called, on).Result;
         if (type.Kind == EffectTypeKind.ByReference)
             return arguments.Length > 0 && !called.HasThis && arguments[0].Type?.Kind == EffectTypeKind.ByReference ? arguments[0].Nodes
                 : CellsOf(receiver, EffectFields.Contents, type.Element);
@@ -145,10 +171,7 @@ internal sealed partial class MethodEffects
             case ExternalCalls.Result.Same:
                 return receiver;
             case ExternalCalls.Result.Element:
-                // KeyValuePair.Value of an element of a dictionary is that element itself.
-                var held = on.Name is { } name && ExternalCalls.IsTransparent(name)
-                    ? receiver.Aggregate(Array.Empty<int>(), (found, id) => NodeSets.Union(found, _nodes[id].Type is { } own && ExternalCalls.IsTransparent(own.Name) ? Load([id], EffectFields.Contents, type) : [id]))
-                    : Load(receiver, EffectFields.Contents, type);
+                var held = HeldBy(receiver, on, type);
                 if (called.Name is "GetOrAdd" or "AddOrUpdate" or "Aggregate" or "GetValueOrDefault") held = NodeSets.Union(held, NodeSets.Union(projected, Contributed(called, arguments, 1)));
                 return Matching(held, type);
             case ExternalCalls.Result.Property:
@@ -164,8 +187,17 @@ internal sealed partial class MethodEffects
         if (arguments.Length > 0 && ExternalCalls.ReturnsWrapper(called)) AddField(made, EffectFields.Wrapped, receiver);
         if (kind == ExternalCalls.Result.Contents)
         {
-            AddField(made, EffectFields.Contents, NodeSets.Union(projected, NodeSets.Union(called.HasThis ? Load(receiver, EffectFields.Contents, null) : [],
-                Contributed(called, arguments, called.HasThis ? 1 : 0))));
+            var contents = NodeSets.Union(projected, NodeSets.Union(called.HasThis ? Load(receiver, EffectFields.Contents, null) : [],
+                Contributed(called, arguments, called.HasThis ? 1 : 0)));
+            if (ExternalCalls.IsNested(called.Name) && on.Name.StartsWith("System.Linq.", StringComparison.Ordinal)) contents = [Nested(arguments, contents).Id];
+            else if (called.Name == "WhenAll" && type is { Arguments: [{ Kind: EffectTypeKind.Array } results] })
+            {
+                // An array of its own, with what the tasks return.
+                var array = Made(Projected, results, isExact: true);
+                AddField(array, EffectFields.Contents, Load(contents, EffectFields.Contents, null));
+                contents = [array.Id];
+            }
+            AddField(made, EffectFields.Contents, contents);
         }
         if (called.Name == "MemberwiseClone")
         {

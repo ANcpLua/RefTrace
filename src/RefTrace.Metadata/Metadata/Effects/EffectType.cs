@@ -39,7 +39,8 @@ internal sealed class EffectType(EffectTypeKind kind, string name, string assemb
 
     public string Display => field ??= Kind switch
     {
-        EffectTypeKind.Array => Arguments[0].Display + "[]",
+        // int[] and int[,] are different types, and two overloads can differ in nothing else.
+        EffectTypeKind.Array => Arguments[0].Display + "[" + (Position == 1 ? "*" : new(',', Math.Max(0, Position - 1))) + "]",
         EffectTypeKind.ByReference => Arguments[0].Display + "&",
         EffectTypeKind.Pointer => Arguments[0].Display + "*",
         _ => Arguments.IsEmpty ? Name : Name + "<" + string.Join(",", Arguments.Select(a => a.Display)) + ">"
@@ -47,7 +48,10 @@ internal sealed class EffectType(EffectTypeKind kind, string name, string assemb
 
     public static EffectType SystemArray { get; } = new(EffectTypeKind.Named, "System.Array", "System.Runtime");
     public static EffectType Primitive(string name) => new(EffectTypeKind.Primitive, name);
-    public static EffectType ArrayOf(EffectType element) => new(EffectTypeKind.Array, element.Name, arguments: [element]);
+    // Two different types met where branches of the code join: any type can be behind the value.
+    public static EffectType Mixed { get; } = new(EffectTypeKind.TypeParameter, "?", position: int.MaxValue);
+    // Rank 0 is the ordinary array T[]; T[,] has rank 2.
+    public static EffectType ArrayOf(EffectType element, int rank = 0) => new(EffectTypeKind.Array, element.Name, arguments: [element], position: rank);
     public static EffectType ReferenceTo(EffectType element) => new(EffectTypeKind.ByReference, element.Name, arguments: [element]);
     public EffectType AsInitOnlyReturn() => new(Kind, Name, Assembly, IsValueType, Arguments, Position) { IsInitOnlyReturn = true };
 
@@ -79,7 +83,7 @@ internal sealed class EffectType(EffectTypeKind kind, string name, string assemb
     {
         if (left.IsParameter || right.IsParameter) return true;
         if (left.Kind != right.Kind || !string.Equals(left.Name, right.Name, StringComparison.Ordinal) && left.Element is null
-            || left.Arguments.Length != right.Arguments.Length) return false;
+            || left.Arguments.Length != right.Arguments.Length || left.Kind == EffectTypeKind.Array && left.Position != right.Position) return false;
         for (var i = 0; i < left.Arguments.Length; i++)
             if (!CanBeSame(left.Arguments[i], right.Arguments[i])) return false;
         return true;
@@ -121,11 +125,12 @@ internal sealed class EffectTypeProvider(MetadataNames names) : ISignatureTypePr
     public EffectType GetGenericInstantiation(EffectType genericType, ImmutableArray<EffectType> typeArguments)
         => new(EffectTypeKind.Named, genericType.Name, genericType.Assembly, genericType.IsValueType, typeArguments);
     public EffectType GetSZArrayType(EffectType elementType) => EffectType.ArrayOf(elementType);
-    public EffectType GetArrayType(EffectType elementType, ArrayShape shape) => EffectType.ArrayOf(elementType);
+    public EffectType GetArrayType(EffectType elementType, ArrayShape shape) => EffectType.ArrayOf(elementType, shape.Rank);
     public EffectType GetByReferenceType(EffectType elementType) => EffectType.ReferenceTo(elementType);
     public EffectType GetPointerType(EffectType elementType) => new(EffectTypeKind.Pointer, elementType.Name, arguments: [elementType]);
     public EffectType GetPinnedType(EffectType elementType) => elementType;
-    public EffectType GetFunctionPointerType(MethodSignature<EffectType> signature) => new(EffectTypeKind.FunctionPointer, "method-pointer");
+    public EffectType GetFunctionPointerType(MethodSignature<EffectType> signature) 
+        => new(EffectTypeKind.FunctionPointer, $"method-pointer({string.Join(",", signature.ParameterTypes.Select(p => p.Display))}){signature.ReturnType.Display}");
     public EffectType GetGenericTypeParameter(object? genericContext, int index)
         => index < TypeParameters.Length ? TypeParameters[index] : new(EffectTypeKind.TypeParameter, "!" + index, position: index);
     public EffectType GetGenericMethodParameter(object? genericContext, int index)

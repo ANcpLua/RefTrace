@@ -150,14 +150,19 @@ internal sealed partial class MethodEffects
     private int[] CellsOf(int[] holders, string field, EffectType? type)
         => [.. holders.Select(id => _nodes[id]).Select(n => n.Kind == EffectNodeKind.Unknown ? n.Id : Cell(n, field, type).Id).Order()];
 
+    private static ExternalCall KnownOf(EffectMethodReference called, EffectType on) => ReferenceEquals(on, called.DeclaringType) ? called.Known : new(called, on);
+
     private void ClassifyCall(EffectMethodReference called, EffectType on, EffectValue[] arguments, bool hashIsKnown)
     {
         var target = new EffectTarget(called.Assembly, on.Name, called.Name);
         var instruction = _operations[_index].Code.ToString();
-        if (EffectCatalog.Classify(called, on, arguments, _method.StateMachineOwner is not null) is { } effect)
+        var known = KnownOf(called, on).Effect;
+        // The generated MoveNext takes the result of a task that has completed; what it hides is asked for again.
+        if (known is { Kind: EffectKind.SyncOverAsync } && _method.StateMachineOwner is not null) known = EffectCatalog.Classify(called, on, isStateMachineBody: true);
+        if ((known ?? (_cultureIsFixed ? null : EffectCatalog.ClassifyCulture(called, on, arguments))) is { } effect)
         {
             var isSettled = effect.Kind == EffectKind.Reflection && _program.WrittenIn(_method.Type).IsSerializerContext
-                || effect.Kind == EffectKind.CultureRead && _cultureIsFixed || effect.Kind == EffectKind.HashSeed && hashIsKnown
+                || effect.Kind == EffectKind.HashSeed && hashIsKnown
                 // A Random made from a seed gives the same numbers every time.
                 || on.Name == "System.Random" && called.HasThis && called.Name != ".ctor" && arguments[0].Nodes is { Length: > 0 } nodes
                     && nodes.All(id => _nodes[id] is { Kind: EffectNodeKind.Made, IsExact: true, IsSettled: true });
@@ -223,6 +228,7 @@ internal sealed partial class MethodEffects
             foreach (var id in Map(path))
             {
                 if (OwnerOf(_nodes[id]) is not { } owner || !IsReported(owner)) continue;
+                NoteStaticWrite(_nodes[id]);
                 if (!owner.IsStatic) _ownWrites.Add(owner.Id);
                 _facts.Add(new WriteThroughCall(owner.IsStatic ? null : owner, path, call));
             }

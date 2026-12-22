@@ -14,6 +14,10 @@ public static class Orders
         return total;
     }
 
+    // Two overloads that differ only in the rank of the array.
+    public static int Count(int[] prices) => prices.Length;
+    public static int Count(int[,] prices) => prices.Length;
+
     // The two overloads differ only in what the list holds.
     public static void Fill(List<int> prices) => prices.Add(1);
 

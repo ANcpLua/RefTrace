@@ -50,8 +50,7 @@ internal static class EffectCatalog
     };
 
     // `on` is the type the call is made on: the constrained type of a call on a type argument, else the declaring type.
-    public static (EffectKind Kind, string Reason)? Classify(EffectMethodReference called, EffectType on, IReadOnlyList<EffectValue> arguments,
-        bool isStateMachineBody)
+    public static (EffectKind Kind, string Reason)? Classify(EffectMethodReference called, EffectType on, bool isStateMachineBody)
     {
         var type = on.Name;
         var member = called.Name;
@@ -69,9 +68,14 @@ internal static class EffectCatalog
         if (type is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.Marshal" or "System.Runtime.InteropServices.NativeMemory")
             return (EffectKind.Unsafe, $"Uses low-level unmanaged/unsafe API {type}.{member}.");
         if (IsSeededHash(called, on)) return (EffectKind.HashSeed, $"{type}.{member} gives another value in each process.");
-        if (ReadsCulture(called, on, arguments)) return (EffectKind.CultureRead, $"{type}.{member} depends on the current culture; pass one, for example CultureInfo.InvariantCulture or an ordinal comparison.");
         return null;
     }
+
+    // Decided at each call: a format, a culture or a comparison among the arguments settles it.
+    public static (EffectKind Kind, string Reason)? ClassifyCulture(EffectMethodReference called, EffectType on, IReadOnlyList<EffectValue> arguments)
+        => ReadsCulture(called, on, arguments)
+            ? (EffectKind.CultureRead, $"{on.Name}.{called.Name} depends on the current culture; pass one, for example CultureInfo.InvariantCulture or an ordinal comparison.")
+            : null;
 
     private static bool IsFilesystem(string type, string member, ImmutableArray<EffectType> parameters)
         => type is "System.IO.File" or "System.IO.Directory" or "System.IO.FileStream" or "System.IO.FileInfo" or "System.IO.FileSystemInfo"
@@ -109,6 +113,7 @@ internal static class EffectCatalog
            || type == "System.TimeZoneInfo" && member == "get_Local"
            || type is "System.DateTime" or "System.DateTimeOffset" && member is "ToLocalTime" or "get_LocalDateTime"
            || type is "System.Globalization.CultureInfo" or "System.Threading.Thread" && member is "get_CurrentCulture" or "get_CurrentUICulture" or "set_CurrentCulture" or "set_CurrentUICulture"
+               or "get_DefaultThreadCurrentCulture" or "get_DefaultThreadCurrentUICulture" or "set_DefaultThreadCurrentCulture" or "set_DefaultThreadCurrentUICulture"
            || type == "System.StringComparer" && member.StartsWith("get_CurrentCulture", StringComparison.Ordinal)
            || type == "System.Diagnostics.Activity" && member is "get_Current" or "set_Current" or "Start" or "Stop"
            || type == "System.Diagnostics.ActivitySource" && member is "StartActivity" or "CreateActivity" or "HasListeners"
@@ -119,6 +124,7 @@ internal static class EffectCatalog
            || type == "System.DateTimeOffset" && member is "get_Now" or "get_UtcNow"
            || type == "System.TimeProvider" && member is "get_System" or "GetUtcNow" or "GetLocalNow" or "GetTimestamp" or "GetElapsedTime" or "CreateTimer"
            || type == "System.Guid" && member is "NewGuid" or "CreateVersion7" && parameters.IsEmpty
+           || type == "System.IO.Path" && member == "GetRandomFileName"
            || type == "System.Random" && !(member == ".ctor" && parameters.Length == 1)
            || type == "System.Security.Cryptography.RandomNumberGenerator"
            || type == "System.Diagnostics.Stopwatch" && member is "GetTimestamp" or "StartNew" or "Start" or "Restart" or "Stop" or "get_Elapsed"
@@ -185,7 +191,7 @@ internal static class EffectCatalog
             // A culture or a comparison that is passed decides; null stands for the current culture.
             if (parameters[i].Name is "System.IFormatProvider" or "System.Globalization.CultureInfo")
                 return i + first < arguments.Count && arguments[i + first] is { Nodes.Length: 0, Literal: null } && IsCultureFormatted(FormattedType(called, on));
-            if (parameters[i].Name is "System.StringComparison") return false;
+            if (parameters[i].Name is "System.StringComparison") return arguments.ElementAtOrDefault(i + first).Literal is "0" or "1";
         }
         switch (on.Name)
         {
@@ -197,6 +203,7 @@ internal static class EffectCatalog
                     "CompareTo" => true,
                     "StartsWith" or "EndsWith" => parameters is [{ Name: "System.String" }],
                     "IndexOf" or "LastIndexOf" => parameters is [{ Name: "System.String" }, ..],
+                    "Join" => called.MethodArguments is [var joined] && IsCultureFormatted(joined),
                     _ => false
                 };
             case "System.Convert":
@@ -211,6 +218,8 @@ internal static class EffectCatalog
                        && called.MethodArguments is [{ Name: "System.String" }];
             case "System.Collections.Generic.Comparer`1":
                 return called.Name == "get_Default" && on.Arguments is [{ Name: "System.String" }];
+            case "System.Array":
+                return called.Name == "Sort" && parameters.Length == 1 && called.MethodArguments is [{ Name: "System.String" }];
             case "System.Collections.Generic.List`1":
                 return called.Name == "Sort" && parameters.IsEmpty && on.Arguments is [{ Name: "System.String" }];
             case "System.Collections.Generic.SortedDictionary`2" or "System.Collections.Generic.SortedList`2" or "System.Collections.Generic.SortedSet`1":
@@ -235,9 +244,9 @@ internal static class EffectCatalog
         => called.Name == "AppendFormatted" && called.MethodArguments is [var formatted] && IsCultureFormatted(formatted)
            && !(called.Parameters is [_, .., { Name: "System.String" }] && IsRoundTripFormat(formatted, arguments[^1].Literal));
 
-    // string.Format, StringBuilder.AppendFormat and string.Concat over a boxed number or date.
+    // string.Format, StringBuilder.AppendFormat, string.Concat and string.Join over a boxed number or date.
     public static bool FormatsArguments(EffectMethodReference called, EffectType on)
-        => (on.Name == "System.String" && called.Name is "Format" or "Concat" || on.Name == "System.Text.StringBuilder" && called.Name == "AppendFormat")
+        => (on.Name == "System.String" && called.Name is "Format" or "Concat" or "Join" || on.Name == "System.Text.StringBuilder" && called.Name == "AppendFormat")
            && !called.Parameters.Any(p => p.Name == "System.IFormatProvider");
 
     public static bool IsCultureFormattedValue(EffectType? type) => IsCultureFormatted(type);

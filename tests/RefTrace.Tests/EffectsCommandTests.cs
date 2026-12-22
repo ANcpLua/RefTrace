@@ -118,8 +118,8 @@ public sealed partial class EffectsCommandTests(TestContext context)
             Assert.AreEqual(methods.Length, assembly.Methods);
             Assert.AreEqual(methods.Count(m => m.Findings.Count == 0), assembly.PureMethods);
         }
-        Assert.AreEqual(new AssemblyPurity("RefTrace.EffectsSince", 6, 1), report.Purity[1]);
-        Assert.AreEqual(0.1667, report.Purity[1].PureShare);
+        Assert.AreEqual(new AssemblyPurity("RefTrace.EffectsSince", 8, 3), report.Purity[1]);
+        Assert.AreEqual(0.375, report.Purity[1].PureShare);
     }
 
     [TestMethod]
@@ -151,7 +151,7 @@ public sealed partial class EffectsCommandTests(TestContext context)
         }, changes.Select(c => $"{c.Change} {c.Signature} {string.Concat(c.Gained.Select(g => "+" + g.Category))}{string.Concat(c.Lost.Select(l => "-" + l.Category))}").ToArray());
         Assert.AreEqual($"{Orders}Discounted -> {Orders}Total", string.Join(" -> ", changes[3].Gained[0].WitnessPath));
         Assert.HasCount(5, report.Methods);
-        Assert.AreEqual(6, report.MethodsScanned);
+        Assert.AreEqual(8, report.MethodsScanned);
     }
 
     [TestMethod]
@@ -168,6 +168,17 @@ public sealed partial class EffectsCommandTests(TestContext context)
 
         using var json = JsonDocument.Parse((await Fixtures.RunCliAsync(context, "effects", OrdersPath("New"), "--since", folder, "--json")).Output);
         Assert.AreEqual(6, json.RootElement.GetProperty("data").GetProperty("changes").GetProperty("methods").GetArrayLength());
+    }
+
+    [TestMethod]
+    public void Since_KeepsTheEffectsOfAssembliesWithoutAnOldBuild()
+    {
+        // The tests call into RefTrace.Metadata. With an old build of the tests alone, what they call there is unchanged.
+        var tests = typeof(EffectsCommandTests).Assembly.Location;
+        var metadata = typeof(EffectsInspector).Assembly.Location;
+        var report = EffectsInspector.Read([tests, metadata], new() { Types = ["RefTrace.Tests.EffectsFixtureTests"], Since = [tests] });
+        Assert.IsTrue(report.Purity[0].PureMethods < report.Purity[0].Methods, "The type has to call something with an effect.");
+        Assert.IsEmpty(report.Changes!.Methods);
     }
 
     [TestMethod]
