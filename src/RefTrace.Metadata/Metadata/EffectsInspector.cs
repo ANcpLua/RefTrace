@@ -88,7 +88,7 @@ public static class EffectsInspector
             [
                 "Reads compiled IL of the scanned assemblies; a path shows that code can run, not that it does.",
                 "A step marked possible is one of the implementations that an interface or virtual call can reach; interfaces and base types of .NET itself are followed only from a receiver whose type is known.",
-                "A call to an interface or an assembly whose code is not among the scanned files has no known effect beyond the catalogue: scan the files together.",
+                "A call that ends outside the scanned files has no known effect beyond the catalogue. That includes an interface whose implementations are not scanned: name the DLLs that implement it as well.",
                 "Not seen: what a delegate does that comes from outside the scan or is stored and invoked elsewhere (a lambda counts where it is created), what a static initializer does when a method triggers it, and writes by methods outside the scan that the catalogue does not list.",
                 .. cultureIsFixed ? ["The application sets System.Globalization.Invariant, so nothing depends on the current culture."] : Array.Empty<string>()
             ])

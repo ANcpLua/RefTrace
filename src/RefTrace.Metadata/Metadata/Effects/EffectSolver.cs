@@ -20,7 +20,7 @@ internal sealed class EffectSolver
     // Methods that call each other in circles are read again until nothing changes. After a few rounds only what they
     // write and return may still grow, and after more nothing.
     private const int ObjectRounds = 3;
-    private const int MaxRounds = 6;
+    private const int MaxRounds = 10;
     private const int OwnedKeys = 1000;
 
     private readonly EffectProgram _program;
@@ -151,7 +151,8 @@ internal sealed class EffectSolver
         {
             foreach (var fact in DeclaredEffects(method)) Reach(new(method, fact.Kind, null, null, null, fact, 0, 1));
             if (_facts[method.Index] is not { } facts) continue;
-            foreach (var fact in facts.Direct.Where(f => f.Reads is null || !EffectProgram.IsSettled(f.Reads, written))) Reach(new(method, fact.Kind, fact.Owner, null, null, fact, 0, 1));
+            // A write says more than the read before it, so it is the one that is kept.
+            foreach (var fact in facts.Direct.Where(f => f.Reads is null || !EffectProgram.IsSettled(f.Reads, written)).OrderBy(f => f.Reads is not null)) Reach(new(method, fact.Kind, fact.Owner, null, null, fact, 0, 1));
             foreach (var call in facts.Calls) (callers[call.Callee.Index] ??= []).Add((method, call));
             foreach (var write in facts.Writes)
             {

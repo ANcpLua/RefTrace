@@ -86,7 +86,8 @@ internal sealed class OwnerPaths
 
 // What a caller needs to know about a method. Result stands for the object it returns, Interior for everything else
 // it made and left reachable.
-internal readonly record struct SummaryTarget(SummaryTargetKind Kind, OwnerPath? Path = null);
+// With Field it is the address of that field or element of Path, as `ref int First() => ref _items[0]` returns it.
+internal readonly record struct SummaryTarget(SummaryTargetKind Kind, OwnerPath? Path = null, string? Field = null);
 
 internal enum SummaryTargetKind { Unknown, Result, Interior, Owned }
 

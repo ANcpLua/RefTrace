@@ -21,7 +21,13 @@ internal sealed partial class MethodEffects
             Changed(receiverIsStruct ? arguments[0].Nodes : receiver, write);
             Store(receiver, EffectFields.Contents, NodeSets.Union(Contributed(called, arguments, first), projected), null);
         }
-        if (receiverIsStruct && known.MutatesThroughStruct) Changed(receiver, write);
+        if (receiverIsStruct && known.MutatesThroughStruct)
+        {
+            Changed(receiver, write);
+            // s_spin.SpinOnce() may change the struct in the field as well.
+            foreach (var id in arguments[0].Nodes)
+                if (OwnerOf(_nodes[id]) is { } owner && IsReported(owner)) NoteStaticWrite(_nodes[id]);
+        }
         foreach (var index in known.MutatedParameters)
         {
             var changed = Dereference(arguments[index + first].Nodes, null);
@@ -70,7 +76,8 @@ internal sealed partial class MethodEffects
                 : called.HasThis && ExternalCalls.HandsOut(on, type) ? HeldBy(receiver, on, type)
                 : on.Name.StartsWith("System.Threading.", StringComparison.Ordinal) ? Matching(Contributed(called, arguments, first), type) : [];
             if (values.Length == 0 && type is { IsImmutableLeaf: false }) values = [Made(Reference + i, type, isOpaque: true).Id];
-            StoreThrough(arguments[i + first].Nodes, values, write, replaces: false);
+            // The out arguments of these; a reference does not say whether an argument is out or ref.
+            StoreThrough(arguments[i + first].Nodes, values, write, replaces: called.Name == "Deconstruct" || called.Name.StartsWith("Try", StringComparison.Ordinal));
         }
     }
 
@@ -169,7 +176,8 @@ internal sealed partial class MethodEffects
         switch (kind)
         {
             case ExternalCalls.Result.Same:
-                return receiver;
+                // MemoryMarshal.CreateSpan(ref x, 1) covers x itself.
+                return called.Name is "CreateSpan" or "CreateReadOnlySpan" && arguments[0].Type?.Kind == EffectTypeKind.ByReference ? arguments[0].Nodes : receiver;
             case ExternalCalls.Result.Element:
                 var held = HeldBy(receiver, on, type);
                 if (called.Name is "GetOrAdd" or "AddOrUpdate" or "Aggregate" or "GetValueOrDefault") held = NodeSets.Union(held, NodeSets.Union(projected, Contributed(called, arguments, 1)));
@@ -189,7 +197,12 @@ internal sealed partial class MethodEffects
         {
             var contents = NodeSets.Union(projected, NodeSets.Union(called.HasThis ? Load(receiver, EffectFields.Contents, null) : [],
                 Contributed(called, arguments, called.HasThis ? 1 : 0)));
-            if (ExternalCalls.IsNested(called.Name) && on.Name.StartsWith("System.Linq.", StringComparison.Ordinal)) contents = [Nested(arguments, contents).Id];
+            if (ExternalCalls.IsNested(called.Name) && on.Name.StartsWith("System.Linq.", StringComparison.Ordinal))
+            {
+                // GroupBy(key, element) groups what the second function returns.
+                var isSelected = called.Parameters.Count(ExternalCalls.IsFunction) > 1;
+                contents = NodeSets.Union([Nested(arguments, isSelected ? projected : contents).Id], isSelected ? projected : []);
+            }
             else if (called.Name == "WhenAll" && type is { Arguments: [{ Kind: EffectTypeKind.Array } results] })
             {
                 // An array of its own, with what the tasks return.

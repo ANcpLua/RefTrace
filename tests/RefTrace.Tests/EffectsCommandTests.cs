@@ -118,8 +118,8 @@ public sealed partial class EffectsCommandTests(TestContext context)
             Assert.AreEqual(methods.Length, assembly.Methods);
             Assert.AreEqual(methods.Count(m => m.Findings.Count == 0), assembly.PureMethods);
         }
-        Assert.AreEqual(new AssemblyPurity("RefTrace.EffectsSince", 8, 3), report.Purity[1]);
-        Assert.AreEqual(0.375, report.Purity[1].PureShare);
+        Assert.AreEqual(new AssemblyPurity("RefTrace.EffectsSince", 10, 3), report.Purity[1]);
+        Assert.AreEqual(0.3, report.Purity[1].PureShare);
     }
 
     [TestMethod]
@@ -139,7 +139,7 @@ public sealed partial class EffectsCommandTests(TestContext context)
     {
         var report = EffectsInspector.Read([OrdersPath("New")], new() { Since = [OrdersPath("Old")] });
         var changes = report.Changes!.Methods;
-        // The methods that have the new effect themselves come first, then their callers, then what was lost.
+        // Local.Log is unchanged, although its type's compiled name differs. The methods that have the new effect themselves come first, then their callers, then what was lost.
         CollectionAssert.AreEqual(new[]
         {
             $"changed {Orders}Fill(System.Collections.Generic.List`1) +mutates-argument",
@@ -151,7 +151,7 @@ public sealed partial class EffectsCommandTests(TestContext context)
         }, changes.Select(c => $"{c.Change} {c.Signature} {string.Concat(c.Gained.Select(g => "+" + g.Category))}{string.Concat(c.Lost.Select(l => "-" + l.Category))}").ToArray());
         Assert.AreEqual($"{Orders}Discounted -> {Orders}Total", string.Join(" -> ", changes[3].Gained[0].WitnessPath));
         Assert.HasCount(5, report.Methods);
-        Assert.AreEqual(8, report.MethodsScanned);
+        Assert.AreEqual(10, report.MethodsScanned);
     }
 
     [TestMethod]

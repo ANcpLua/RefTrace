@@ -59,7 +59,7 @@ internal static class EffectCatalog
         if (IsNetwork(type)) return (EffectKind.Network, $"Calls network API {type}.{member}.");
         if (IsDatabase(type, member)) return (EffectKind.Database, $"Runs against a database via {type}.{member}.");
         if (type == "System.Diagnostics.Process" && member is "Start" or "Kill" or "GetProcesses" or "GetProcessesByName" or "GetCurrentProcess" or "GetProcessById"
-            || type == "System.Environment" && member is "Exit" or "FailFast" or "SetEnvironmentVariable")
+            || type == "System.Environment" && member is "Exit" or "FailFast" or "SetEnvironmentVariable" or "set_ExitCode")
             return (EffectKind.Process, $"Calls process-control API {type}.{member}.");
         if (IsEnvironment(type, member, called.Parameters)) return (EffectKind.Environment, $"Reads or writes the host environment, console, log or ambient context via {type}.{member}.");
         if (IsNonDeterministic(type, member, called.Parameters)) return (EffectKind.NonDeterminism, $"Reads the clock, randomness or a timer via {type}.{member}.");

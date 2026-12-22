@@ -228,6 +228,26 @@ internal sealed partial class MethodEffects
         }
     }
 
+    // The other variables come straight from the leave: this block has seen every value they had inside the try.
+    private void ResumeAfter(ExceptionRegion region)
+    {
+        var start = IndexAt(region.HandlerOffset);
+        if (!_afterFinally.TryGetValue(start, out var targets)) return;
+        var assigned = new int[_frame.Variables.Length][];
+        Array.Fill(assigned, []);
+        for (var i = start; i < _operations.Count && _operations[i].Offset < region.HandlerOffset + region.HandlerLength; i++)
+            if (AssignedVariable(_operations[i]) is >= 0 and var variable) assigned[variable] = _frame.Variables[variable];
+        foreach (var target in targets) Flow(target, new(assigned, []));
+    }
+
+    private int AssignedVariable(IlOperation operation) => operation.Code switch
+    {
+        ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3 => _argumentCount + (operation.Code - ILOpCode.Stloc_0),
+        ILOpCode.Stloc or ILOpCode.Stloc_s => _argumentCount + operation.Operand,
+        ILOpCode.Starg or ILOpCode.Starg_s => operation.Operand,
+        _ => -1
+    };
+
     private void LoadVariable(int variable)
     {
         var type = _variableTypes[variable];
@@ -305,7 +325,7 @@ internal sealed partial class MethodEffects
             case ILOpCode.Endfinally:
                 foreach (var region in _method.Body.ExceptionRegions)
                     if (region.Kind == ExceptionRegionKind.Finally && operation.Offset >= region.HandlerOffset && operation.Offset < region.HandlerOffset + region.HandlerLength)
-                        foreach (var target in _afterFinally.GetValueOrDefault(IndexAt(region.HandlerOffset)) ?? []) Flow(target, new(_frame.Variables, []));
+                        ResumeAfter(region);
                 return false;
             case ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
                 Pop();
@@ -513,7 +533,8 @@ internal sealed partial class MethodEffects
             return;
         }
         if (!isOwn && !field.IsReadOnly)
-            _facts.Add(new DirectFact(EffectKind.MutableStatic, null, _offset, code.ToString(), target, $"Reads static field {field.Key}, which can change.", field));
+            _facts.Add(new DirectFact(EffectKind.MutableStatic, null, _offset, code.ToString(), target,
+                $"{(code == ILOpCode.Ldsflda ? "Takes the address of" : "Reads")} static field {field.Key}, which can change.", field));
         if (field.IsGenerated)
         {
             Push([Unknown.Id], code == ILOpCode.Ldsflda ? EffectType.ReferenceTo(field.Type) : field.Type);

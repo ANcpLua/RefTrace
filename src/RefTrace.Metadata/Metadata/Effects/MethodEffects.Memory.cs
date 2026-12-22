@@ -224,7 +224,7 @@ internal sealed partial class MethodEffects
         SummaryTarget TargetOf(int id)
         {
             var node = _nodes[id];
-            if (OwnerOf(node) is { } owner) return new(SummaryTargetKind.Owned, owner);
+            if (OwnerOf(node) is { } owner) return new(SummaryTargetKind.Owned, owner, node.Kind == EffectNodeKind.Cell && node.Holder!.Kind == EffectNodeKind.Owned ? node.Field : null);
             if (node.Kind == EffectNodeKind.Unknown) return new(SummaryTargetKind.Unknown);
             if (visited.Add(id)) pending.Enqueue(id);
             return new(results.Contains(id) ? SummaryTargetKind.Result : SummaryTargetKind.Interior);
@@ -284,5 +284,6 @@ internal sealed partial class MethodEffects
     private static ImmutableArray<SummaryTarget> InOrder(IEnumerable<SummaryTarget> targets) => [.. new SortedSet<SummaryTarget>(targets, TargetOrder).Take(EffectSummary.MaxValues)];
 
     private static readonly Comparer<SummaryTarget> TargetOrder = Comparer<SummaryTarget>.Create((left, right)
-        => left.Kind != right.Kind ? left.Kind.CompareTo(right.Kind) : (left.Path?.Id ?? -1).CompareTo(right.Path?.Id ?? -1));
+        => left.Kind != right.Kind ? left.Kind.CompareTo(right.Kind) : left.Path != right.Path ? (left.Path?.Id ?? -1).CompareTo(right.Path?.Id ?? -1)
+            : string.CompareOrdinal(left.Field, right.Field));
 }

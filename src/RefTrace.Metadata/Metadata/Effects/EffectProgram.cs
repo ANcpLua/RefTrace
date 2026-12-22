@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Text.RegularExpressions;
 using RefTrace.Core;
 
 namespace RefTrace.Metadata;
@@ -66,7 +67,7 @@ internal sealed class EffectTypeDefinition(EffectAssembly assembly, TypeDefiniti
     public bool? HasUnknownBase { get; set; }
 }
 
-internal sealed class EffectMethod(int index, EffectTypeDefinition type, MethodDefinitionHandle handle, string name, MethodDefinition definition,
+internal sealed partial class EffectMethod(int index, EffectTypeDefinition type, MethodDefinitionHandle handle, string name, MethodDefinition definition,
     MethodSignature<EffectType> signature, string reportSignature, IReadOnlySet<string> attributes, bool hasPointerSignature, ImmutableArray<string?> parameterNames,
     IReadOnlySet<int> outParameters)
 {
@@ -90,8 +91,12 @@ internal sealed class EffectMethod(int index, EffectTypeDefinition type, MethodD
 
     public string DisplayName => Type.Name + "." + Name;
     public string Signature { get; } = $"{type.Name}.{name}({reportSignature})";
-    // Tells overloads apart that Signature spells alike, because it leaves out generic arguments.
-    public string Identity => Type.Assembly.Name + "|" + Type.Name + "|" + Key;
+    // The same for two builds of one source, and different for overloads that Signature spells alike, because it leaves
+    // out generic arguments. The name of a file-local type holds a hash of its file's path, which differs per checkout.
+    public string Identity => FileHash().Replace(Type.Assembly.Name + "|" + Type.Name + "|" + Key, "");
+
+    [GeneratedRegex("(?<=<[^<>|]*>F)[0-9A-Fa-f]{16,}(?=__)")]
+    private static partial Regex FileHash();
 
     public bool HasBody => BodyAddress != 0;
     public bool IsPInvoke => Attributes.HasFlag(MethodAttributes.PinvokeImpl);
@@ -274,10 +279,15 @@ internal sealed class EffectProgram : IDisposable
         for (var current = handle; !current.IsNil; current = reader.GetTypeDefinition(current).GetDeclaringType())
         {
             if (stateMachines.ContainsKey(names.Type(current))) return true;
-            if (MetadataOwners.IsCompilerGenerated(reader, names, current) && !IsFileLocal(reader.GetString(reader.GetTypeDefinition(current).Name))) return true;
+            if (MetadataOwners.IsCompilerGenerated(reader, names, current) && !IsWrittenByHand(reader, names, reader.GetTypeDefinition(current))) return true;
         }
         return false;
     }
+
+    // A file-local type, unless a source generator says that it wrote it, as the one for regular expressions does.
+    private static bool IsWrittenByHand(MetadataReader reader, MetadataNames names, TypeDefinition type)
+        => IsFileLocal(reader.GetString(type.Name)) && !type.GetCustomAttributes()
+            .Any(a => names.Method(reader.GetCustomAttribute(a).Constructor).Type == "System.CodeDom.Compiler.GeneratedCodeAttribute");
 
     // `file class Deleter` is compiled as <Orders>F1B2…__Deleter: the angle brackets hold its file's name.
     private static bool IsFileLocal(string name)

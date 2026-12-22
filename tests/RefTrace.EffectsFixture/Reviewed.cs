@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace RefTrace.EffectsFixture;
@@ -28,6 +29,9 @@ public static class SetOnce
     private static int s_plain = 3;
     private static int s_byReference = 3;
     private static Position s_position;
+    private static int s_slot;
+    private static int s_covered;
+    private static SpinWait s_spin;
 #pragma warning restore IDE0044
 
     [Effects] public static DateTime After(double seconds) => s_epoch.AddSeconds(seconds);
@@ -37,6 +41,13 @@ public static class SetOnce
     [Effects("mutable-static")] public static void WriteByReference() => Arguments.ByReference(ref s_byReference);
     [Effects("mutable-static")] public static void WritePart() => s_position.X = 1;
     [Effects("mutable-static")] public static int ReadPart() => s_position.X;
+    [Effects("mutable-static")] public static ref int Slot() => ref s_slot;
+    [Effects("mutable-static")] public static void WriteSlot() => Slot() = 3;
+    [Effects("mutable-static")] public static int ReadSlot() => s_slot;
+    [Effects("mutable-static")] public static void WriteCovered() => MemoryMarshal.CreateSpan(ref s_covered, 1)[0] = 1;
+    [Effects("mutable-static")] public static int ReadCovered() => s_covered;
+    [Effects("mutable-static")] public static void Spin() => s_spin.SpinOnce();
+    [Effects("mutable-static")] public static int Spins() => s_spin.Count;
 }
 
 public sealed class Overloads<T>
@@ -149,6 +160,51 @@ public static class Reviewed
         chosen.Add(1);
     }
 
+    [Effects("locking")] public static List<int> ReplacedUnderLock(List<int> items, Lock gate)
+    {
+        // The value that items had before the assignment is gone, although the finally block of the lock has seen it.
+        using (gate.EnterScope()) items = [.. items];
+        items.Add(1);
+        return items;
+    }
+
+    [Effects] public static List<int> ReplacedInTry(List<int> items)
+    {
+        var count = 0;
+        try
+        {
+            count = items.Count;
+            items = [.. items];
+        }
+        finally
+        {
+            count++;
+        }
+        items.Add(count);
+        return items;
+    }
+
+    [Effects] public static int GroupedCopies(IEnumerable<List<int>> lists)
+    {
+        var total = 0;
+        foreach (var group in lists.GroupBy(list => list.Count, list => list.ToList()))
+            foreach (var list in group)
+            {
+                list.Add(1);
+                total += list.Count;
+            }
+        return total;
+    }
+
+    [Effects] public static Dictionary<string, List<int>> TwoLoops(Dictionary<string, List<int>> source)
+    {
+        var copy = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        foreach (var (key, list) in source) copy[key] = [.. list];
+        foreach (var (_, list) in copy) list.Add(1);
+        return copy;
+    }
+
+    [Effects("process")] public static void SetExitCode() => Environment.ExitCode = 3;
     [Effects("environment")] public static bool ExplicitCulture(string text) => text.StartsWith("a", StringComparison.CurrentCultureIgnoreCase);
     [Effects("environment")] public static void SortStrings()
     {

@@ -20,7 +20,8 @@
   * Each report ends with methods, pure methods and their share per assembly. The command prints the same text in a
     terminal and in a pipe; with `--pure` or `--forbid` it lists the violations and no other findings.
   * JSON gains `purity`, `changes`, and on findings `isPossible` and `location`; `catalogVersion` is `2`.
-  * Measured 2026-12-22 on nami's five Release assemblies (8,577 methods): 1.0 s.
+  * Methods of `file` types are reported; they counted as generated code. A source generator's own still do.
+  * Measured 2026-12-22 on nami's five Release assemblies (8,580 methods): 1.2 s of CPU time.
 * `ref unused` finds dead, over-scoped, leaking and bloated NuGet dependencies of a solution, and `--gate` fails on
   them (#70, #72).
 * `ref warnings` names jb 2026.3.2 as the version that reads C# 15 `with(...)` in collection expressions correctly.

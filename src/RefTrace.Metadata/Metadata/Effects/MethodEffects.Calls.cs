@@ -205,7 +205,7 @@ internal sealed partial class MethodEffects
             foreach (var target in targets)
                 result = NodeSets.Union(result, target.Kind switch
                 {
-                    SummaryTargetKind.Owned => Map(target.Path!),
+                    SummaryTargetKind.Owned => target.Field is { } field ? CellsOf(Map(target.Path!), field, null) : Map(target.Path!),
                     SummaryTargetKind.Result => [Made(callee.IsConstructor ? Interior : Returned, summary.ReturnedType?.Substitute(typeArguments, methodArguments), summary.ReturnedType is not null).Id],
                     SummaryTargetKind.Interior => [Made(Interior, null).Id],
                     _ => [Unknown.Id]

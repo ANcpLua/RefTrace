@@ -195,8 +195,8 @@ A build target can therefore call it, and the build fails at the line:
 </Target>
 ```
 
-Name the DLLs of the projects it calls into as well: a call to an interface or an assembly that is not scanned has no
-known effect.
+Name the DLLs that implement its interfaces as well, usually the application's, and those of the projects it calls: a
+call that ends outside the scanned files has no known effect.
 
 `--since <old.dll>` (repeatable, or a folder of old builds) reports only the methods whose effects differ from the old
 build: what each gained, with the path, and what it lost. Methods that have the new effect themselves come before the
@@ -204,6 +204,10 @@ ones that only call them. A scanned assembly without an old build is new, and al
 other assemblies it is read as it is now, so what they call there counts as unchanged. With
 `--pure` or `--forbid` only gained effects fail. Every report ends with the
 number of selected methods and the pure ones per assembly.
+
+An application of 8,580 methods took 1.2 s of CPU time on 2026-12-22 (nami's five assemblies, an M-series Mac). Code whose
+methods call each other in large circles takes longer: 39 s for the 16,330 methods of `System.Private.Xml` and two
+minutes for the 39,928 of Roslyn's C# compiler.
 
 What slips through:
 
@@ -218,8 +222,9 @@ What is reported although it can't happen:
 
 - An effect in a branch that the caller's arguments rule out.
 - A write to an own object inside a collection that also holds objects of an argument: the collection is one place.
-- In an async method, an iterator or a closure, a write to a parameter's own copy after `items = items.ToList()`. The
-  variable is a field there, and fields are read regardless of order.
+- A write to an own object in a field that first held an argument's: `box.Tags = other.Tags; box.Tags = box.Tags.ToList();
+  box.Tags.Add("a")`. Fields are read regardless of order. The variables of a closure and of an async method or iterator
+  that is compiled to a state machine are fields too, so `items = items.ToList()` doesn't help there.
 
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
