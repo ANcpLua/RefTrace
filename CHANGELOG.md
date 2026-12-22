@@ -23,7 +23,9 @@
   * Methods of `file` types are reported; they counted as generated code. A source generator's own still do.
   * Measured 2026-12-22 on nami's five Release assemblies (8,580 methods): 1.2 s of CPU time.
 * `ref unused` finds dead, over-scoped, leaking and bloated NuGet dependencies of a solution, and `--gate` fails on
-  them (#70, #72).
+  them (#70, #72). When only the source could show that a package is used and a source file can't be read, it exits
+  with code 2 (`unreadable-source`) and names the file (#90).
+* `ref api` prints `this` before the first parameter of an extension method (#90).
 * `ref warnings` names jb 2026.3.2 as the version that reads C# 15 `with(...)` in collection expressions correctly.
 
 ## 0.24.0
