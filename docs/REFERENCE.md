@@ -896,7 +896,9 @@ configuration, and `-f` restricts inspection to one target framework.
      assets (e.g. `net8.0` in `net11.0`) as advisory (`fails: false`) with exact `why` chains.
 
 `unused` exits 2 with `restore-required`, `build-required`, `evaluation-failed`, `build-failed`, or
-`mismatched-assets` when required artifacts are missing or unreadable. Otherwise it exits 1 when any finding has
+`mismatched-assets` when required artifacts are missing or unreadable. It also exits 2, with
+`unreadable-source`, instead of calling a package unused when only the source could show its use, because the
+compiler strips its `[Conditional]` attributes, and a source file could not be read. Otherwise it exits 1 when any finding has
 `fails: true`, else 0. Its JSON `data` has `solution`, `root`, `verdict` (`pass` or `fail`), `gate`,
 `configuration`, `framework`, `projectsInspected`, `counts`, `findings`, `classified`, `sdkInjected`, and `notes`.
 
@@ -987,6 +989,7 @@ does not establish AOT compatibility.
     contributes its value type. The report covers both `union` declarations and hand-written
     `[Union]` types. In hand-authored IL, a default indexer getter named `Create` can also
     contribute its index parameter to the report.
+  * An extension method's `signature` has `this` before its first parameter, as in C#.
   * Members of a C# 14 extension block appear on the static class with a `receiver` and an
     `extension(...)` prefix in `signature`, including extension properties and indexers. A
     generic block reports its type parameters and constraints in `extensionGenericParameters`
@@ -1064,7 +1067,7 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `candidates` contains valid project, framework or SDK choices. Codes include
 `invalid-argument`, `file-not-found`, `path-not-found`, `directory-not-found`,
 `project-not-found`, `invalid-solution`, `ambiguous-project`, `ambiguous-target`, `target-not-found`,
-`restore-required`, `build-required`, `mismatched-assets`, `restore-failed`, `evaluation-failed`,
+`restore-required`, `build-required`, `mismatched-assets`, `unreadable-source`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
 `package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`,
 `invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
