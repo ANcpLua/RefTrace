@@ -45,7 +45,7 @@ internal sealed class EffectTypeDefinition(EffectAssembly assembly, TypeDefiniti
     public bool IsValueType { get; } = isValueType;
     // Written by the compiler: a closure, a state machine, a cache of delegates or a helper of its own.
     public bool IsGenerated { get; } = isGenerated;
-    public bool IsCompilerHelper { get; } = name.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal);
+    public bool IsCompilerHelper { get; } = name.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal) || IsCoverage(name);
     public EffectType? BaseType { get; } = baseType;
     public ImmutableArray<EffectType> Interfaces { get; } = interfaces;
     public bool IsInterface => Attributes.HasFlag(TypeAttributes.Interface);
@@ -54,6 +54,10 @@ internal sealed class EffectTypeDefinition(EffectAssembly assembly, TypeDefiniti
     // Written by the System.Text.Json source generator: it caches what it looks up about a type, and that is no
     // state of the program either.
     public bool IsSerializerContext { get; } = baseType?.Name == "System.Text.Json.Serialization.JsonSerializerContext";
+
+    // `dotnet test --coverage` rewrites a DLL on Linux and macOS: each block counts itself in a type it adds.
+    public static bool IsCoverage(string typeName) => typeName.StartsWith("Microsoft.CodeCoverage.Instrumentation.", StringComparison.Ordinal);
+
     public List<EffectMethod> Methods { get; } = [];
     public Dictionary<string, EffectMethod> MethodsByKey { get; } = new(StringComparer.Ordinal);
     public List<(EffectMethodReference Declaration, EffectMethod Body)> ExplicitImplementations { get; } = [];
@@ -227,7 +231,7 @@ internal sealed class EffectProgram : IDisposable
             var logical = MetadataOwners.LogicalDeclaredType(reader, assembly.Names, handle, stateMachines);
             var baseType = definition.BaseType.IsNil ? null : assembly.TypeOf(definition.BaseType);
             var type = new EffectTypeDefinition(assembly, handle, name, definition.Attributes, baseType?.Name is "System.ValueType" or "System.Enum",
-                !string.Equals(logical, name, StringComparison.Ordinal), baseType,
+                !string.Equals(logical, name, StringComparison.Ordinal) || EffectTypeDefinition.IsCoverage(name), baseType,
                 [.. definition.GetInterfaceImplementations().Select(i => assembly.TypeOf(reader.GetInterfaceImplementation(i).Interface))]);
             _types[(assembly.Name, name)] = type;
             foreach (var methodHandle in definition.GetMethods())
@@ -354,7 +358,8 @@ internal sealed class EffectProgram : IDisposable
             }
         }
         var generated = name.StartsWith("<>", StringComparison.Ordinal) || typeName.StartsWith("<", StringComparison.Ordinal)
-            || typeName.Contains("+<", StringComparison.Ordinal) || declaringType is { IsSerializerContext: true };
+            || typeName.Contains("+<", StringComparison.Ordinal) || declaringType is { IsSerializerContext: true }
+            || EffectTypeDefinition.IsCoverage(typeName);
         return assembly.FieldReferences[token] = new(scope, typeName, name, type,
             definition is null || definition.Value.Attributes.HasFlag(FieldAttributes.InitOnly),
             definition is not null && IsVisible(owner.Reader, definition.Value), generated);
