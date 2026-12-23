@@ -55,7 +55,7 @@ public sealed class PublishAgePolicyTests(TestContext context)
             </configuration>
             """);
         var project = Directory.CreateDirectory(Path.Combine(directory, "src", "App")).FullName;
-        var setting = PublishAgePolicy.Load(project, "https://contoso.test/nuget/v3/index.json").Setting;
+        var setting = PublishAgePolicy.Load(project, "https://contoso.test/nuget/v3/index.json/").Setting;
         Assert.AreEqual("Contoso", setting.SourceName);
         Assert.AreEqual(24, setting.MinimumHours);
     }
@@ -200,6 +200,7 @@ public sealed class PublishAgePolicyTests(TestContext context)
             }
             """);
         var summary = CliApplication.Summarize("/repo", "/repo/report.json", "/repo/review", report.RootElement, Load(Configured));
+        Assert.AreEqual(2, summary.UpdateCount);
         Assert.AreEqual(1, summary.YoungerThanMinimumCount);
         Assert.AreEqual(12.0, summary.Packages.Single(p => p.Package == "Young").PublishAge!.AgeHours);
         Assert.IsNull(summary.Packages.Single(p => p.Package == "Settled").PublishAge);
