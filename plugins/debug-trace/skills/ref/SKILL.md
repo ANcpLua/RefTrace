@@ -13,6 +13,10 @@ leaves out.
 tool manifest pins it, run `dotnet tool run ref -- <command>` instead. `ref version` shows what you have, `ref update`
 raises it.
 
+**Without a shell** (a web chat such as Gemini or claude.ai) you can't run any of this. Pick the command for the
+question, give it to the person or to a session on their Mac, say what its answer will show, and wait for the output.
+What you say before that is a guess, so call it one.
+
 | Question | Command |
 | --- | --- |
 | Does this method touch the clock, files, statics or its arguments? Is this core pure? | `ref effects <dll>... --type 'App.Core.*' --pure` |
@@ -27,7 +31,7 @@ raises it.
 | Which `#pragma`, `NoWarn` and other suppressions can go? | `ref suppressions` |
 | Bring the files I changed into the repository's style | `ref cleanup <file>...` |
 | Which methods are dead, which DI registrations are traps? | `ref shapes <dll>...` |
-| Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check` |
+| Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check <project> --forbid-package '<glob>'` |
 | What is in this DLL, and does it use reflection? | `ref assembly <dll>`, `ref reflection <dll>` |
 | Which DLL did the running process load? | `ref processes`, then `ref runtime --pid <pid> --modules` |
 | Does it work as Native AOT? | `ref aot publish <project> --rid <rid> --output <dir>` tries it; `ref aot inspect <dll>` only finds hints |
@@ -36,7 +40,9 @@ raises it.
 ## Reading an answer
 
 - **Exit status:** 0 is a clean answer, 1 means that something you asked to forbid or find was found, 2 means that the
-  check could not run. Treat 2 as no answer, also when the output lists something.
+  check could not run. Treat 2 as no answer, also when the output lists something. Two commands read the other way:
+  `ref why` ends with 0 when it found a path and with 1 when there is none, and `ref aot publish` with 1 when the
+  publish failed.
 - `restore-required`: run `dotnet restore <project>` and ask again. `ambiguous-target`: pick one with `--framework`.
 - `effects`, `shapes`, `layers` and `unused` read compiled output, so build first; an old DLL gives an old answer.
 - `--json` gives a report to parse.
@@ -73,11 +79,12 @@ The package decides, not the docs and not memory: on 2026-11-29 the Microsoft Le
   `[obsolete: …]` in front of a member are what the compiler will report.
 - The list says what exists, not how it behaves. When the docs disagree, name the page, its date and the version's.
 - A Roslyn analyzer or generator pins `Microsoft.CodeAnalysis.*` to the compiler of the SDK that loads it, not to the
-  newest version: with SDK 11.0.100 that is 5.12.0, and a newer one fails with CS9057.
-- [ANcpLua/dotnet-api-notes](https://github.com/ANcpLua/dotnet-api-notes) keeps the API and the changes of a few
-  packages as text (`packages/<package>/sourceapi.md` and `CHANGES.md`; `watch.json` lists them).
-- **Without a shell** (a web chat), read those notes. For any other package say that you could not read it, and mark
-  each API name you give as unverified.
+  newest version: with SDK 11.0.100 that is 5.12.0. The compiler skips a newer one with warning CS9057, so a build
+  that passes doesn't show that the analyzer ran.
+- [ANcpLua/dotnet-api-notes](https://github.com/ANcpLua/dotnet-api-notes) keeps the API of `System.CommandLine`
+  and `MSTest.TestFramework` as text: `packages/<package>/sourceapi.md` for the newest stable version only, and
+  `CHANGES.md` for what changed on the way there. A web chat can read those. For another package or an older version, mark
+  each API name you give as unverified until somebody ran `ref api <package> <version>`.
 
 ## Working on a solution
 
