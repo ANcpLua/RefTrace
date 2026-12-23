@@ -82,9 +82,12 @@ The package decides, not the docs and not memory: on 2026-11-29 the Microsoft Le
   newest version: with SDK 11.0.100 that is 5.12.0. The compiler skips a newer one with warning CS9057, so a build
   that passes doesn't show that the analyzer ran.
 - [ANcpLua/dotnet-api-notes](https://github.com/ANcpLua/dotnet-api-notes) keeps the API of `System.CommandLine`
-  and `MSTest.TestFramework` as text: `packages/<package>/sourceapi.md` for the newest stable version only, and
-  `CHANGES.md` for what changed on the way there. A web chat can read those. For another package or an older version, mark
-  each API name you give as unverified until somebody ran `ref api <package> <version>`.
+  and `MSTest.TestFramework` as text a web chat can read, under
+  `https://raw.githubusercontent.com/ANcpLua/dotnet-api-notes/main/packages/<package>/`: `sourceapi.md` for the newest
+  stable version only, `CHANGES.md` for what changed on the way there, and `microsoftlearnmcpdocumentation.md` for the
+  Learn pages that are older than the package and the names in them that are gone. For another package compare the date
+  on nuget.org with the documentation's. For it, or an older version, mark each API name you give as unverified until
+  somebody ran `ref api <package> <version>`.
 
 ## Working on a solution
 
