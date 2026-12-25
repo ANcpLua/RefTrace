@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import subprocess
 
-from .nuget import AuditError, Cache, assemblies, is_commit, release_commit, source_url, unpack, validate_hash
+from .nuget import (AuditError, Cache, assemblies, github_repository, is_commit,
+                    release_commit, source_url, unpack, validate_hash)
 
 # The statuses of a source file that was read; any other status leaves the package's source incomplete.
 RETRIEVED = ("retrieved-at-nuspec-commit", "retrieved-at-release-tag")
@@ -75,13 +76,16 @@ def collect_source(declared: dict, probes: dict, version: str, built_from: str |
                    cache: Cache, folder: Path) -> dict:
     """Read the probe's source files at the commit the nupkg declares.
 
-    A package that declares no commit (TraceEvent) is read at the probe's sourceRelease instead: the tag of
-    this version, such as v4.0.2, resolved to its commit when the review runs, so a new version needs no new
-    entry. The tag says which upstream revision was released, not that the package was built from it, so
-    the result also records the commit the main assembly names and whether the two agree."""
+    A package whose nuspec names no GitHub repository commit (such as TraceEvent, or one pointing at an
+    internal non-GitHub mirror) is read at the probe's sourceRelease instead: the tag of this version,
+    such as v4.0.2, resolved to its commit when the review runs, so a new version needs no new entry.
+    The tag says which upstream revision was released, not that the package was built from it, so the
+    result also records the commit the main assembly names and whether the two agree."""
     files = probes.get("sourceFiles", [])
     release = probes.get("sourceRelease")
-    if not files or not release or is_commit(declared.get("commit")):
+    if not files or not release or (
+        is_commit(declared.get("commit")) and github_repository(declared.get("url", "")) is not None
+    ):
         return {"sourceProvenance": "nupkg repository declaration",
                 "source": read_source(declared, files, "retrieved-at-nuspec-commit", cache, folder)}
     tag = release["tag"].replace("{version}", version)

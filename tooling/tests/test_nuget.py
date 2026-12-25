@@ -264,6 +264,16 @@ class ReleaseTagTests(unittest.TestCase):
         self.assertEqual("retrieved-at-nuspec-commit", result["source"][0]["status"])
         self.assertNotIn("sourceRelease", result)
 
+    def test_non_github_nuspec_commit_falls_back_to_the_release_tag(self):
+        declared = {"url": "https://dev.azure.com/dnceng/internal/_git/perfview", "commit": "c" * 40}
+        raw = f"https://raw.githubusercontent.com/microsoft/perfview/{self.COMMIT}/src/A.cs"
+        result = self.collect(declared, {self.TAG_URL: self.tag("commit", self.COMMIT), raw: b"class A {}"},
+                              built_from="c" * 40)
+        self.assertEqual([("src/A.cs", raw, "retrieved-at-release-tag")],
+                         [(s["file"], s["url"], s["status"]) for s in result["source"]])
+        self.assertEqual({"tag": "v4.0.2", "commit": self.COMMIT, "assemblyCommit": "c" * 40,
+                          "assemblyCommitMatches": False}, result["sourceRelease"])
+
     def test_missing_tag_leaves_the_source_unavailable(self):
         result = self.collect({}, {})
         self.assertEqual(["unavailable"], [s["status"] for s in result["source"]])
