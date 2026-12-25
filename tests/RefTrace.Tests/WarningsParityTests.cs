@@ -315,7 +315,8 @@ public sealed class WarningsParityTests(TestContext context)
     [TestMethod]
     public void Sarif_ConvertsAbsoluteFileUri_WhenUriBaseIdIsOmitted()
     {
-        const string sarif = """
+        var uri = new Uri(Root + "/").AbsoluteUri + "App/Program.cs";
+        var sarif = $$"""
             {
               "runs": [{
                 "tool": { "driver": { "fullName": "JetBrains Inspect Code 2026.3.2", "rules": [] } },
@@ -325,7 +326,7 @@ public sealed class WarningsParityTests(TestContext context)
                   "message": { "text": "Declare types in namespaces" },
                   "locations": [{
                     "physicalLocation": {
-                      "artifactLocation": { "uri": "file:///repo/App/Program.cs" },
+                      "artifactLocation": { "uri": "{{uri}}" },
                       "region": { "startLine": 12 }
                     }
                   }]
@@ -334,7 +335,7 @@ public sealed class WarningsParityTests(TestContext context)
             }
             """;
 
-        var parsed = InspectCodeSarif.Parse(sarif, "/repo");
+        var parsed = InspectCodeSarif.Parse(sarif, Root);
         var finding = parsed.Findings.Single();
         Assert.AreEqual("App/Program.cs", finding.Path);
         Assert.AreEqual(12, finding.Line);
