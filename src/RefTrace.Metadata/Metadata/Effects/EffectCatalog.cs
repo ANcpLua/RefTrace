@@ -24,7 +24,7 @@ internal enum EffectKind
 }
 
 // A value on the evaluation stack: which objects it can be, its declared type, and the constant or function it holds.
-internal readonly record struct EffectValue(int[] Nodes, EffectType? Type, string? Literal = null, EffectMethodReference? Function = null)
+internal readonly record struct EffectValue(int[] Nodes, EffectType? Type, string? Literal = null, EffectMethodReference? Function = null, bool MayBeNull = false)
 {
     public static EffectValue None { get; } = new([], null);
     public static EffectValue Of(EffectType? type) => new([], type);
@@ -190,7 +190,9 @@ internal static class EffectCatalog
         {
             // A culture or a comparison that is passed decides; null stands for the current culture.
             if (parameters[i].Name is "System.IFormatProvider" or "System.Globalization.CultureInfo")
-                return i + first < arguments.Count && arguments[i + first] is { Nodes.Length: 0, Literal: null } && IsCultureFormatted(FormattedType(called, on));
+                return i + first < arguments.Count
+                    && (arguments[i + first].MayBeNull || arguments[i + first] is { Nodes.Length: 0, Literal: null })
+                    && IsCultureFormatted(FormattedType(called, on));
             if (parameters[i].Name is "System.StringComparison") return arguments.ElementAtOrDefault(i + first).Literal is "0" or "1";
         }
         switch (on.Name)
@@ -255,7 +257,8 @@ internal static class EffectCatalog
         for (var i = 0; i < called.Parameters.Length; i++)
         {
             if (called.Parameters[i].Name == "System.IFormatProvider")
-                return i + first < arguments.Count && arguments[i + first] is { Nodes.Length: 0, Literal: null };
+                return i + first < arguments.Count
+                    && (arguments[i + first].MayBeNull || arguments[i + first] is { Nodes.Length: 0, Literal: null });
         }
         return true;
     }

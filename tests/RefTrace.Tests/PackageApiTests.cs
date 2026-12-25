@@ -236,6 +236,28 @@ public sealed class PackageApiTests(TestContext context)
     }
 
     [TestMethod]
+    public void PackageArchive_RejectsEntryLargerThan256MiB()
+    {
+        using var stream = new MemoryStream();
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var nuspec = archive.CreateEntry("Demo.nuspec");
+            using (var w = new StreamWriter(nuspec.Open()))
+                w.Write("<package><metadata><id>Demo</id><version>1.0.0</version></metadata></package>");
+
+            var huge = archive.CreateEntry("lib/net11.0/Huge.dll", System.IO.Compression.CompressionLevel.Fastest);
+            using var entryStream = huge.Open();
+            var zeros = new byte[1024 * 1024];
+            for (var i = 0; i < 257; i++)
+                entryStream.Write(zeros, 0, zeros.Length);
+        }
+
+        var error = Assert.ThrowsExactly<InspectionException>(() => PackageArchive.Read(stream.ToArray(), "huge.nupkg"));
+        Assert.AreEqual("invalid-artifact", error.Code);
+        Assert.Contains("256 MiB", error.Message);
+    }
+
+    [TestMethod]
     public async Task Api_Markdown_IsOneDeclarationPerLineAndTheSameOnEveryRun()
     {
         var path = Save("Demo.1.0.0.nupkg", Package("Demo", "1.0.0", ("lib/net11.0/RefTrace.LanguageFixture.dll", Fixture), ("lib/net11.0/native.dll", [1, 2, 3])));

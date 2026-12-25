@@ -162,12 +162,17 @@ public sealed class SuppressionReaderTests(TestContext context)
             #pragma warning disable CS0168 /* fixture: unused local is intentional */
             class A { void M() { int x; } }
             #pragma warning restore CS0168 /* end */
+            #pragma warning disable CS0219 /* unavoidable until https://example.org/x: tracked upstream */
+            #pragma warning disable CS0414 /* a */ /* b */
             """);
 
-        var single = found.Single();
-        Assert.AreEqual("CS0168", single.Id);
-        Assert.AreEqual(3, single.EndLine);
-        Assert.AreEqual("fixture: unused local is intentional", single.Annotation);
+        Assert.HasCount(3, found);
+        Assert.AreEqual("CS0168", found[0].Id);
+        Assert.AreEqual(3, found[0].EndLine);
+        Assert.AreEqual("fixture: unused local is intentional", found[0].Annotation);
+        Assert.AreEqual("CS0219", found[1].Id);
+        Assert.AreEqual("unavoidable until https://example.org/x: tracked upstream", found[1].Annotation);
+        Assert.AreEqual("CS0414", found[2].Id);
     }
 
     [TestMethod]

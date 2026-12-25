@@ -600,4 +600,38 @@ public sealed class WarningsParityTests(TestContext context)
         }, rows.Select(row => $"{row.Code} {row.Path}:{row.Line} {row.Where} {row.Message.Split('\n')[0]}").ToArray());
         Assert.IsTrue(rows.All(row => row.Level == "warning"));
     }
+
+    [TestMethod]
+    public void Sarif_UnescapesPercentEncodedPathWithoutFileScheme()
+    {
+        var rawPath = $"{Root}/My%20App/Worker.cs";
+        var sarif = $$"""
+            {
+              "runs": [
+                {
+                  "tool": { "driver": { "name": "JetBrains Inspect Code 2026.3.2", "rules": [] } },
+                  "results": [
+                    {
+                      "ruleId": "CS0168",
+                      "level": "warning",
+                      "message": { "text": "unused" },
+                      "locations": [
+                        {
+                          "physicalLocation": {
+                            "artifactLocation": { "uri": "{{rawPath.Replace("\\", "\\\\")}}" },
+                            "region": { "startLine": 7 }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        var report = InspectCodeSarif.Parse(sarif, Root);
+        var finding = report.Findings.Single();
+        Assert.AreEqual("My App/Worker.cs", finding.Path);
+    }
 }

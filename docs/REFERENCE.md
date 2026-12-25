@@ -886,8 +886,8 @@ configuration, and `-f` restricts inspection to one target framework.
      `0 < K < N` use it (`GlobalPackageReference` is treated as repo-wide when active).
   3. `fan-out-bloat`: non-`PrivateAssets="all"` `<PackageReference>` in a non-packable library (`K >= 2` direct
      downstream projects with `ReferenceOutputAssembly != false`) whose referencing library types and callers in
-     `LayersInspector` are reached by only 1 of `K` downstream projects, with exact leaked transitive packages and
-     `GraphQueries.Explain` `why` paths.
+     `LayersInspector` are reached by only 1 of `K` downstream projects (and by no other assembly on a path that
+     bypasses that sole consumer), with exact leaked transitive packages and `GraphQueries.Explain` `why` paths.
   4. `sdk-profile-bloat` and `transitive-bloat`: separates `sdkInjected` packages, flags
      `<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`, telemetry (`Microsoft.ApplicationInsights*`,
      `Microsoft.Testing.Extensions.Telemetry`), Fakes (`Microsoft.QualityTools.Testing.Fakes`,

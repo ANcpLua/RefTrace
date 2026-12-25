@@ -227,4 +227,35 @@ public sealed class RuleInputsTests(TestContext context)
         RuleInputs.CacheFolder(cache, "2026.3.1", target, "second");
         Assert.IsEmpty(Directory.EnumerateFileSystemEntries(folder));
     }
+
+    [TestMethod]
+    public async Task AcquireCacheFolder_HoldsExclusiveLockUntilLeaseDisposed()
+    {
+        var cache = Path.Combine(context.TestTempDirectory!, "cache-lock-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(cache, "repo", "App.slnx");
+        using var secondStarted = new ManualResetEventSlim(false);
+
+        Task<bool> secondTask;
+        using (var lease = RuleInputs.AcquireCacheFolder(cache, "2026.3.2", target, "first", TimeSpan.FromSeconds(5), context.CancellationToken))
+        {
+            var sentinel = Path.Combine(lease.Folder, "in-use");
+            await File.WriteAllTextAsync(sentinel, "active", context.CancellationToken);
+
+            secondTask = Task.Run(() =>
+            {
+                secondStarted.Set();
+                using var secondLease = RuleInputs.AcquireCacheFolder(cache, "2026.3.2", target, "second", TimeSpan.FromSeconds(5), context.CancellationToken);
+                return File.Exists(sentinel);
+            }, context.CancellationToken);
+
+            Assert.IsTrue(secondStarted.Wait(TimeSpan.FromSeconds(2), context.CancellationToken));
+            await Task.Delay(120, context.CancellationToken);
+            // While the first lease is held, the second run must still be waiting and the sentinel must remain intact.
+            Assert.IsFalse(secondTask.IsCompleted);
+            Assert.IsTrue(File.Exists(sentinel));
+        }
+
+        var sentinelSurvivedAfterSecondAcquired = await secondTask;
+        Assert.IsFalse(sentinelSurvivedAfterSecondAcquired, "Once released, the second run acquires the lock and cleans the stale cache.");
+    }
 }

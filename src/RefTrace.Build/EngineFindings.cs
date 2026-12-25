@@ -280,7 +280,9 @@ public static partial class InspectCodeSarif
     private static partial Regex CompilerPage();
 
     private static string LocalPath(string uri)
-        => Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile ? parsed.LocalPath : Uri.UnescapeDataString(uri);
+        => uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile
+            ? parsed.LocalPath
+            : Uri.UnescapeDataString(uri);
 
     private static JsonElement? Child(JsonElement? element, string name)
         => element is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(name, out var child) ? child : null;

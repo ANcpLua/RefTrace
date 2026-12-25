@@ -87,9 +87,18 @@ public static partial class RuleInputs
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return []; }
     }
 
+    // Holds the exclusive lock for one jb cache folder until jb finishes inspecting.
+    public sealed class CacheLease(string folder, FileStream lockFile) : IDisposable
+    {
+        public string Folder { get; } = folder;
+        public void Dispose() => lockFile.Dispose();
+    }
+
     // jb's cache folder for one solution and one jb. The folder is emptied when the key beside it names another
-    // state of the rule inputs, or none. A per-folder lock file serializes concurrent runs against the same cache.
-    public static string CacheFolder(string cacheDirectory, string jb, string target, string key)
+    // state of the rule inputs, or none. Callers running jb hold the returned lease until jb exits so concurrent
+    // runs on the same solution with different rule states do not delete each other's cache mid-run.
+    public static CacheLease AcquireCacheFolder(string cacheDirectory, string jb, string target, string key,
+        TimeSpan? lockTimeout = null, CancellationToken cancellationToken = default)
     {
         var name = $"{Path.GetFileNameWithoutExtension(target)}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(target)))[..16]}";
         var parent = Path.Combine(cacheDirectory, "inspectcode", jb);
@@ -97,21 +106,36 @@ public static partial class RuleInputs
         var folder = Path.Combine(parent, name);
         var stamp = folder + ".rules";
         var lockPath = folder + ".lock";
-        using var lockFile = AcquireCacheLock(lockPath);
-        string? known = null;
-        try { known = File.ReadAllText(stamp).Trim(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        if (known != key && Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
-        Directory.CreateDirectory(folder);
-        File.WriteAllText(stamp, key + "\n");
-        return folder;
+        var lockFile = AcquireCacheLock(lockPath, lockTimeout ?? TimeSpan.FromMinutes(3), cancellationToken);
+        try
+        {
+            string? known = null;
+            try { known = File.ReadAllText(stamp).Trim(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            if (known != key && Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(stamp, key + "\n");
+            return new(folder, lockFile);
+        }
+        catch
+        {
+            lockFile.Dispose();
+            throw;
+        }
     }
 
-    private static FileStream AcquireCacheLock(string lockPath)
+    public static string CacheFolder(string cacheDirectory, string jb, string target, string key)
     {
-        var deadline = Environment.TickCount64 + 30_000;
+        using var lease = AcquireCacheFolder(cacheDirectory, jb, target, key);
+        return lease.Folder;
+    }
+
+    private static FileStream AcquireCacheLock(string lockPath, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var deadline = Environment.TickCount64 + (long)Math.Max(1, timeout.TotalMilliseconds);
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);

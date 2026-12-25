@@ -42,11 +42,20 @@ public static partial class AotPublishInspector
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
-        var sdkVersion = await SdkVersionAsync(dotnet, workingDirectory, Remaining(), cancellationToken).ConfigureAwait(false);
+        string sdkVersion;
+        BuildEvaluationReport evaluation;
         var output = Path.Combine(requestedOutput, $"run-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(output);
         var artifacts = Path.Combine(output, "build-artifacts");
-        var evaluation = await EvaluateAsync(dotnet, project, workingDirectory, rid, artifacts, targetFramework, Remaining(), cancellationToken).ConfigureAwait(false);
+        try
+        {
+            sdkVersion = await SdkVersionAsync(dotnet, workingDirectory, Remaining(), cancellationToken).ConfigureAwait(false);
+            Directory.CreateDirectory(output);
+            evaluation = await EvaluateAsync(dotnet, project, workingDirectory, rid, artifacts, targetFramework, Remaining(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (InspectionException ex) when (ex.Code == "timeout")
+        {
+            throw new InspectionException("timeout", $"Publish exceeded the {timeout.TotalSeconds:g} second deadline.", dotnet);
+        }
         var binlog = Path.Combine(output, $"aot-publish-{Guid.NewGuid():N}.binlog");
         var arguments = new List<string> { "publish", project, "-c", "Release", "-r", rid,
             "-p:PublishAot=true", "-p:TreatWarningsAsErrors=true", "-p:TrimmerSingleWarn=false",

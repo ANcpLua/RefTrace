@@ -260,7 +260,7 @@ public static partial class WarningsInspector
                 : rules.NoWarn.Select(id => id with { Projects = [.. id.Projects.Where(project => Read(project.Path))] })
                     .Where(id => id.Projects.Count != 0).ToArray();
 
-            List<string> InspectArguments(string rulesKey)
+            List<string> InspectArguments(string cacheFolder)
             {
                 // Solution-wide analysis is off: it took a first run on a solution of twelve projects from one minute
                 // to four, and with a rule set that leaves Rider's .Global inspections off it found nothing more
@@ -268,7 +268,7 @@ public static partial class WarningsInspector
                 List<string> arguments = ["inspectcode", target, "--no-build", "--no-updates", "--no-swea",
                     $"--severity={(options.Suggestions ? "SUGGESTION" : "WARNING")}", "--format=Sarif", $"--output={sarif}",
                     // jb's cache keeps analyzer results across a rule change, so it belongs to one state of the rule files.
-                    $"--caches-home={RuleInputs.CacheFolder(host.CacheDirectory, pin?.Version ?? "global", target, rulesKey)}",
+                    $"--caches-home={cacheFolder}",
                     $"--dotnetcoresdk={sdkVersion}", $"--disable-settings-layers={string.Join(';', DisabledSettingsLayers)}"];
                 // The same properties as the build's: jb 2026.3.1 reports a compiler or analyzer warning as an error
                 // in a project that treats warnings as errors, and as a warning with them (measured on 2026-12-10).
@@ -287,7 +287,9 @@ public static partial class WarningsInspector
             {
                 var from = clock.GetTimestamp();
                 var state = await RuleInputs.ReadAsync(target, root, options.Configuration, Start).ConfigureAwait(false);
-                var inspected = await InspectAsync(InspectArguments(state.Key)).ConfigureAwait(false);
+                using var cache = RuleInputs.AcquireCacheFolder(
+                    host.CacheDirectory, pin?.Version ?? "global", target, state.Key, cancellationToken: cancellationToken);
+                var inspected = await InspectAsync(InspectArguments(cache.Folder)).ConfigureAwait(false);
                 if (inspected.ExitCode != 0 || !File.Exists(sarif))
                 {
                     var text = inspected.Output + "\n" + inspected.Error;

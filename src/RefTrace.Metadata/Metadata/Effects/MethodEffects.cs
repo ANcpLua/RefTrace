@@ -12,11 +12,12 @@ internal sealed partial class MethodEffects
     private const int MaxPasses = 12;
     private const int MaxReadDepth = 8;
 
-    private sealed class Frame(int[][] variables, List<EffectValue> stack)
+    private sealed class Frame(int[][] variables, List<EffectValue> stack, bool[]? variableMayBeNull = null)
     {
         public int[][] Variables { get; } = variables;
+        public bool[] VariableMayBeNull { get; } = variableMayBeNull ?? new bool[variables.Length];
         public List<EffectValue> Stack { get; } = stack;
-        public Frame Copy() => new((int[][])Variables.Clone(), [.. Stack]);
+        public Frame Copy() => new((int[][])Variables.Clone(), [.. Stack], (bool[])VariableMayBeNull.Clone());
     }
 
     private readonly EffectProgram _program;
@@ -166,9 +167,16 @@ internal sealed partial class MethodEffects
         for (var i = 0; i < entry.Variables.Length; i++)
         {
             var merged = NodeSets.Union(entry.Variables[i], from.Variables[i]);
-            if (ReferenceEquals(merged, entry.Variables[i])) continue;
-            entry.Variables[i] = merged;
-            changed = true;
+            if (!ReferenceEquals(merged, entry.Variables[i]))
+            {
+                entry.Variables[i] = merged;
+                changed = true;
+            }
+            if (from.VariableMayBeNull[i] && !entry.VariableMayBeNull[i])
+            {
+                entry.VariableMayBeNull[i] = true;
+                changed = true;
+            }
         }
         for (var i = 0; i < Math.Min(entry.Stack.Count, from.Stack.Count); i++)
         {
@@ -176,8 +184,9 @@ internal sealed partial class MethodEffects
             var nodes = NodeSets.Union(left.Nodes, right.Nodes);
             // From unknown to one type to mixed, and never back: a loop has to settle.
             var type = left.Type is null ? right.Type : right.Type is null || string.Equals(left.Type.Display, right.Type.Display, StringComparison.Ordinal) ? left.Type : EffectType.Mixed;
-            if (ReferenceEquals(nodes, left.Nodes) && ReferenceEquals(type, left.Type)) continue;
-            entry.Stack[i] = new(nodes, type, null, left.Function ?? right.Function);
+            var mayBeNull = left.MayBeNull || right.MayBeNull;
+            if (ReferenceEquals(nodes, left.Nodes) && ReferenceEquals(type, left.Type) && mayBeNull == left.MayBeNull) continue;
+            entry.Stack[i] = new(nodes, type, null, left.Function ?? right.Function, mayBeNull);
             changed = true;
         }
         if (changed) _pending.Add(target);
@@ -251,13 +260,14 @@ internal sealed partial class MethodEffects
     private void LoadVariable(int variable)
     {
         var type = _variableTypes[variable];
-        Push(type.IsImmutableLeaf ? [] : VariableValue(variable), type);
+        Push(new(type.IsImmutableLeaf ? [] : VariableValue(variable), type, MayBeNull: _frame.VariableMayBeNull[variable]));
     }
 
     private void StoreVariable(int variable)
     {
         var value = Pop();
         _frame.Variables[variable] = _variableTypes[variable].IsImmutableLeaf ? [] : value.Nodes;
+        _frame.VariableMayBeNull[variable] = value.MayBeNull;
         FlowToHandlers(_index);
     }
 
@@ -299,7 +309,10 @@ internal sealed partial class MethodEffects
                 // 0 and 1 are StringComparison.CurrentCulture and CurrentCultureIgnoreCase.
                 Push(new([], EffectType.Primitive("System.Int32"), code == ILOpCode.Ldc_i4_0 ? "0" : code == ILOpCode.Ldc_i4_1 ? "1" : null));
                 return true;
-            case ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or ILOpCode.Ldnull or ILOpCode.Ldtoken or ILOpCode.Sizeof or ILOpCode.Arglist:
+            case ILOpCode.Ldnull:
+                Push(new([], null, MayBeNull: true));
+                return true;
+            case ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or ILOpCode.Ldtoken or ILOpCode.Sizeof or ILOpCode.Arglist:
                 Push(EffectValue.None);
                 return true;
             case ILOpCode.Ldstr:

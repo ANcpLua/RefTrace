@@ -501,6 +501,109 @@ public sealed class UnusedInspectorTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task FanOutBloat_StillReportsWithUpstreamTestAboveSoleConsumer_AndSkipsWhenAnotherPathBypassesSoleConsumer()
+    {
+        // Case 1: ATests sits above ConsumerA and only calls ConsumerA.Use.Run(). Moving Shared.SpecialHarness
+        // into ConsumerA keeps ATests working, so fan-out-bloat MUST still fire.
+        var repoWithTests = CreateWorkspace("fanout-upstream-tests");
+        WriteFile(repoWithTests, "Sample.slnx", """
+            <Solution>
+              <Project Path="Shared/Shared.csproj" />
+              <Project Path="ConsumerA/ConsumerA.csproj" />
+              <Project Path="ConsumerB/ConsumerB.csproj" />
+              <Project Path="ATests/ATests.csproj" />
+            </Solution>
+            """);
+        WriteFile(repoWithTests, "Shared/Shared.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework><IsPackable>false</IsPackable></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Used.Lib" Version="1.0.0" />
+                <PackageReference Include="Umbrella.Pkg" Version="1.0.0" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repoWithTests, "Shared/Helpers.cs", """
+            namespace Shared;
+            public static class CommonHelper { public static int Number() => Used.Lib.Helper.Value(); }
+            public static class SpecialHarness { public static string Ping() => Umbrella.Pkg.Core.Client.Ping(); }
+            """);
+        foreach (var consumer in new[] { "ConsumerA", "ConsumerB" })
+        {
+            WriteFile(repoWithTests, $"{consumer}/{consumer}.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+                  <ItemGroup><ProjectReference Include="../Shared/Shared.csproj" /></ItemGroup>
+                </Project>
+                """);
+        }
+        WriteFile(repoWithTests, "ConsumerA/Use.cs", "namespace ConsumerA; public static class Use { public static string Run() => Shared.SpecialHarness.Ping(); }");
+        WriteFile(repoWithTests, "ConsumerB/Use.cs", "namespace ConsumerB; public static class Use { public static int Run() => Shared.CommonHelper.Number(); }");
+        WriteFile(repoWithTests, "ATests/ATests.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup><ProjectReference Include="../ConsumerA/ConsumerA.csproj" /></ItemGroup>
+            </Project>
+            """);
+        WriteFile(repoWithTests, "ATests/Tests.cs", "namespace ATests; public static class Tests { public static string Verify() => ConsumerA.Use.Run(); }");
+
+        await BuildSolutionAsync(repoWithTests, "Sample.slnx");
+        var reportWithTests = await UnusedInspector.RunAsync(new(Path.Combine(repoWithTests, "Sample.slnx")), IsolatedHost(repoWithTests), context.CancellationToken);
+        Assert.AreEqual("fail", reportWithTests.Verdict);
+        var fanOut = reportWithTests.Findings.Where(f => f.Category == UnusedInspector.FanOutBloat && f.Package == "Umbrella.Pkg").ToArray();
+        Assert.HasCount(1, fanOut);
+        Assert.IsTrue(fanOut[0].Fails);
+
+        // Case 2: BypassApp sits above ConsumerB (not ConsumerA) and calls Shared.SpecialHarness.Ping() directly.
+        // Moving SpecialHarness into ConsumerA would break BypassApp, so fan-out-bloat must be suppressed.
+        var repoWithBypass = CreateWorkspace("fanout-bypass");
+        WriteFile(repoWithBypass, "Sample.slnx", """
+            <Solution>
+              <Project Path="Shared/Shared.csproj" />
+              <Project Path="ConsumerA/ConsumerA.csproj" />
+              <Project Path="ConsumerB/ConsumerB.csproj" />
+              <Project Path="BypassApp/BypassApp.csproj" />
+            </Solution>
+            """);
+        WriteFile(repoWithBypass, "Shared/Shared.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework><IsPackable>false</IsPackable></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Used.Lib" Version="1.0.0" />
+                <PackageReference Include="Umbrella.Pkg" Version="1.0.0" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repoWithBypass, "Shared/Helpers.cs", """
+            namespace Shared;
+            public static class CommonHelper { public static int Number() => Used.Lib.Helper.Value(); }
+            public static class SpecialHarness { public static string Ping() => Umbrella.Pkg.Core.Client.Ping(); }
+            """);
+        foreach (var consumer in new[] { "ConsumerA", "ConsumerB" })
+        {
+            WriteFile(repoWithBypass, $"{consumer}/{consumer}.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+                  <ItemGroup><ProjectReference Include="../Shared/Shared.csproj" /></ItemGroup>
+                </Project>
+                """);
+        }
+        WriteFile(repoWithBypass, "ConsumerA/Use.cs", "namespace ConsumerA; public static class Use { public static string Run() => Shared.SpecialHarness.Ping(); }");
+        WriteFile(repoWithBypass, "ConsumerB/Use.cs", "namespace ConsumerB; public static class Use { public static int Run() => Shared.CommonHelper.Number(); }");
+        WriteFile(repoWithBypass, "BypassApp/BypassApp.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup><ProjectReference Include="../ConsumerB/ConsumerB.csproj" /></ItemGroup>
+            </Project>
+            """);
+        WriteFile(repoWithBypass, "BypassApp/App.cs", "namespace BypassApp; public static class App { public static string Run() => Shared.SpecialHarness.Ping(); }");
+
+        await BuildSolutionAsync(repoWithBypass, "Sample.slnx");
+        var reportWithBypass = await UnusedInspector.RunAsync(new(Path.Combine(repoWithBypass, "Sample.slnx")), IsolatedHost(repoWithBypass), context.CancellationToken);
+        Assert.IsFalse(reportWithBypass.Findings.Any(f => f.Category == UnusedInspector.FanOutBloat && f.Package == "Umbrella.Pkg"));
+    }
+
+    [TestMethod]
     public async Task SdkProfileAndTransitiveBloat_FlagsAllMicrosoftFakesTelemetryOsSpecificAndAdvisoryOlderTfm()
     {
         var repo = CreateWorkspace("sdk-and-transitive-bloat");
