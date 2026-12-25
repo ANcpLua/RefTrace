@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
+using System.Collections.Immutable;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -75,6 +76,7 @@ internal static class CallGraphBuilder
                 throw new InspectionException("unsupported-artifact", $"Expected an assembly manifest: {sourcePath}");
 
             var names = new MetadataNames(reader);
+            var sigNames = new CallGraphSignatureProvider(names);
             var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
             assemblies.Add(names.AssemblyName);
 
@@ -100,8 +102,8 @@ internal static class CallGraphBuilder
                 {
                     var methodDef = reader.GetMethodDefinition(methodHandle);
                     var methodName = reader.GetString(methodDef.Name);
-                    var sig = methodDef.DecodeSignature(names, null);
-                    var paramSig = string.Join(",", sig.ParameterTypes);
+                    var sig = methodDef.DecodeSignature(sigNames, null);
+                    var paramSig = FormatParameters(sig);
                     var id = new MethodId(names.AssemblyName, typeName, methodName, paramSig);
                     handleToMethodId[methodHandle] = id;
 
@@ -186,15 +188,16 @@ internal static class CallGraphBuilder
 
     public static bool TryResolveMethodId(MetadataReader reader, MetadataNames names, EntityHandle handle, [NotNullWhen(true)] out MethodId? id)
     {
+        var sigNames = new CallGraphSignatureProvider(names);
         if (handle.Kind == HandleKind.MethodSpecification)
             handle = reader.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
 
         if (handle.Kind == HandleKind.MethodDefinition)
         {
             var def = reader.GetMethodDefinition((MethodDefinitionHandle)handle);
-            var sig = def.DecodeSignature(names, null);
+            var sig = def.DecodeSignature(sigNames, null);
             id = new(names.AssemblyName, names.Type(def.GetDeclaringType()), reader.GetString(def.Name),
-                string.Join(",", sig.ParameterTypes));
+                FormatParameters(sig));
             return true;
         }
         if (handle.Kind == HandleKind.MemberReference)
@@ -205,12 +208,40 @@ internal static class CallGraphBuilder
                 id = null;
                 return false;
             }
-            var sig = member.DecodeMethodSignature(names, null);
+            var sig = member.DecodeMethodSignature(sigNames, null);
             id = new(names.Scope(member.Parent), names.Type(member.Parent), reader.GetString(member.Name),
-                string.Join(",", sig.ParameterTypes));
+                FormatParameters(sig));
             return true;
         }
         id = null;
         return false;
+    }
+
+    private static string FormatParameters(MethodSignature<string> sig)
+    {
+        var args = string.Join(",", sig.ParameterTypes);
+        return sig.GenericParameterCount > 0 ? $"<{sig.GenericParameterCount}>:{args}" : args;
+    }
+
+    private sealed class CallGraphSignatureProvider(MetadataNames names) : ISignatureTypeProvider<string, object?>
+    {
+        public string GetTypeFromDefinition(MetadataReader metadata, TypeDefinitionHandle handle, byte rawTypeKind)
+            => names.GetTypeFromDefinition(metadata, handle, rawTypeKind);
+        public string GetTypeFromReference(MetadataReader metadata, TypeReferenceHandle handle, byte rawTypeKind)
+            => names.GetTypeFromReference(metadata, handle, rawTypeKind);
+        public string GetTypeFromSpecification(MetadataReader metadata, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
+            => metadata.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
+        public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
+        public string GetByReferenceType(string elementType) => elementType + "&";
+        public string GetFunctionPointerType(MethodSignature<string> signature) => "method-pointer";
+        public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments)
+            => $"{genericType}<{string.Join(",", typeArguments)}>";
+        public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index;
+        public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index;
+        public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
+        public string GetPinnedType(string elementType) => elementType;
+        public string GetPointerType(string elementType) => elementType + "*";
+        public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();
+        public string GetSZArrayType(string elementType) => elementType + "[]";
     }
 }

@@ -195,7 +195,7 @@ internal sealed class TypeCollector(MetadataReader reader, MetadataNames names) 
 
     public byte GetArrayType(byte elementType, ArrayShape shape) => 0;
     public byte GetByReferenceType(byte elementType) => 0;
-    public byte GetFunctionPointerType(MethodSignature<byte> signature) => 0;
+    public byte GetFunctionPointerType(MethodSignature<byte> signature) { SawPointerType = true; return 0; }
     public byte GetGenericInstantiation(byte genericType, ImmutableArray<byte> typeArguments) => 0;
     public byte GetGenericMethodParameter(object? genericContext, int index) => 0;
     public byte GetGenericTypeParameter(object? genericContext, int index) => 0;

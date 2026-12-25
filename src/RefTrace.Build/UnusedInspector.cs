@@ -746,6 +746,18 @@ public static partial class UnusedInspector
 
             // Flag when ONLY 1 of K direct downstream projects reaches L's callers of Pkg, leaking Pkg to the other K-1.
             if (usingDownstream.Count != 1 || leakedDownstream.Count == 0) continue;
+
+            // Do not recommend moving L's callers into the single direct consumer if any other (transitive) assembly
+            // in the solution also reaches those callers in L.
+            var usingProjectReal = PathSpelling.RealPath(usingDownstream[0].Eval.ProjectPath);
+            HashSet<string> allowedAssemblies = [with(StringComparer.OrdinalIgnoreCase), library.AssemblyUsage.AssemblyName];
+            foreach (var tfms in downstreamReceiving)
+            {
+                if (SolutionFolder.PathComparer.Equals(PathSpelling.RealPath(tfms[0].Eval.ProjectPath), usingProjectReal))
+                    foreach (var d in tfms) allowedAssemblies.Add(d.AssemblyUsage!.AssemblyName);
+            }
+            if (reachingAssemblies.Any(asm => !allowedAssemblies.Contains(asm))) continue;
+
             reported.Add((libraryReal, evalRef.PackageAssets.Id));
 
             // Compute exact leaked packages (packages in Pkg's closure that disappear from leaked downstream if (L, Pkg) is removed).

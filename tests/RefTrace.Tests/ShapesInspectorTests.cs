@@ -196,6 +196,31 @@ namespace RefTrace.Tests
             Assert.AreEqual(2, badKind.Exit);
             Assert.Contains("invalid-argument", badKind.Output);
         }
+
+        [TestMethod]
+        public void Read_FindsConstructorCycle_WhenTypeFilterMatchesOnlyOneParticipant()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.ShapeFixtures.DiCycleA");
+            Assert.IsTrue(report.ConstructorCycles.Any(c =>
+                c.Nodes.Contains("RefTrace.ShapeFixtures.DiCycleA") &&
+                c.Nodes.Contains("RefTrace.ShapeFixtures.DiCycleB")));
+        }
+
+        [TestMethod]
+        public void Read_PropagatesReachabilityThroughExplicitInterfaceAndTransitiveOverrides_AndSeparatesGenericOverloads()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.ShapeFixtures.Override*");
+            var names = report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}").ToArray();
+
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "ExplicitHelper"),
+                "Private helper invoked from an explicit interface implementation must be reachable.");
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "GrandChildHelper"),
+                "Private helper invoked from a multi-hop inherited override must be reachable.");
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "UsedListIntHelper"),
+                "Overload Parse(List<int>) is called and its helper must be reachable.");
+            Assert.IsTrue(report.UnreachableMethods.Any(m => m.Method == "UnusedListStringHelper"),
+                $"Overload Parse(List<string>) is uncalled and must not collide with Parse(List<int>). Found: {string.Join(", ", names)}");
+        }
     }
 }
 
@@ -289,5 +314,41 @@ namespace RefTrace.ShapeFixtures
             var c = GateFlags.IsEnabled("cli-enable-banked-quota-resets");
             return a || b || c;
         }
+    }
+
+    public interface IOverrideContract
+    {
+        int Execute();
+    }
+
+    internal sealed class OverrideExplicitImpl : IOverrideContract
+    {
+        int IOverrideContract.Execute() => ExplicitHelper();
+        private static int ExplicitHelper() => 1;
+    }
+
+    internal abstract class OverrideMidBase : IOverrideContract
+    {
+        public virtual int Execute() => 0;
+    }
+
+    internal sealed class OverrideGrandChild : OverrideMidBase
+    {
+        public override int Execute() => GrandChildHelper();
+        private static int GrandChildHelper() => 2;
+    }
+
+    public static class OverrideCaller
+    {
+        public static int Run(IOverrideContract contract) => contract.Execute() + OverrideGenericHost.Entry();
+    }
+
+    internal static class OverrideGenericHost
+    {
+        internal static int Entry() => Parse([1]);
+        internal static int Parse(List<int> items) => UsedListIntHelper(items.Count);
+        internal static int Parse(List<string> items) => UnusedListStringHelper(items.Count);
+        private static int UsedListIntHelper(int n) => n + 1;
+        internal static int UnusedListStringHelper(int n) => n + 2;
     }
 }

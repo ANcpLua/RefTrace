@@ -247,7 +247,7 @@ public static partial class InspectCodeSarif
                         (kind, code) = ("compiler", "CS" + page.Groups[1].Value);
                     var location = Child(Items(Child(result, "locations")).FirstOrDefault(), "physicalLocation");
                     var artifact = Child(location, "artifactLocation");
-                    var uri = Uri.UnescapeDataString(Text(Child(artifact, "uri")));
+                    var uri = LocalPath(Text(Child(artifact, "uri")));
                     var path = "";
                     if (uri.Length != 0)
                     {

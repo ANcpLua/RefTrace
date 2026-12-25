@@ -78,9 +78,7 @@ public static class DiagnosticRows
                     .OrderBy(candidate => matched.Contains((candidate.Code, candidate.Path, candidate.Line))).FirstOrDefault();
 
             var code = (twin ?? alias ?? finding).Code is { Length: not 0 } known ? known : "compiler error";
-            var level = finding.Level;
-            if (code == "IDE1006")
-                level = new[] { finding, twin, alias }.OfType<EngineFinding>().Select(item => item.Level).MinBy(LevelOrder)!;
+            var level = new[] { finding, twin, alias }.OfType<EngineFinding>().Select(item => item.Level).MinBy(LevelOrder)!;
             if (twin is not null) matched.Add((twin.Code, twin.Path, twin.Line));
             var key = (code, finding.Path, finding.Line, finding.Message);
             if (index.TryGetValue(key, out var existing))

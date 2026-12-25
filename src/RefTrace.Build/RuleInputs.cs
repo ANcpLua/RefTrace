@@ -88,12 +88,16 @@ public static partial class RuleInputs
     }
 
     // jb's cache folder for one solution and one jb. The folder is emptied when the key beside it names another
-    // state of the rule inputs, or none.
+    // state of the rule inputs, or none. A per-folder lock file serializes concurrent runs against the same cache.
     public static string CacheFolder(string cacheDirectory, string jb, string target, string key)
     {
         var name = $"{Path.GetFileNameWithoutExtension(target)}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(target)))[..16]}";
-        var folder = Path.Combine(cacheDirectory, "inspectcode", jb, name);
+        var parent = Path.Combine(cacheDirectory, "inspectcode", jb);
+        Directory.CreateDirectory(parent);
+        var folder = Path.Combine(parent, name);
         var stamp = folder + ".rules";
+        var lockPath = folder + ".lock";
+        using var lockFile = AcquireCacheLock(lockPath);
         string? known = null;
         try { known = File.ReadAllText(stamp).Trim(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -101,6 +105,22 @@ public static partial class RuleInputs
         Directory.CreateDirectory(folder);
         File.WriteAllText(stamp, key + "\n");
         return folder;
+    }
+
+    private static FileStream AcquireCacheLock(string lockPath)
+    {
+        var deadline = Environment.TickCount64 + 30_000;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(25);
+            }
+        }
     }
 
     // The .NET projects of a solution, or the project itself.

@@ -140,4 +140,22 @@ public sealed class AssetsInspectorTests
         Assert.IsEmpty(graph.Edges);
         Assert.IsTrue(GraphQueries.Check(graph, ["Anything"], []).Passed);
     }
+
+    [TestMethod]
+    public void Read_DuplicateCaseLibraries_DoesNotThrowArgumentException()
+    {
+        const string json = """
+            {
+              "version": 3,
+              "targets": { "net10.0": { "Foo/1.0.0": { "type": "package" } } },
+              "libraries": {
+                "Foo/1.0.0": { "type": "package", "path": "foo/1.0.0", "files": [] },
+                "foo/1.0.0": { "type": "package", "path": "foo/1.0.0", "files": [] }
+              },
+              "projectFileDependencyGroups": { "net10.0": ["Foo >= 1.0.0"] }
+            }
+            """;
+        var graph = Fixtures.Read(json);
+        Assert.HasCount(2, graph.Nodes);
+    }
 }

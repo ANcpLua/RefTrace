@@ -125,6 +125,8 @@ public static class ShapesInspector
     {
         var graph = CallGraphBuilder.Build(inputs, captureUserStrings: false);
         var typeInfos = new Dictionary<string, TypeShapeInfo>(StringComparer.Ordinal);
+        var typeInfosByKey = new Dictionary<(string Assembly, string Type), TypeShapeInfo>();
+        var explicitOverrides = new List<(MethodId Declared, MethodId Body)>();
         var registrations = new List<DiRegistration>();
         var gates = new List<GateCallSite>();
         var delegatedCallsByType = new Dictionary<string, Dictionary<string, HashSet<string>>>(StringComparer.Ordinal);
@@ -188,8 +190,20 @@ public static class ShapesInspector
                             publicCtors.Add(paramList);
                     }
 
-                    typeInfos[rawName] = new(names.AssemblyName, isPublic, isAbstractOrInterface,
+                    var shapeInfo = new TypeShapeInfo(names.AssemblyName, isPublic, isAbstractOrInterface,
                         parents, fields, publicCtors.Count > 0 ? publicCtors : ctors);
+                    typeInfos[rawName] = shapeInfo;
+                    typeInfosByKey[(names.AssemblyName, rawName)] = shapeInfo;
+
+                    foreach (var implHandle in typeDef.GetMethodImplementations())
+                    {
+                        var impl = reader.GetMethodImplementation(implHandle);
+                        if (CallGraphBuilder.TryResolveMethodId(reader, names, impl.MethodDeclaration, out var declaredId)
+                            && CallGraphBuilder.TryResolveMethodId(reader, names, impl.MethodBody, out var bodyId))
+                        {
+                            explicitOverrides.Add((declaredId, bodyId));
+                        }
+                    }
                 }
 
                 // Scan IL bodies for DI registrations, gate calls, and decorator delegations.
@@ -292,7 +306,7 @@ public static class ShapesInspector
         }
 
         // 1. Reachability & Unreachable private/internal methods.
-        var unreachable = ComputeUnreachable(graph, typeInfos, registrations, entryPatterns, typeFilter);
+        var unreachable = ComputeUnreachable(graph, typeInfos, typeInfosByKey, explicitOverrides, registrations, entryPatterns, typeFilter);
 
         // 2. DI Captive Dependencies & Constructor Cycles.
         var (captive, ctorCycles) = AnalyzeDiWiring(typeInfos, registrations, typeFilter);
@@ -333,23 +347,25 @@ public static class ShapesInspector
     private static IReadOnlyList<UnreachableMethod> ComputeUnreachable(
         StaticCallGraph graph,
         Dictionary<string, TypeShapeInfo> typeInfos,
+        Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,
+        IReadOnlyList<(MethodId Declared, MethodId Body)> explicitOverrides,
         IReadOnlyList<DiRegistration> registrations,
         IReadOnlyList<string> entryPatterns,
         string? typeFilter)
     {
         var reachable = new HashSet<MethodId>();
-        var reachableTypes = new HashSet<string>(StringComparer.Ordinal);
+        var reachableTypes = new HashSet<(string Assembly, string Type)>();
         var queue = new Queue<MethodId>();
         var registeredImpls = registrations.Select(r => r.ImplementationType).ToHashSet(StringComparer.Ordinal);
 
-        var methodsByType = graph.Methods.Values.GroupBy(m => m.Id.Type, StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        var methodsByType = graph.Methods.Values.GroupBy(m => (m.Id.Assembly, m.Id.Type))
+            .ToDictionary(g => g.Key, g => g.ToArray());
 
         void Enqueue(MethodId id)
         {
             if (!reachable.Add(id)) return;
             queue.Enqueue(id);
-            if (reachableTypes.Add(id.Type) && methodsByType.TryGetValue(id.Type, out var typeMethods))
+            if (reachableTypes.Add((id.Assembly, id.Type)) && methodsByType.TryGetValue((id.Assembly, id.Type), out var typeMethods))
             {
                 foreach (var sibling in typeMethods)
                 {
@@ -385,32 +401,51 @@ public static class ShapesInspector
             }
             var access = node.Attributes & MethodAttributes.MemberAccessMask;
             var methodExposed = access is MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem;
-            if (methodExposed && typeInfos.TryGetValue(node.Id.Type, out var info) && info.IsPubliclyVisible)
+            if (methodExposed && typeInfosByKey.TryGetValue((node.Id.Assembly, node.Id.Type), out var info) && info.IsPubliclyVisible)
             {
                 Enqueue(node.Id);
             }
         }
 
-        // Index virtual/interface implementations by (BaseOrInterface, Name, ParamSig) so calling an interface reaches concrete overrides.
+        // Index virtual/interface implementations by (BaseOrInterface, Name, ParamSig) across transitive ancestors
+        // and explicit MethodImpl declarations so calling a base/interface method reaches concrete overrides.
         var overridesByBaseMethod = new Dictionary<(string ParentType, string Name, string ParamSig), List<MethodId>>();
-        foreach (var (typeName, info) in typeInfos)
+        void AddOverride(string parentType, string name, string paramSig, MethodId implId)
         {
-            if (!methodsByType.TryGetValue(typeName, out var implMethods)) continue;
-            foreach (var parent in info.BaseAndInterfaces)
+            var key = (parentType, name, paramSig);
+            if (!overridesByBaseMethod.TryGetValue(key, out var list))
+            {
+                list = [];
+                overridesByBaseMethod[key] = list;
+            }
+            list.Add(implId);
+        }
+
+        foreach (var (key, info) in typeInfosByKey)
+        {
+            if (!methodsByType.TryGetValue(key, out var implMethods)) continue;
+            var ancestors = new HashSet<string>(StringComparer.Ordinal);
+            var walk = new Queue<string>();
+            foreach (var p in info.BaseAndInterfaces)
+                if (ancestors.Add(p)) walk.Enqueue(p);
+            while (walk.Count > 0)
+            {
+                var current = walk.Dequeue();
+                if (!typeInfos.TryGetValue(current, out var parentInfo)) continue;
+                foreach (var next in parentInfo.BaseAndInterfaces)
+                    if (ancestors.Add(next)) walk.Enqueue(next);
+            }
+            foreach (var parent in ancestors)
             {
                 foreach (var method in implMethods)
                 {
                     if (!method.Attributes.HasFlag(MethodAttributes.Virtual)) continue;
-                    var key = (parent, method.Id.Name, method.Id.ParameterSignature);
-                    if (!overridesByBaseMethod.TryGetValue(key, out var list))
-                    {
-                        list = [];
-                        overridesByBaseMethod[key] = list;
-                    }
-                    list.Add(method.Id);
+                    AddOverride(parent, method.Id.Name, method.Id.ParameterSignature, method.Id);
                 }
             }
         }
+        foreach (var (declared, body) in explicitOverrides)
+            AddOverride(declared.Type, declared.Name, declared.ParameterSignature, body);
 
         while (queue.Count > 0)
         {
@@ -482,7 +517,6 @@ public static class ShapesInspector
         foreach (var (typeName, info) in typeInfos)
         {
             if (info.IsAbstractOrInterface || info.Constructors.Count == 0) continue;
-            if (!MatchesTypeFilter(typeName, typeFilter)) continue;
             ctorNodes.Add(typeName);
             // Select the constructor with the most parameters (standard DI greedy constructor selection).
             var selectedCtor = info.Constructors.OrderByDescending(c => c.Count).First();
@@ -505,7 +539,9 @@ public static class ShapesInspector
             }
         }
 
-        var cycles = LayersInspector.FindCycles("constructor", ctorNodes, ctorEdges);
+        var cycles = LayersInspector.FindCycles("constructor", ctorNodes, ctorEdges)
+            .Where(c => c.Nodes.Any(n => MatchesTypeFilter(n, typeFilter)))
+            .ToArray();
 
         // Captive dependency BFS from each registered Singleton.
         var captives = new List<CaptiveDependency>();

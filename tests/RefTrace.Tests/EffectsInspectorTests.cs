@@ -151,6 +151,69 @@ namespace RefTrace.Tests
             Assert.IsTrue(report.Methods.Single().PureInScannedAssemblies);
         }
 
+        [TestMethod]
+        public void Read_FlagsFunctionPointerSignatureAndCalliAsUnsafe()
+        {
+            using var pe = CreateFunctionPointerPe();
+            var report = EffectsInspector.Read([(pe, "fnptr.dll")], new() { Method = "InvokeIndirect", Pure = true });
+            var method = report.Methods.Single();
+            Assert.IsFalse(method.PureInScannedAssemblies);
+            Assert.IsFalse(report.Passed);
+            Assert.IsTrue(method.Findings.Any(e => e.Category == "unsafe"));
+        }
+
+        [TestMethod]
+        public void Read_FlagsNullFormatProviderOnStringFormatAndAppendFormat()
+        {
+            var numberFormat = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "FormatNumberWithNullProvider", Pure = true });
+            Assert.IsFalse(numberFormat.Passed);
+            Assert.IsTrue(numberFormat.Methods.Single().Findings.Any(e => e.Category == "environment"));
+
+            var builderFormat = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "AppendFormatNumberWithNullProvider", Pure = true });
+            Assert.IsFalse(builderFormat.Passed);
+            Assert.IsTrue(builderFormat.Methods.Single().Findings.Any(e => e.Category == "environment"));
+
+            var stringFormat = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "FormatStringWithNullProvider", Pure = true });
+            Assert.IsTrue(stringFormat.Passed);
+        }
+
+        private static MemoryStream CreateFunctionPointerPe()
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("FnPtr.dll"), metadata.GetOrAddGuid(new Guid("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("FnPtr"), new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0), default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("FnPointers"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var calliSig = new BlobBuilder();
+            new BlobEncoder(calliSig).MethodSignature().Parameters(0, r => r.Void(), _ => { });
+            var standAlone = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(calliSig));
+
+            var code = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            code.LoadArgument(0);
+            code.OpCode(ILOpCode.Calli);
+            code.Token(standAlone);
+            code.OpCode(ILOpCode.Ret);
+
+            var methodSig = new BlobBuilder();
+            new BlobEncoder(methodSig).MethodSignature().Parameters(1, r => r.Void(), p =>
+                p.AddParameter().Type().FunctionPointer().Parameters(0, fr => fr.Void(), _ => { }));
+            var bodies = new BlobBuilder();
+            var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("InvokeIndirect"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return new(output.ToArray());
+        }
+
         private static MemoryStream CreateLoopPe()
         {
             var metadata = new MetadataBuilder();
@@ -272,5 +335,14 @@ namespace RefTrace.EffectFixtures
         public static int UseUnsafe(int x) => Unsafe.As<int, int>(ref x);
 
         public static Func<string, bool> LambdaTouchDisk() => static p => File.Exists(p);
+
+        public static string FormatNumberWithNullProvider(double value)
+            => string.Format((IFormatProvider?)null, "{0}", value);
+
+        public static string AppendFormatNumberWithNullProvider(double value)
+            => new System.Text.StringBuilder().AppendFormat((IFormatProvider?)null, "{0}", value).ToString();
+
+        public static string FormatStringWithNullProvider(string value)
+            => string.Format((IFormatProvider?)null, "{0}", value);
     }
 }
