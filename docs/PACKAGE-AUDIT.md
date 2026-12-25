@@ -78,8 +78,8 @@ Packages without probes still receive package and metadata evidence; that does n
 source or implementations were reviewed. Missing configured source or decompilation tools
 remain failures. Source files are read at a commit, which cannot change.
 
-A package whose nuspec names no repository commit can name a release tag instead. TraceEvent's
-nuspec names none, so its probe has:
+A package whose nuspec names no GitHub repository commit (missing commit, or a commit on a
+non-GitHub host) can name a release tag instead. TraceEvent's nuspec names none, so its probe has:
 
 ```json
 "sourceRelease": { "url": "https://github.com/microsoft/perfview", "tag": "v{version}" }
