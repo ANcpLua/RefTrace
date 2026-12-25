@@ -233,7 +233,8 @@ public static class PackageArchive
         IReadOnlyCollection<PackageEntry> selected, string source)
     {
         var taken = selected.Select(entry => entry.Path[(entry.Path.LastIndexOf('/') + 1)..]).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var files = archive.Entries.ToDictionary(entry => entry.FullName, StringComparer.OrdinalIgnoreCase);
+        var files = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in archive.Entries) files.TryAdd(entry.FullName, entry);
         foreach (var folder in new[] { "buildTransitive", "build" })
         {
             var prefix = folder + "/" + framework + "/";
@@ -288,11 +289,20 @@ public static class PackageArchive
 
     private static byte[] Bytes(ZipArchiveEntry entry, string source)
     {
-        if (entry.Length > PackageFeed.MaxBytes)
-            throw new InspectionException("invalid-artifact", $"'{entry.FullName}' is larger than 256 MiB.", source);
+        if (entry.Length < 0 || entry.Length > PackageFeed.MaxBytes)
+            throw new InspectionException("invalid-artifact", $"'{entry.FullName}' has an invalid or oversized length (max 256 MiB).", source);
         using var stream = entry.Open();
-        using var buffer = new MemoryStream((int)entry.Length);
-        stream.CopyTo(buffer);
+        using var buffer = new MemoryStream((int)Math.Min(entry.Length, 1024 * 1024));
+        var chunk = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+        {
+            total += read;
+            if (total > PackageFeed.MaxBytes)
+                throw new InspectionException("invalid-artifact", $"'{entry.FullName}' is larger than 256 MiB.", source);
+            buffer.Write(chunk, 0, read);
+        }
         return buffer.ToArray();
     }
 

@@ -156,6 +156,21 @@ public sealed class SuppressionReaderTests(TestContext context)
     }
 
     [TestMethod]
+    public void Pragma_WithBlockComment_ParsesOnlyDiagnosticIdsAndKeepsAnnotation()
+    {
+        var found = Read("""
+            #pragma warning disable CS0168 /* fixture: unused local is intentional */
+            class A { void M() { int x; } }
+            #pragma warning restore CS0168 /* end */
+            """);
+
+        var single = found.Single();
+        Assert.AreEqual("CS0168", single.Id);
+        Assert.AreEqual(3, single.EndLine);
+        Assert.AreEqual("fixture: unused local is intentional", single.Annotation);
+    }
+
+    [TestMethod]
     public void ReSharperComments_CoverTheNextStatement_OrARegion()
     {
         var found = Read("""

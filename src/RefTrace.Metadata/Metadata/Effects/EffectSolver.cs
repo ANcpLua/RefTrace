@@ -190,5 +190,6 @@ internal sealed class EffectSolver
             yield return new(EffectKind.Unsafe, null, 0, "LocalSignature", self, "Method declares an unmanaged pointer local variable.");
     }
 
-    private static bool HoldsPointer(EffectType type) => type.Kind == EffectTypeKind.Pointer || type.Arguments.Any(HoldsPointer);
+    private static bool HoldsPointer(EffectType type)
+        => type.Kind is EffectTypeKind.Pointer or EffectTypeKind.FunctionPointer || type.Arguments.Any(HoldsPointer);
 }

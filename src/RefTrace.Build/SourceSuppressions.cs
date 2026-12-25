@@ -128,9 +128,18 @@ public static partial class SourceSuppressions
             var comment = "";
             var slashes = list.IndexOf("//", StringComparison.Ordinal);
             if (slashes >= 0) (list, comment) = (list[..slashes], list[(slashes + 2)..].Trim());
+            var blockStart = list.IndexOf("/*", StringComparison.Ordinal);
+            if (blockStart >= 0)
+            {
+                var blockEnd = list.IndexOf("*/", blockStart + 2, StringComparison.Ordinal);
+                var blockComment = (blockEnd >= 0 ? list[(blockStart + 2)..blockEnd] : list[(blockStart + 2)..]).Trim();
+                if (comment.Length == 0) comment = blockComment;
+                list = blockEnd >= 0 ? list[..blockStart] + " " + list[(blockEnd + 2)..] : list[..blockStart];
+            }
             var ids = NoWarnIds.Normalized(list, path).ToArray();
             var written = directive.Text.Trim();
             if (written.IndexOf("//", StringComparison.Ordinal) is var cut and > 0) written = written[..cut].TrimEnd();
+            if (written.IndexOf("/*", StringComparison.Ordinal) is var blockCut and > 0) written = written[..blockCut].TrimEnd();
             directives.Add((directive.Line, match.Groups["action"].Value.Equals("disable", StringComparison.OrdinalIgnoreCase),
                 ids.Length == 0 ? ["*"] : ids, comment, written, conditions > 0));
         }

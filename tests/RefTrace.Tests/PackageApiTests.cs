@@ -223,6 +223,19 @@ public sealed class PackageApiTests(TestContext context)
     }
 
     [TestMethod]
+    public void Archive_WithCaseCollidingZipEntries_DoesNotThrowArgumentException()
+    {
+        var package = Package("Demo", "1.0.0",
+            ("lib/net10.0/Demo.dll", Fixture),
+            ("buildTransitive/net10.0/Demo.targets", "<Project><ItemGroup><Reference Include=\"Extra\"><HintPath>$(MSBuildThisFileDirectory)Extra.dll</HintPath></Reference></ItemGroup></Project>"u8.ToArray()),
+            ("buildTransitive/net10.0/Extra.dll", Model),
+            ("buildTransitive/net10.0/extra.dll", Model));
+
+        var contents = PackageArchive.Read(package, "demo.nupkg");
+        Assert.IsTrue(contents.Assemblies.Any(a => a.Path.EndsWith("Demo.dll", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [TestMethod]
     public async Task Api_Markdown_IsOneDeclarationPerLineAndTheSameOnEveryRun()
     {
         var path = Save("Demo.1.0.0.nupkg", Package("Demo", "1.0.0", ("lib/net11.0/RefTrace.LanguageFixture.dll", Fixture), ("lib/net11.0/native.dll", [1, 2, 3])));

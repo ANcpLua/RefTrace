@@ -297,6 +297,50 @@ public sealed class WarningsParityTests(TestContext context)
     }
 
     [TestMethod]
+    public void Join_KeepsHighestSeverity_WhenBuildAndRiderDisagree()
+    {
+        var build = Build(
+            Raised("error", "CA1050", "/repo/App/Test.cs", 10, "Declare types in namespaces"),
+            Raised("warning", "CS0168", "/repo/App/Test.cs", 20, "Unused local"));
+        var rider = Rider(
+            ("CA1050", "warning", "App/Test.cs", 10, "Declare types in namespaces"),
+            ("CSharpWarnings::CS0168", "note", "App/Test.cs", 20, "Unused local"));
+
+        var rows = DiagnosticRows.Join(build, rider).ToDictionary(row => row.Code);
+
+        Assert.AreEqual("error", rows["CA1050"].Level, "Build error must not be downgraded to Rider warning.");
+        Assert.AreEqual("warning", rows["CS0168"].Level, "Build warning must not be downgraded to Rider note.");
+    }
+
+    [TestMethod]
+    public void Sarif_ConvertsAbsoluteFileUri_WhenUriBaseIdIsOmitted()
+    {
+        const string sarif = """
+            {
+              "runs": [{
+                "tool": { "driver": { "fullName": "JetBrains Inspect Code 2026.3.2", "rules": [] } },
+                "results": [{
+                  "ruleId": "CA1050",
+                  "level": "warning",
+                  "message": { "text": "Declare types in namespaces" },
+                  "locations": [{
+                    "physicalLocation": {
+                      "artifactLocation": { "uri": "file:///repo/App/Program.cs" },
+                      "region": { "startLine": 12 }
+                    }
+                  }]
+                }]
+              }]
+            }
+            """;
+
+        var parsed = InspectCodeSarif.Parse(sarif, "/repo");
+        var finding = parsed.Findings.Single();
+        Assert.AreEqual("App/Program.cs", finding.Path);
+        Assert.AreEqual(12, finding.Line);
+    }
+
+    [TestMethod]
     public void Join_ARoslynRuleThatOnlyRiderRunsSaysWhyTheBuildIsSilent()
     {
         var row = DiagnosticRows.Join([], Rider(("CA1822", "note", "A.cs", 3, "Member 'M' does not access instance data"))).Single();

@@ -244,10 +244,21 @@ internal static class EffectCatalog
         => called.Name == "AppendFormatted" && called.MethodArguments is [var formatted] && IsCultureFormatted(formatted)
            && !(called.Parameters is [_, .., { Name: "System.String" }] && IsRoundTripFormat(formatted, arguments[^1].Literal));
 
-    // string.Format, StringBuilder.AppendFormat, string.Concat and string.Join over a boxed number or date.
-    public static bool FormatsArguments(EffectMethodReference called, EffectType on)
-        => (on.Name == "System.String" && called.Name is "Format" or "Concat" or "Join" || on.Name == "System.Text.StringBuilder" && called.Name == "AppendFormat")
-           && !called.Parameters.Any(p => p.Name == "System.IFormatProvider");
+    // string.Format, StringBuilder.AppendFormat, string.Concat and string.Join over a boxed number or date,
+    // including overloads that take an explicit null IFormatProvider (which falls back to CultureInfo.CurrentCulture).
+    public static bool FormatsArguments(EffectMethodReference called, EffectType on, IReadOnlyList<EffectValue> arguments)
+    {
+        if (!(on.Name == "System.String" && called.Name is "Format" or "Concat" or "Join"
+              || on.Name == "System.Text.StringBuilder" && called.Name == "AppendFormat"))
+            return false;
+        var first = called.HasThis ? 1 : 0;
+        for (var i = 0; i < called.Parameters.Length; i++)
+        {
+            if (called.Parameters[i].Name == "System.IFormatProvider")
+                return i + first < arguments.Count && arguments[i + first] is { Nodes.Length: 0, Literal: null };
+        }
+        return true;
+    }
 
     public static bool IsCultureFormattedValue(EffectType? type) => IsCultureFormatted(type);
 

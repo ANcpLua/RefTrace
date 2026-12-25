@@ -12,6 +12,9 @@ internal sealed partial class MethodEffects
         var signature = _assembly.Reader.GetStandaloneSignature((StandaloneSignatureHandle)MetadataTokens.EntityHandle(token)).DecodeMethodSignature(_assembly.Types, null);
         Pop();
         PopArguments(signature.ParameterTypes.Length + (signature.Header.IsInstance ? 1 : 0));
+        _facts.Add(new DirectFact(EffectKind.Unsafe, null, _offset, "calli",
+            new EffectTarget(_assembly.Name, _method.Type.Name, _method.Name),
+            "Calls a method indirectly through an unmanaged function pointer."));
         if (!signature.ReturnType.IsVoid) Push(signature.ReturnType.IsImmutableLeaf ? [] : [Unknown.Id], signature.ReturnType);
     }
 
@@ -171,7 +174,7 @@ internal sealed partial class MethodEffects
         if (on.Name == "System.Random" && called is { Name: ".ctor", Parameters.Length: 1 })
             foreach (var id in arguments[0].Nodes) _nodes[id].IsSettled = true;
         if (_cultureIsFixed) return;
-        var isBoxedFormat = EffectCatalog.FormatsArguments(called, on)
+        var isBoxedFormat = EffectCatalog.FormatsArguments(called, on, arguments)
             && arguments.Any(a => a.Nodes.Any(id => EffectCatalog.IsCultureFormattedValue(_nodes[id].IsExact ? _nodes[id].Type : null)
                 || _nodes[id][EffectFields.Contents].Any(held => EffectCatalog.IsCultureFormattedValue(_nodes[held].IsExact ? _nodes[held].Type : null))));
         var isInterpolated = EffectCatalog.IsInterpolationHandler(on.Name) && EffectCatalog.FormatsWithCulture(called, arguments)

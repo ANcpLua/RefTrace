@@ -45,7 +45,13 @@ public static class AssetsInspector
         // Without it, an empty list would wrongly claim that a package has no analyzers.
         var analyzersRecorded = file.PackageSpec?.RestoreMetadata?.RestoreEnableAnalyzerAssets == true
             || selected.Libraries.Any(l => l.AnalyzerAssets.Count != 0);
-        var libraries = file.Libraries.ToDictionary(l => Key(l.Name, l.Version.ToNormalizedString()), StringComparer.OrdinalIgnoreCase);
+        var libraries = new Dictionary<string, LockFileLibrary>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in file.Libraries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Name) || entry.Version is null)
+                throw new InspectionException("invalid-artifact", "A library entry in project.assets.json has no valid name or version.", sourcePath);
+            libraries.TryAdd(Key(entry.Name, entry.Version.ToNormalizedString()), entry);
+        }
         var packageAssets = new Dictionary<string, PackageAssetInfo>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var library in selected.Libraries.OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase))
