@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.26.0
+
+* **`RefTrace.Model` functional core purity:**
+  * Marks all 29 domain and report types in `RefTrace.Model` with `[Fprog.FunctionalCore]`, verified at build time by
+    `ANcpLua.Fprog.Analyzers` 0.21.0 (`PrivateAssets="all"`), and adds a self-hosted `make purity` gate
+    (`ref effects RefTrace.Model.dll --pure` plus zero `"FP0901` suppressions in tracked `*.cs` files).
+  * Uses `Fprog.EquatableArray<T>` across model records (`DependencyNode`, `DependencyGraph`, `DependencyTrace`,
+    `PolicyViolation`, `PolicyReport`, `PublishAgeSetting`, `ApiGenericParameter`, `ApiMember`, `ApiType`,
+    `PackageIdentity`, `PackageAssembly`, `PackageApiReport`, `ApiTypeChange`, `PackageApiChangeReport`,
+    `PackageAssetInfo`) for structural value equality with byte-identical CLI JSON output.
+  * `GraphQueries.Check` returns `Fprog.Result<PolicyReport, PolicyFailure>` instead of throwing on invalid or
+    inconclusive policy inputs, and computes violation shortest paths in a single BFS pass.
+* **`AssetsInspector`:** rejects `project.assets.json` targets that record the same dependency ID more than once as
+  `invalid-artifact` instead of silently overwriting earlier entries.
+
 ## 0.25.1
 
 * **`ref effects`:**
