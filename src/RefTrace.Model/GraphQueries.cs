@@ -26,8 +26,8 @@ public static class GraphQueries
 
     public static Result<PolicyReport, PolicyFailure> Check(
         DependencyGraph graph,
-        ImmutableArray<string> forbiddenPackages,
-        ImmutableArray<string> forbiddenProjects,
+        EquatableArray<string> forbiddenPackages,
+        EquatableArray<string> forbiddenProjects,
         bool ignoreProjectPathCase)
     {
         if (forbiddenPackages.Length + forbiddenProjects.Length == 0
@@ -58,7 +58,7 @@ public static class GraphQueries
         var matches = ImmutableArray.CreateBuilder<(string Pattern, DependencyNode Node)>();
         foreach (var node in graph.Nodes)
         {
-            ImmutableArray<string> patterns = node.Kind switch
+            EquatableArray<string> patterns = node.Kind switch
             {
                 "package" => forbiddenPackages,
                 "project" => forbiddenProjects,
@@ -95,7 +95,7 @@ public static class GraphQueries
                 node.ProjectPath.Replace('\\', '/'),
                 ignoreCase: ignoreProjectPathCase));
 
-    private static Dictionary<string, DependencyNode> IndexNodes(ImmutableArray<DependencyNode> nodes)
+    private static Dictionary<string, DependencyNode> IndexNodes(EquatableArray<DependencyNode> nodes)
     {
         var map = new Dictionary<string, DependencyNode>(StringComparer.OrdinalIgnoreCase);
         foreach (var node in nodes)
@@ -105,7 +105,7 @@ public static class GraphQueries
         return map;
     }
 
-    private static Dictionary<string, ImmutableArray<string>> IndexOutgoing(ImmutableArray<DependencyEdge> edges)
+    private static Dictionary<string, ImmutableArray<string>> IndexOutgoing(EquatableArray<DependencyEdge> edges)
     {
         var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var edge in edges)

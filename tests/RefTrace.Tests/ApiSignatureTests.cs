@@ -31,11 +31,12 @@ public sealed class ApiSignatureTests
     {
         var method = Read().Members.Single(m => m.Name == "Transform");
         CollectionAssert.AreEqual(new[] { "ref", "out", "in", "value", "value" }, method.Parameters.Select(p => p.Passing).ToArray());
-        Assert.AreEqual("System.Int32&", method.Parameters[0].Type);
-        Assert.AreEqual("System.String&", method.Parameters[1].Type);
-        Assert.IsTrue(method.Parameters[3].Optional);
-        Assert.AreEqual("42", method.Parameters[3].DefaultValue);
-        Assert.AreEqual("\"line\\nquote\\\"\"", method.Parameters[4].DefaultValue);
+        var parameters = method.Parameters.AsSpan();
+        Assert.AreEqual("System.Int32&", parameters[0].Type);
+        Assert.AreEqual("System.String&", parameters[1].Type);
+        Assert.IsTrue(parameters[3].Optional);
+        Assert.AreEqual("42", parameters[3].DefaultValue);
+        Assert.AreEqual("\"line\\nquote\\\"\"", parameters[4].DefaultValue);
         Assert.AreEqual("T[]", method.Type);
         Assert.Contains("ref System.Int32 value", method.Signature);
         Assert.Contains("out System.String text", method.Signature);
@@ -52,8 +53,9 @@ public sealed class ApiSignatureTests
     {
         var method = ReadByReferenceFixture(typeName).Members.Single(m => m.Name == "Inspect");
         const string modifier = " modreq(System.Runtime.InteropServices.InAttribute)";
-        Assert.AreEqual(new ApiParameter("input", "System.Int32&" + modifier, "in", false, null), method.Parameters[0]);
-        Assert.AreEqual(new ApiParameter("location", "System.Int32&" + modifier, "ref readonly", false, null), method.Parameters[1]);
+        var parameters = method.Parameters.AsSpan();
+        Assert.AreEqual(new ApiParameter("input", "System.Int32&" + modifier, "in", false, null), parameters[0]);
+        Assert.AreEqual(new ApiParameter("location", "System.Int32&" + modifier, "ref readonly", false, null), parameters[1]);
         Assert.AreEqual($"public {memberModifier} System.Void Inspect(in System.Int32{modifier} input, ref readonly System.Int32{modifier} location)", method.Signature);
     }
 

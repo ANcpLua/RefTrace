@@ -1,78 +1,32 @@
 using System.Collections.Immutable;
+using Fprog;
 
 namespace RefTrace.Core;
 
 [Fprog.FunctionalCore]
-public sealed class PackageIdentity(
-    string package,
-    string version,
-    string source,
-    string sha256,
-    string framework,
-    ImmutableArray<string> frameworks)
+public sealed record PackageIdentity(string Package, string Version, string Source, string Sha256,
+    string Framework, EquatableArray<string> Frameworks)
 {
-    public string Package { get; } = package;
-    public string Version { get; } = version;
-    public string Source { get; } = source;
-    public string Sha256 { get; } = sha256;
-    public string Framework { get; } = framework;
-    public ImmutableArray<string> Frameworks { get; } = frameworks;
     public string? Published { get; init; }
     public bool? Listed { get; init; }
 }
 
 [Fprog.FunctionalCore]
-public sealed class PackageAssembly(
-    string path,
-    AssemblyIdentity identity,
-    string? targetFramework,
-    string? informationalVersion,
-    bool isReferenceAssembly,
-    ImmutableArray<ApiType> types)
+public sealed record PackageAssembly(string Path, AssemblyIdentity Identity, string? TargetFramework,
+    string? InformationalVersion, bool IsReferenceAssembly, EquatableArray<ApiType> Types)
 {
-    public string Path { get; } = path;
-    public AssemblyIdentity Identity { get; } = identity;
-    public string? TargetFramework { get; } = targetFramework;
-    public string? InformationalVersion { get; } = informationalVersion;
-    public bool IsReferenceAssembly { get; } = isReferenceAssembly;
-    public ImmutableArray<ApiType> Types { get; } = types;
     public string? ReferencedBy { get; init; }
 }
 
 [Fprog.FunctionalCore]
-public sealed class PackageApiReport(PackageIdentity package, ImmutableArray<PackageAssembly> assemblies)
-{
-    public PackageIdentity Package { get; } = package;
-    public ImmutableArray<PackageAssembly> Assemblies { get; } = assemblies;
-}
+public sealed record PackageApiReport(PackageIdentity Package, EquatableArray<PackageAssembly> Assemblies);
 
 [Fprog.FunctionalCore]
-public sealed class ApiTypeChange(
-    string name,
-    string change,
-    string? before,
-    string? after,
-    ImmutableArray<string> removed,
-    ImmutableArray<string> added)
-{
-    public string Name { get; } = name;
-    public string Change { get; } = change;
-    public string? Before { get; } = before;
-    public string? After { get; } = after;
-    public ImmutableArray<string> Removed { get; } = removed;
-    public ImmutableArray<string> Added { get; } = added;
-}
+public sealed record ApiTypeChange(string Name, string Change, string? Before, string? After,
+    EquatableArray<string> Removed, EquatableArray<string> Added);
 
 [Fprog.FunctionalCore]
-public sealed class PackageApiChangeReport(
-    PackageIdentity before,
-    PackageIdentity after,
-    ImmutableArray<ApiTypeChange> types)
-{
-    public PackageIdentity Before { get; } = before;
-    public PackageIdentity After { get; } = after;
-    public ImmutableArray<ApiTypeChange> Types { get; } = types;
-}
+public sealed record PackageApiChangeReport(PackageIdentity Before, PackageIdentity After, EquatableArray<ApiTypeChange> Types);
 
 [Fprog.FunctionalCore]
 public static class ApiText
@@ -125,7 +79,7 @@ public static class ApiText
 [Fprog.FunctionalCore]
 public static class ApiComparison
 {
-    public static ImmutableArray<ApiTypeChange> Compare(ImmutableArray<PackageAssembly> before, ImmutableArray<PackageAssembly> after)
+    public static EquatableArray<ApiTypeChange> Compare(EquatableArray<PackageAssembly> before, EquatableArray<PackageAssembly> after)
     {
         var older = Index(before);
         var newer = Index(after);
@@ -164,7 +118,7 @@ public static class ApiComparison
             inheritedObsolete ? null : member.Obsolete, inheritedObsolete ? null : member.ObsoleteIsError) + member.Signature;
     }).ToImmutableArray();
 
-    private static ImmutableSortedDictionary<string, ApiType> Index(ImmutableArray<PackageAssembly> assemblies)
+    private static ImmutableSortedDictionary<string, ApiType> Index(EquatableArray<PackageAssembly> assemblies)
     {
         var all = assemblies.SelectMany(static assembly => assembly.Types.Select(type => (Assembly: assembly.Identity.Name, Type: type))).ToImmutableArray();
         var repeated = all.GroupBy(static item => item.Type.Name, StringComparer.Ordinal)

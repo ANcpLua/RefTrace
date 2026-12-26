@@ -40,11 +40,10 @@ public sealed class GraphQueriesTests
     public void Explain_CycleAndShorterRoute_TerminatesWithShortestPath()
     {
         var baseGraph = Fixtures.Read();
-        var graph = new DependencyGraph(
-            baseGraph.SourcePath, baseGraph.ProjectPath, baseGraph.Target, baseGraph.Framework, baseGraph.RuntimeIdentifier,
-            baseGraph.RootId, baseGraph.Nodes,
-            [.. baseGraph.Edges, new DependencyEdge("Beta", "Alpha", "2.0.0"), new DependencyEdge(baseGraph.RootId, "Beta", "3.0.0")],
-            baseGraph.UnresolvedDeclarations) { AnalyzerAssetsRecorded = baseGraph.AnalyzerAssetsRecorded };
+        var graph = baseGraph with
+        {
+            Edges = [.. baseGraph.Edges, new DependencyEdge("Beta", "Alpha", "2.0.0"), new DependencyEdge(baseGraph.RootId, "Beta", "3.0.0")]
+        };
         var trace = GraphQueries.Explain(graph, "Beta");
         string[] expected = ["$project", "Beta"];
         CollectionAssert.AreEqual(expected, trace.Path.Select(n => n.Id).ToArray());
@@ -63,9 +62,9 @@ public sealed class GraphQueriesTests
     {
         var report = CheckOk(Fixtures.Read(), ["be*"], []);
         Assert.IsFalse(report.Passed);
-        Assert.HasCount(1, report.Violations);
-        Assert.AreEqual("Beta", report.Violations[0].Dependency.Id);
-        Assert.HasCount(4, report.Violations[0].Path);
+        var violation = report.Violations.Single();
+        Assert.AreEqual("Beta", violation.Dependency.Id);
+        Assert.HasCount(4, violation.Path);
     }
 
     [TestMethod]
@@ -75,15 +74,14 @@ public sealed class GraphQueriesTests
         var root = baseGraph.Nodes.Single(n => n.Id == baseGraph.RootId);
         var alpha = baseGraph.Nodes.Single(n => n.Id == "Alpha");
         var beta = baseGraph.Nodes.Single(n => n.Id == "Beta");
-        var isolated = new DependencyNode("Isolated", alpha.Version, alpha.Kind, alpha.ProjectPath, alpha.CompileAssets, alpha.RuntimeAssets, alpha.AnalyzerAssets);
-        var zeta = new DependencyNode("Zeta", alpha.Version, alpha.Kind, alpha.ProjectPath, alpha.CompileAssets, alpha.RuntimeAssets, alpha.AnalyzerAssets);
-        var graph = new DependencyGraph(
-            baseGraph.SourcePath, baseGraph.ProjectPath, baseGraph.Target, baseGraph.Framework, baseGraph.RuntimeIdentifier,
-            baseGraph.RootId,
-            [root, alpha, beta, isolated, zeta],
-            [new(root.Id, "Zeta", ""), new(root.Id, "Alpha", ""), new("Zeta", "Beta", ""),
-                new("ALPHA", "beta", ""), new("Beta", "Alpha", "")],
-            baseGraph.UnresolvedDeclarations) { AnalyzerAssetsRecorded = baseGraph.AnalyzerAssetsRecorded };
+        var isolated = alpha with { Id = "Isolated" };
+        var zeta = alpha with { Id = "Zeta" };
+        var graph = baseGraph with
+        {
+            Nodes = [root, alpha, beta, isolated, zeta],
+            Edges = [new(root.Id, "Zeta", ""), new(root.Id, "Alpha", ""), new("Zeta", "Beta", ""),
+                new("ALPHA", "beta", ""), new("Beta", "Alpha", "")]
+        };
 
         var report = CheckOk(graph, ["*", "b*"], []);
 
@@ -124,11 +122,18 @@ public sealed class GraphQueriesTests
     public void Check_MissingRulesOrUncertainDirectDependencies_RefusesSuccess()
     {
         Assert.AreEqual("invalid-argument", CheckError(Fixtures.Read(), [], []).Code);
-        var baseGraph = Fixtures.Read();
-        var graph = new DependencyGraph(
-            baseGraph.SourcePath, baseGraph.ProjectPath, baseGraph.Target, baseGraph.Framework, baseGraph.RuntimeIdentifier,
-            baseGraph.RootId, baseGraph.Nodes, baseGraph.Edges, ["Pruned >= 1.0.0"]) { AnalyzerAssetsRecorded = baseGraph.AnalyzerAssetsRecorded };
+        var graph = Fixtures.Read() with { UnresolvedDeclarations = ["Pruned >= 1.0.0"] };
         Assert.AreEqual("inconclusive-policy", CheckError(graph, ["Pruned"], []).Code);
+    }
+
+    [TestMethod]
+    public void ModelRecords_UseValueEqualityAcrossEquatableArrays()
+    {
+        var first = Fixtures.Read();
+        var second = Fixtures.Read();
+        Assert.AreEqual(first, second);
+        Assert.AreEqual(first.GetHashCode(), second.GetHashCode());
+        Assert.AreNotEqual(first, first with { UnresolvedDeclarations = ["Extra >= 1.0.0"] });
     }
 
     [TestMethod]

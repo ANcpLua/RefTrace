@@ -260,11 +260,11 @@ internal static class TerminalRenderer
         console.WriteLine();
     }
 
-    private static void Path(IAnsiConsole console, IReadOnlyList<DependencyNode> path)
+    private static void Path(IAnsiConsole console, Fprog.EquatableArray<DependencyNode> path)
     {
-        if (path.Count == 0) { Note(console, "No recorded path."); return; }
+        if (path.IsEmpty) { Note(console, "No recorded path."); return; }
         static string Label(DependencyNode node) => node.Kind == "root" ? node.ProjectPath ?? node.Id : $"{node.Id}/{node.Version}";
-        var tree = new Tree(Text(Label(path[0])));
+        var tree = new Tree(Text(Label(path.AsSpan()[0])));
         TreeNode? current = null;
         foreach (var node in path.Skip(1))
             current = current is null ? tree.AddNode(Text(Label(node))) : current.AddNode(Text(Label(node)));
