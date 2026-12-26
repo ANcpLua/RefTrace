@@ -12,10 +12,12 @@ since 0.17.0 (R6, R7 and R9; 2026-12-10).
   not your changes, so the `ref` skill's advice to use the installed or pinned `ref` doesn't apply here.
 - `dotnet-tools.json` pins only InspectCode (`jb`). Don't add RefTrace to it: every release would need a
   manual commit to raise the pin, and `dotnet tool run ref` would start that release instead of your changes.
-- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests and `make warnings`
+- Gate: `make check` runs the Release build, the .NET tests, the Python tooling tests, `make warnings`
   (`build`, `tools`, then `ref warnings RefTrace.slnx --gate -c Release --rider-only` of the working tree
   after `build` compiled Release with warnings-as-errors and `EnforceCodeStyleInBuild=true` from
-  `ANcpLua.NET.Sdk`), run from a copy in `artifacts/warnings-tool`. A test run
+  `ANcpLua.NET.Sdk`), run from a copy in `artifacts/warnings-tool`, and `make purity` (the tool
+  it just built runs `effects RefTrace.Model.dll --pure` over the whole assembly, and `git grep` finds no
+  `"FP0901` in a tracked `*.cs` file). `ANcpLua.Fprog.Analyzers` checks the `[Fprog.FunctionalCore]` types already in the build. A test run
   that makes no progress for five minutes names the tests still running and ends (`tests/RefTrace.Tests/testconfig.json`).
 - Warnings: since 2026-12-13 (0.23.1) `Directory.Build.props` names `<Sdk Name="ANcpLua.NET.Sdk" />` once and
   `global.json` pins its version under `msbuild-sdks`. It brings the build defaults, the shared rule set, ANcpLua.Ward

@@ -4,5 +4,9 @@
     <RootNamespace>RefTrace.Core</RootNamespace>
     <IsPackable>false</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
+    <DefineConstants>$(DefineConstants);FPROG_TYPES</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ANcpLua.Fprog.Analyzers" PrivateAssets="all" />
+  </ItemGroup>
 </Project>

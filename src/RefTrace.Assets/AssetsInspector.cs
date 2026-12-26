@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using NuGet.Frameworks;
 using NuGet.ProjectModel;
 
@@ -53,17 +54,20 @@ public static class AssetsInspector
             libraries.TryAdd(Key(entry.Name, entry.Version.ToNormalizedString()), entry);
         }
         var packageAssets = new Dictionary<string, PackageAssetInfo>(StringComparer.OrdinalIgnoreCase);
+        var seenLibraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootId };
 
         foreach (var library in selected.Libraries.OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(library.Name) || library.Version is null)
                 throw new InspectionException("invalid-artifact", $"A library in target '{selected.Name}' has no valid name or version.");
+            if (!seenLibraries.Add(library.Name))
+                throw new InspectionException("invalid-artifact", $"Target '{selected.Name}' records dependency '{library.Name}' more than once.", sourcePath);
             var version = library.Version.ToNormalizedString();
             libraries.TryGetValue(Key(library.Name, version), out var metadata);
             var kind = library.Type ?? metadata?.Type ?? "unknown";
-            var compile = library.CompileTimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray();
-            var runtime = library.RuntimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray();
-            var analyzers = analyzersRecorded ? library.AnalyzerAssets.Select(a => a.Path).Order(StringComparer.Ordinal).ToArray() : null;
+            var compile = library.CompileTimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToImmutableArray();
+            var runtime = library.RuntimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToImmutableArray();
+            ImmutableArray<string>? analyzers = analyzersRecorded ? library.AnalyzerAssets.Select(a => a.Path).Order(StringComparer.Ordinal).ToImmutableArray() : null;
             nodes.Add(new DependencyNode(
                 library.Name, version, kind,
                 kind == "project" ? metadata?.MSBuildProject ?? metadata?.Path : null,
@@ -75,7 +79,7 @@ public static class AssetsInspector
                         && path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
                         && !IsPlaceholder(path))
                     .Order(StringComparer.Ordinal)
-                    .ToArray();
+                    .ToImmutableArray();
                 packageAssets[library.Name] = new(
                     library.Name,
                     version,
@@ -122,12 +126,12 @@ public static class AssetsInspector
 
         var graph = new DependencyGraph(sourcePath, projectPath, selected.Name, framework,
             string.IsNullOrEmpty(selected.RuntimeIdentifier) ? null : selected.RuntimeIdentifier,
-            rootId, nodes.ToArray(), edges.OrderBy(e => e.From, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(e => e.To, StringComparer.OrdinalIgnoreCase).ToArray(),
-            unresolved.Order(StringComparer.OrdinalIgnoreCase).ToArray()) { AnalyzerAssetsRecorded = analyzersRecorded };
+            rootId, [.. nodes], edges.OrderBy(e => e.From, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(e => e.To, StringComparer.OrdinalIgnoreCase).ToImmutableArray(),
+            unresolved.Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray()) { AnalyzerAssetsRecorded = analyzersRecorded };
         var folders = file.PackageFolders.Select(folder => folder.Path).Where(path => !string.IsNullOrWhiteSpace(path))
-            .Distinct(StringComparer.Ordinal).ToArray();
-        return new(graph, folders, packageAssets);
+            .Distinct(StringComparer.Ordinal).ToImmutableArray();
+        return new(graph, folders, packageAssets.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase));
     }
 
     private static LockFileTarget SelectTarget(LockFile file, string sourcePath, string? target, string? runtimeIdentifier)
@@ -160,11 +164,11 @@ public static class AssetsInspector
             || (!string.IsNullOrEmpty(target.TargetAlias)
                 && string.Equals(target.TargetAlias, selection, StringComparison.OrdinalIgnoreCase));
 
-    private static string[] NonPlaceholders(IEnumerable<string> paths)
+    private static ImmutableArray<string> NonPlaceholders(IEnumerable<string> paths)
         => paths.Where(path => !string.IsNullOrWhiteSpace(path) && !IsPlaceholder(path))
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
-            .ToArray();
+            .ToImmutableArray();
 
     private static bool IsPlaceholder(string path)
         => path.EndsWith("/_._", StringComparison.Ordinal) || path.EndsWith("\\_._", StringComparison.Ordinal)

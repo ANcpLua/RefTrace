@@ -28,13 +28,13 @@ public sealed class LanguageMetadataTests
         {
             var union = Type(report, name);
             Assert.AreEqual("struct", union.Kind, name);
-            CollectionAssert.AreEqual(new[] { Namespace + "Approved", Namespace + "Declined" }, union.UnionCases!.ToArray(), name);
+            CollectionAssert.AreEqual(new[] { Namespace + "Approved", Namespace + "Declined" }, union.UnionCases!.Value.ToArray(), name);
             // The declared union's Value getter implements IUnion.Value and is final, not virtual.
             Assert.AreEqual("public System.Object Value { get:public; }", union.Members.Single(m => m.Name == "Value").Signature, name);
         }
         Assert.IsNull(Type(report, "Approved").UnionCases);
         // An in parameter is still the value type.
-        CollectionAssert.AreEqual(new[] { "System.Int32", "System.String" }, Type(report, "Measurement").UnionCases!.ToArray());
+        CollectionAssert.AreEqual(new[] { "System.Int32", "System.String" }, Type(report, "Measurement").UnionCases!.Value.ToArray());
     }
 
     [TestMethod]
@@ -42,7 +42,7 @@ public sealed class LanguageMetadataTests
     [DataRow("Outcomes`1+Result`1", new[] { "TInner" })]
     public void Union_ProviderCasesComeFromEligibleFactories(string name, string[] expectedCases)
     {
-        CollectionAssert.AreEqual(expectedCases, Type(Read(), name).UnionCases!.ToArray());
+        CollectionAssert.AreEqual(expectedCases, Type(Read(), name).UnionCases!.Value.ToArray());
     }
 
     [TestMethod]
@@ -51,7 +51,7 @@ public sealed class LanguageMetadataTests
         var report = Read();
         var shape = Type(report, "Shape");
         CollectionAssert.AreEqual(new[] { "closed" }, shape.Modifiers.ToArray());
-        CollectionAssert.AreEqual(new[] { Namespace + "Circle", Namespace + "Polygon" }, shape.ClosedDerivedTypes!.ToArray());
+        CollectionAssert.AreEqual(new[] { Namespace + "Circle", Namespace + "Polygon" }, shape.ClosedDerivedTypes!.Value.ToArray());
         var polygon = Type(report, "Polygon");
         Assert.IsEmpty(polygon.Modifiers);
         Assert.IsNull(polygon.ClosedDerivedTypes);
@@ -82,8 +82,8 @@ public sealed class LanguageMetadataTests
         // A generic block shows its own type parameter and constraint, not the grouping type's $T0.
         var generic = Type(report, "ListExtensions").Members.Single(m => m is { Name: "FirstOrNull", Kind: "property" });
         Assert.AreEqual("T", generic.Type);
-        Assert.AreEqual("T", generic.ExtensionGenericParameters!.Single().Name);
-        CollectionAssert.AreEqual(new[] { "class" }, generic.ExtensionGenericParameters!.Single().Constraints.ToArray());
+        Assert.AreEqual("T", generic.ExtensionGenericParameters!.Value.Single().Name);
+        CollectionAssert.AreEqual(new[] { "class" }, generic.ExtensionGenericParameters!.Value.Single().Constraints.ToArray());
         Assert.StartsWith("extension<T>(System.Collections.Generic.List`1<T> list) where T : class public T FirstOrNull", generic.Signature);
     }
 

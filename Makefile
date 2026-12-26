@@ -1,7 +1,7 @@
 DOTNET ?= dotnet
 UV ?= uv
 
-.PHONY: check restore build test audit audit-catalog audit-test tools warnings pack
+.PHONY: check restore build test audit audit-catalog audit-test tools warnings purity pack
 build: restore
 	$(DOTNET) build RefTrace.slnx -c Release --no-restore "-bl:artifacts/build-{}.binlog"
 restore:
@@ -23,6 +23,9 @@ tools:
 warnings: build tools
 	@set -eu; rm -rf artifacts/warnings-tool; cp -R artifacts/bin/RefTrace.Cli/release artifacts/warnings-tool; \
 	$(DOTNET) artifacts/warnings-tool/RefTrace.Cli.dll warnings RefTrace.slnx --gate -c Release --rider-only
-check: test audit-test warnings
+purity: build
+	$(DOTNET) artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll effects artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure
+	@rc=0; git grep -n '"FP0901' -- '*.cs' || rc=$$?; test "$$rc" -eq 1
+check: test audit-test warnings purity
 pack:
 	$(DOTNET) pack src/RefTrace.Cli -c Release -o artifacts/packages "-bl:artifacts/pack-{}.binlog"

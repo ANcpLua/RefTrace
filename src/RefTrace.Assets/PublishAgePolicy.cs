@@ -44,7 +44,7 @@ public sealed class PublishAgePolicy
         var items = new MinPublishAgeExceptionsProvider(settings).GetMinPublishAgeExceptionItems();
         // NuGet accepts whole hours up to TimeSpan.MaxValue (256204778), which fits an int.
         return new(new PublishAgeSetting(source, configured?.Name, (int)(configured?.MinPublishAge.TotalHours ?? 0),
-                items.Select(item => item.Pattern).ToArray(), settings.GetConfigFilePaths().ToArray()),
+                [.. items.Select(item => item.Pattern)], [.. settings.GetConfigFilePaths()]),
             new MinPublishAgeExceptions(items));
     }
 

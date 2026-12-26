@@ -403,7 +403,7 @@ public static partial class UnusedInspector
         // 2. Transitive package closure (sole provider, same-family companion, or metapackage).
         var transitivePackages = ReachablePackagesFrom(graph, pkgAssets.Id);
         var reachableWithoutPkg = ReachableWithoutDirectEdge(graph, pkgAssets.Id);
-        var isMetapackage = pkgAssets.CompileAssets.Count == 0 && pkgAssets.RuntimeAssets.Count == 0;
+        var isMetapackage = pkgAssets.CompileAssets.IsEmpty && pkgAssets.RuntimeAssets.IsEmpty;
 
         foreach (var transitiveId in transitivePackages)
         {
@@ -453,7 +453,7 @@ public static partial class UnusedInspector
             return new NonCodePackageUsage("build-assets", $"GeneratePathProperty=true (Pkg{pkgAssets.Id.Replace('.', '_')})");
 
         // 4d. ContentFiles (source-only packages or bundled content).
-        if (!ExcludesAsset(excluded, included, "contentFiles") && pkgAssets.ContentFiles.Count > 0)
+        if (!ExcludesAsset(excluded, included, "contentFiles") && !pkgAssets.ContentFiles.IsEmpty)
             return new NonCodePackageUsage("content-files", pkgAssets.ContentFiles[0]);
 
         // 4e. Native / runtime-only packages (e.g. DuckDB.NET.Bindings.Full native libraries, or compile-less runtime providers).
@@ -461,7 +461,7 @@ public static partial class UnusedInspector
             return new NonCodePackageUsage("runtime-only", nativeAsset);
 
         if (!isGlobalRef
-            && ((pkgAssets.CompileAssets.Count == 0 && (pkgAssets.RuntimeAssets.Count > 0 || pkgAssets.RuntimeTargetAssets.Count > 0))
+            && ((pkgAssets.CompileAssets.IsEmpty && (!pkgAssets.RuntimeAssets.IsEmpty || !pkgAssets.RuntimeTargetAssets.IsEmpty))
                 || ExcludesAsset(excluded, included, "compile")))
         {
             var sample = pkgAssets.RuntimeAssets.FirstOrDefault() ?? pkgAssets.RuntimeTargetAssets.FirstOrDefault() ?? "runtime-only assets";
@@ -1671,8 +1671,8 @@ public static partial class UnusedInspector
         if (assets.Id.StartsWith("System.DirectoryServices", StringComparison.OrdinalIgnoreCase)
             && assets.RuntimeTargetAssets.Any(path => path.StartsWith("runtimes/win", StringComparison.OrdinalIgnoreCase)))
             return true;
-        if (assets.CompileAssets.Count == 0 && assets.RuntimeAssets.Count == 0
-            && assets.RuntimeTargetAssets.Count > 0
+        if (assets.CompileAssets.IsEmpty && assets.RuntimeAssets.IsEmpty
+            && !assets.RuntimeTargetAssets.IsEmpty
             && assets.RuntimeTargetAssets.All(path => path.StartsWith("runtimes/win", StringComparison.OrdinalIgnoreCase)))
             return true;
         return false;

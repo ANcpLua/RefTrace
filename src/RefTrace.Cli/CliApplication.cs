@@ -106,7 +106,11 @@ public static partial class CliApplication
         check.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "check", async () =>
         {
             var graph = await ReadGraphAsync(parse.GetValue(checkFile)!, parse.GetValue(checkTarget), token).ConfigureAwait(false);
-            var report = GraphQueries.Check(graph, parse.GetValue(packages) ?? [], parse.GetValue(projects) ?? []);
+            var report = GraphQueries.Check(graph, [.. parse.GetValue(packages) ?? []], [.. parse.GetValue(projects) ?? []], OperatingSystem.IsWindows()) switch
+            {
+                Fprog.Ok<PolicyReport> ok => ok.Value,
+                Fprog.Error<PolicyFailure> failure => throw new InspectionException(failure.Reason.Code, failure.Reason.Message),
+            };
             return (report, report.Passed ? 0 : 1, report.Passed
                 ? $"PASS: no forbidden dependencies in {report.Target}."
                 : string.Join(Environment.NewLine, report.Violations.Select(v =>

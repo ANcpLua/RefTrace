@@ -61,7 +61,7 @@ internal static class TerminalRenderer
                 break;
             case PolicyReport policy:
                 Evidence(console, policy.SourcePath, policy.Target);
-                console.Write(new Panel(Text(policy.Passed ? "PASS · no forbidden dependencies" : $"FAIL · {policy.Violations.Count} forbidden dependencies"))
+                console.Write(new Panel(Text(policy.Passed ? "PASS · no forbidden dependencies" : $"FAIL · {policy.Violations.Length} forbidden dependencies"))
                     .BorderColor(policy.Passed ? Color.Green : Color.Red));
                 foreach (var violation in policy.Violations)
                 {
@@ -69,7 +69,7 @@ internal static class TerminalRenderer
                     console.WriteLine();
                     Path(console, violation.Path);
                 }
-                if (policy.UnresolvedDependencies.Count != 0)
+                if (!policy.UnresolvedDependencies.IsEmpty)
                     Note(console, "Unresolved constraints outside these rules: " + string.Join(", ", policy.UnresolvedDependencies));
                 break;
             case AssemblyReport assembly:
@@ -90,7 +90,7 @@ internal static class TerminalRenderer
                     foreach (var item in assembly.AssemblyMetadata) metadata.AddRow(Text(item.Key), Text(item.Value ?? "null"));
                     console.Write(metadata);
                 }
-                if (assembly.DebugDirectoryKinds.Count != 0)
+                if (!assembly.DebugDirectoryKinds.IsEmpty)
                     Note(console, "Debug directory: " + string.Join(", ", assembly.DebugDirectoryKinds));
                 var references = Table("Static reference", "Assembly version");
                 foreach (var reference in assembly.References) references.AddRow(Text(reference.Name), Text(reference.Version));
@@ -104,9 +104,9 @@ internal static class TerminalRenderer
                         tree.AddNode(new Text("note: " + note, new Style(foreground: Color.Yellow)));
                     console.Write(tree);
                 }
-                if (assembly.ForwardedTypes.Count != 0)
+                if (!assembly.ForwardedTypes.IsEmpty)
                 {
-                    var forwarded = new Tree(Text($"Forwarded types ({assembly.ForwardedTypes.Count})"));
+                    var forwarded = new Tree(Text($"Forwarded types ({assembly.ForwardedTypes.Length})"));
                     foreach (var name in assembly.ForwardedTypes.Take(40)) forwarded.AddNode(Text(name));
                     console.Write(forwarded);
                 }

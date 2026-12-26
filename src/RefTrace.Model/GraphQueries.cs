@@ -1,78 +1,176 @@
+using System.Collections.Immutable;
 using System.IO.Enumeration;
+using Fprog;
 
 namespace RefTrace.Core;
 
+[Fprog.FunctionalCore]
+public sealed record PolicyFailure(string Code, string Message);
+
+[Fprog.FunctionalCore]
 public static class GraphQueries
 {
     public static DependencyTrace Explain(DependencyGraph graph, string dependency)
     {
-        var path = new DependencyPaths(graph).Find(dependency);
-        return new(dependency, path.Count != 0, path);
-    }
-
-    // One breadth-first search per graph query. Later matches resume from the existing frontier.
-    private sealed class DependencyPaths(DependencyGraph graph)
-    {
-        private readonly Dictionary<string, DependencyNode> _nodes = graph.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, string?> _previous = new(StringComparer.OrdinalIgnoreCase) { [graph.RootId] = null };
-        private readonly Queue<string> _pending = new([graph.RootId]);
-        private ILookup<string, DependencyEdge>? _outgoing;
-
-        public IReadOnlyList<DependencyNode> Find(string destination)
+        var nodes = IndexNodes(graph.Nodes);
+        if (!nodes.ContainsKey(dependency))
         {
-            if (!_nodes.ContainsKey(destination)) return [];
-            while (!_previous.ContainsKey(destination))
-            {
-                if (!_pending.TryDequeue(out var current)) return [];
-                _outgoing ??= graph.Edges.ToLookup(e => e.From, StringComparer.OrdinalIgnoreCase);
-                foreach (var edge in _outgoing[current].OrderBy(e => e.To, StringComparer.OrdinalIgnoreCase))
-                    if (_previous.TryAdd(edge.To, current)) _pending.Enqueue(edge.To);
-            }
-            var path = new List<DependencyNode>();
-            for (string? id = destination; id is not null; id = _previous[id])
-                path.Add(_nodes[id]);
-            path.Reverse();
-            return path.ToArray();
+            return new(dependency, false, []);
         }
+
+        var outgoing = IndexOutgoing(graph.Edges);
+        var (visited, previous) = BuildParents(graph.RootId, outgoing);
+        var path = TraceBack(dependency, nodes, visited, previous);
+        return new(dependency, !path.IsEmpty, path);
     }
 
-    public static PolicyReport Check(DependencyGraph graph,
-        IReadOnlyList<string> forbiddenPackages, IReadOnlyList<string> forbiddenProjects)
+    public static Result<PolicyReport, PolicyFailure> Check(
+        DependencyGraph graph,
+        ImmutableArray<string> forbiddenPackages,
+        ImmutableArray<string> forbiddenProjects,
+        bool ignoreProjectPathCase)
     {
-        if (forbiddenPackages.Count + forbiddenProjects.Count == 0
+        if (forbiddenPackages.Length + forbiddenProjects.Length == 0
             || forbiddenPackages.Concat(forbiddenProjects).Any(string.IsNullOrWhiteSpace))
-            throw new InspectionException("invalid-argument", "Specify at least one nonempty --forbid-package or --forbid-project pattern.");
-        if (graph.UnresolvedDeclarations.Count != 0)
-            throw new InspectionException("inconclusive-policy", "Cannot certify dependency isolation: some declared dependencies are absent from the selected target (possibly pruned). Inspect unresolvedDeclarations first.");
-        var unresolved = graph.Nodes.Where(n => n.Kind == "unresolved").Select(n => n.Id)
-            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        {
+            return new Error<PolicyFailure>(new("invalid-argument",
+                "Specify at least one nonempty --forbid-package or --forbid-project pattern."));
+        }
+
+        if (!graph.UnresolvedDeclarations.IsEmpty)
+        {
+            return new Error<PolicyFailure>(new("inconclusive-policy",
+                "Cannot certify dependency isolation: some declared dependencies are absent from the selected target (possibly pruned). Inspect unresolvedDeclarations first."));
+        }
+
+        var unresolved = graph.Nodes
+            .Where(static n => n.Kind == "unresolved")
+            .Select(static n => n.Id)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToImmutableArray();
         if (unresolved.Any(id => forbiddenPackages.Concat(forbiddenProjects)
             .Any(pattern => FileSystemName.MatchesSimpleExpression(pattern, id, ignoreCase: true))))
-            throw new InspectionException("inconclusive-policy", "A forbidden pattern matches an unresolved dependency constraint. No pass/fail conclusion can be drawn for that dependency.");
+        {
+            return new Error<PolicyFailure>(new("inconclusive-policy",
+                "A forbidden pattern matches an unresolved dependency constraint. No pass/fail conclusion can be drawn for that dependency."));
+        }
 
-        var violations = new List<PolicyViolation>();
-        DependencyPaths? paths = null;
+        var matches = ImmutableArray.CreateBuilder<(string Pattern, DependencyNode Node)>();
         foreach (var node in graph.Nodes)
         {
-            var patterns = node.Kind switch
+            ImmutableArray<string> patterns = node.Kind switch
             {
                 "package" => forbiddenPackages,
                 "project" => forbiddenProjects,
-                _ => []
+                _ => [],
             };
-            foreach (var pattern in patterns)
+            foreach (var pattern in patterns.Where(pattern => MatchesNode(node, pattern, ignoreProjectPathCase)))
             {
-                var matches = FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true);
-                if (!matches && node is { Kind: "project", ProjectPath: not null })
-                    matches = FileSystemName.MatchesSimpleExpression(pattern.Replace('\\', '/'),
-                        node.ProjectPath.Replace('\\', '/'), ignoreCase: OperatingSystem.IsWindows());
-                if (matches)
+                matches.Add((pattern, node));
+            }
+        }
+
+        if (matches.Count == 0)
+        {
+            return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, true, [], unresolved));
+        }
+
+        var nodes = IndexNodes(graph.Nodes);
+        var outgoing = IndexOutgoing(graph.Edges);
+        var (visited, previous) = BuildParents(graph.RootId, outgoing);
+        var violations = ImmutableArray.CreateBuilder<PolicyViolation>(matches.Count);
+        foreach (var (pattern, node) in matches)
+        {
+            violations.Add(new(pattern, node, TraceBack(node.Id, nodes, visited, previous)));
+        }
+
+        return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, false, violations.ToImmutable(), unresolved));
+    }
+
+    private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase) =>
+        FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true)
+        || (node is { Kind: "project", ProjectPath: not null }
+            && FileSystemName.MatchesSimpleExpression(
+                pattern.Replace('\\', '/'),
+                node.ProjectPath.Replace('\\', '/'),
+                ignoreCase: ignoreProjectPathCase));
+
+    private static Dictionary<string, DependencyNode> IndexNodes(ImmutableArray<DependencyNode> nodes)
+    {
+        var map = new Dictionary<string, DependencyNode>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in nodes)
+        {
+            map[node.Id] = node;
+        }
+        return map;
+    }
+
+    private static Dictionary<string, ImmutableArray<string>> IndexOutgoing(ImmutableArray<DependencyEdge> edges)
+    {
+        var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var edge in edges)
+        {
+            if (!grouped.TryGetValue(edge.From, out var targets))
+            {
+                targets = [];
+                grouped[edge.From] = targets;
+            }
+            targets.Add(edge.To);
+        }
+
+        var map = new Dictionary<string, ImmutableArray<string>>(grouped.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (from, targets) in grouped)
+        {
+            map[from] = [.. targets.Order(StringComparer.OrdinalIgnoreCase)];
+        }
+        return map;
+    }
+
+    private static (HashSet<string> Visited, Dictionary<string, string> Previous) BuildParents(
+        string rootId,
+        Dictionary<string, ImmutableArray<string>> outgoing)
+    {
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootId };
+        var previous = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Queue<string>();
+        pending.Enqueue(rootId);
+
+        while (pending.TryDequeue(out var current))
+        {
+            if (!outgoing.TryGetValue(current, out var targets)) continue;
+            foreach (var target in targets)
+            {
+                if (visited.Add(target))
                 {
-                    paths ??= new DependencyPaths(graph);
-                    violations.Add(new(pattern, node, paths.Find(node.Id)));
+                    previous[target] = current;
+                    pending.Enqueue(target);
                 }
             }
         }
-        return new(graph.SourcePath, graph.Target, violations.Count == 0, violations.ToArray(), unresolved);
+
+        return (visited, previous);
+    }
+
+    private static ImmutableArray<DependencyNode> TraceBack(
+        string destination,
+        Dictionary<string, DependencyNode> nodes,
+        HashSet<string> visited,
+        Dictionary<string, string> previous)
+    {
+        if (!visited.Contains(destination)) return [];
+
+        var reversed = new List<DependencyNode>();
+        var current = destination;
+        while (true)
+        {
+            if (nodes.TryGetValue(current, out var node))
+            {
+                reversed.Add(node);
+            }
+            if (!previous.TryGetValue(current, out var parent)) break;
+            current = parent;
+        }
+        reversed.Reverse();
+        return [.. reversed];
     }
 }

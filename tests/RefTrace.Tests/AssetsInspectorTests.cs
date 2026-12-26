@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Fprog;
 using RefTrace.Core;
 
 namespace RefTrace.Tests;
@@ -41,9 +42,9 @@ public sealed class AssetsInspectorTests
         CollectionAssert.AreEqual(new[]
         {
             "analyzers/dotnet/roslyn4.8/cs/Alpha.Analyzers.dll", "analyzers/dotnet/roslyn5.0/cs/Alpha.Analyzers.dll"
-        }, alpha.AnalyzerAssets!.ToArray());
+        }, alpha.AnalyzerAssets!.Value.ToArray());
         CollectionAssert.AreEqual(new[] { "ref/net10.0/Alpha.dll" }, alpha.CompileAssets.ToArray());
-        Assert.IsEmpty(graph.Nodes.Single(n => n.Id == "Beta").AnalyzerAssets!);
+        Assert.IsEmpty(graph.Nodes.Single(n => n.Id == "Beta").AnalyzerAssets!.Value);
     }
 
     [TestMethod]
@@ -57,7 +58,7 @@ public sealed class AssetsInspectorTests
         var analyzer = graph.Nodes.Single(n => n.Id == "Meziantou.Analyzer");
         Assert.IsEmpty(analyzer.CompileAssets);
         Assert.IsEmpty(analyzer.RuntimeAssets);
-        Assert.IsTrue(analyzer.AnalyzerAssets!.Any(path => path.StartsWith("analyzers/dotnet/", StringComparison.Ordinal)
+        Assert.IsTrue(analyzer.AnalyzerAssets!.Value.Any(path => path.StartsWith("analyzers/dotnet/", StringComparison.Ordinal)
             && path.EndsWith("/cs/Meziantou.Analyzer.dll", StringComparison.Ordinal)));
     }
 
@@ -138,7 +139,8 @@ public sealed class AssetsInspectorTests
         var graph = Fixtures.Read(json);
         Assert.HasCount(1, graph.Nodes);
         Assert.IsEmpty(graph.Edges);
-        Assert.IsTrue(GraphQueries.Check(graph, ["Anything"], []).Passed);
+        var check = GraphQueries.Check(graph, ["Anything"], [], ignoreProjectPathCase: false);
+        Assert.IsTrue(check is Ok<PolicyReport> { Value.Passed: true });
     }
 
     [TestMethod]
@@ -157,5 +159,29 @@ public sealed class AssetsInspectorTests
             """;
         var graph = Fixtures.Read(json);
         Assert.HasCount(2, graph.Nodes);
+    }
+
+    [TestMethod]
+    public void Read_DuplicatePackageVersionsInTarget_RejectsAsInvalidArtifact()
+    {
+        const string json = """
+            {
+              "version": 3,
+              "targets": {
+                "net10.0": {
+                  "Alpha/1.0.0": { "type": "package" },
+                  "Alpha/2.0.0": { "type": "package" }
+                }
+              },
+              "libraries": {
+                "Alpha/1.0.0": { "type": "package", "path": "alpha/1.0.0", "files": [] },
+                "Alpha/2.0.0": { "type": "package", "path": "alpha/2.0.0", "files": [] }
+              },
+              "projectFileDependencyGroups": { "net10.0": ["Alpha >= 1.0.0"] }
+            }
+            """;
+        var error = Assert.ThrowsExactly<InspectionException>(() => Fixtures.Read(json));
+        Assert.AreEqual("invalid-artifact", error.Code);
+        StringAssert.Contains(error.Message, "Alpha");
     }
 }

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using RefTrace.Core;
 
@@ -9,8 +10,8 @@ public sealed class ReleaseCatalogTests
     [TestMethod]
     public void ReleaseDecision_DefaultCannotMasqueradeAsAValidChoice()
     {
-        Assert.ThrowsExactly<InvalidOperationException>(() => _ = default(ReleaseDecision).Version);
-        Assert.ThrowsExactly<InvalidOperationException>(() => _ = default(ReleaseDecision).Reason);
+        Assert.ThrowsExactly<SwitchExpressionException>(() => _ = default(ReleaseDecision).Version);
+        Assert.ThrowsExactly<SwitchExpressionException>(() => _ = default(ReleaseDecision).Reason);
     }
 
     [TestMethod]

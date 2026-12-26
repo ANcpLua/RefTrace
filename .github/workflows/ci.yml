@@ -117,6 +117,15 @@ jobs:
       - name: Build
         if: needs.changes.outputs.code == 'true'
         run: dotnet build RefTrace.slnx --configuration Release "-bl:artifacts/build-{}.binlog"
+      - name: Check RefTrace.Model purity
+        if: needs.changes.outputs.code == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll effects artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure
+          rc=0
+          git grep -n '"FP0901' -- '*.cs' || rc=$?
+          test "$rc" -eq 1
       - name: Test
         if: needs.changes.outputs.code == 'true'
         # A hang ends after five minutes without progress and names the tests still running

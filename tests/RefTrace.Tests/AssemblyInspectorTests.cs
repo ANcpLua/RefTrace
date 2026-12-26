@@ -143,7 +143,7 @@ public sealed class AssemblyInspectorTests
         pe.Serialize(image);
         using var stream = new MemoryStream(image.ToArray());
         var report = AssemblyInspector.Read(stream, "ScopeFixture.dll", "Fixture.Outcome");
-        CollectionAssert.AreEqual(new[] { "System.String" }, report.Types.Single().UnionCases!.ToArray());
+        CollectionAssert.AreEqual(new[] { "System.String" }, report.Types.Single().UnionCases!.Value.ToArray());
 
         void AddFactory(EntityHandle scope, PrimitiveTypeCode parameter)
         {
