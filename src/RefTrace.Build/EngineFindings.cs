@@ -217,37 +217,37 @@ public static partial class InspectCodeSarif
         }
         using (document)
         {
-            if (Child(document.RootElement, "runs") is not { ValueKind: JsonValueKind.Array } runs || runs.GetArrayLength() == 0)
+            if (SolutionFolder.Child(document.RootElement, "runs") is not { ValueKind: JsonValueKind.Array } runs || runs.GetArrayLength() == 0)
                 throw new InspectionException("invalid-artifact", "InspectCode's report contains no SARIF run.");
             List<EngineFinding> findings = [];
             var toolName = "";
             foreach (var run in runs.EnumerateArray())
             {
-                if (Child(run, "results") is not { ValueKind: JsonValueKind.Array } results)
+                if (SolutionFolder.Child(run, "results") is not { ValueKind: JsonValueKind.Array } results)
                     throw new InspectionException("invalid-artifact", "InspectCode's report contains a run without results.");
-                if (Items(Child(run, "invocations")).Any(invocation => Child(invocation, "executionSuccessful") is { ValueKind: JsonValueKind.False }))
+                if (SolutionFolder.Items(SolutionFolder.Child(run, "invocations")).Any(invocation => SolutionFolder.Child(invocation, "executionSuccessful") is { ValueKind: JsonValueKind.False }))
                     throw new InspectionException("inspection-failed", "InspectCode's report records an unsuccessful run.");
-                var driver = Child(Child(run, "tool"), "driver");
-                if (toolName.Length == 0) toolName = Text(Child(driver, "fullName"));
+                var driver = SolutionFolder.Child(SolutionFolder.Child(run, "tool"), "driver");
+                if (toolName.Length == 0) toolName = Text(SolutionFolder.Child(driver, "fullName"));
                 Dictionary<string, string> bases = new(StringComparer.Ordinal);
-                if (Child(run, "originalUriBaseIds") is { ValueKind: JsonValueKind.Object } baseIds)
+                if (SolutionFolder.Child(run, "originalUriBaseIds") is { ValueKind: JsonValueKind.Object } baseIds)
                     foreach (var item in baseIds.EnumerateObject())
-                        bases[item.Name] = LocalPath(Text(Child(item.Value, "uri")));
+                        bases[item.Name] = LocalPath(Text(SolutionFolder.Child(item.Value, "uri")));
                 Dictionary<string, (string Help, string Category, string Level)> rules = new(StringComparer.Ordinal);
-                foreach (var rule in Items(Child(driver, "rules")))
+                foreach (var rule in SolutionFolder.Items(SolutionFolder.Child(driver, "rules")))
                 {
                     // A rule can belong to one category per language; keep the C# one when there is one.
-                    var categories = Items(Child(rule, "relationships"))
-                        .Select(relationship => Text(Child(Child(relationship, "target"), "id")))
+                    var categories = SolutionFolder.Items(SolutionFolder.Child(rule, "relationships"))
+                        .Select(relationship => Text(SolutionFolder.Child(SolutionFolder.Child(relationship, "target"), "id")))
                         .Where(category => category.Length != 0).ToArray();
                     var category = categories.FirstOrDefault(c => c.StartsWith("CSHARP.", StringComparison.Ordinal))
                         ?? categories.FirstOrDefault() ?? "";
-                    rules[Text(Child(rule, "id"))] = (Text(Child(rule, "helpUri")), category,
-                        Text(Child(Child(rule, "defaultConfiguration"), "level")));
+                    rules[Text(SolutionFolder.Child(rule, "id"))] = (Text(SolutionFolder.Child(rule, "helpUri")), category,
+                        Text(SolutionFolder.Child(SolutionFolder.Child(rule, "defaultConfiguration"), "level")));
                 }
                 foreach (var result in results.EnumerateArray())
                 {
-                    var ruleId = Text(Child(result, "ruleId"));
+                    var ruleId = Text(SolutionFolder.Child(result, "ruleId"));
                     var (kind, code) = DiagnosticSources.RiderKind(ruleId);
                     (string Help, string Category, string Level) rule = rules.GetValueOrDefault(ruleId, ("", "", ""));
                     // Rider names six compiler warnings as inspections of its own, such as UnusedVariable.Compiler
@@ -255,18 +255,18 @@ public static partial class InspectCodeSarif
                     if (kind == "inspection" && rule.Category.EndsWith(".CompilerWarnings", StringComparison.Ordinal)
                         && CompilerPage().Match(rule.Help) is { Success: true } page)
                         (kind, code) = ("compiler", "CS" + page.Groups[1].Value);
-                    var location = Child(Items(Child(result, "locations")).FirstOrDefault(), "physicalLocation");
-                    var artifact = Child(location, "artifactLocation");
-                    var uri = LocalPath(Text(Child(artifact, "uri")));
+                    var location = SolutionFolder.Child(SolutionFolder.Items(SolutionFolder.Child(result, "locations")).FirstOrDefault(), "physicalLocation");
+                    var artifact = SolutionFolder.Child(location, "artifactLocation");
+                    var uri = LocalPath(Text(SolutionFolder.Child(artifact, "uri")));
                     var path = "";
                     if (uri.Length != 0)
                     {
-                        var baseDirectory = bases.TryGetValue(Text(Child(artifact, "uriBaseId")), out var known) && known.Length != 0 ? known : root;
+                        var baseDirectory = bases.TryGetValue(Text(SolutionFolder.Child(artifact, "uriBaseId")), out var known) && known.Length != 0 ? known : root;
                         path = DiagnosticSources.Relative(uri, root, baseDirectory);
                     }
                     findings.Add(new EngineFinding(Level(result, rule.Level), code, path,
-                        Child(Child(location, "region"), "startLine") is { ValueKind: JsonValueKind.Number } line && line.TryGetInt32(out var number) ? number : 0,
-                        Text(Child(Child(result, "message"), "text")))
+                        SolutionFolder.Child(SolutionFolder.Child(location, "region"), "startLine") is { ValueKind: JsonValueKind.Number } line && line.TryGetInt32(out var number) ? number : 0,
+                        Text(SolutionFolder.Child(SolutionFolder.Child(result, "message"), "text")))
                     {
                         Help = rule.Help,
                         Category = rule.Category.StartsWith("CSHARP.", StringComparison.Ordinal) ? rule.Category["CSHARP.".Length..] : rule.Category,
@@ -281,8 +281,8 @@ public static partial class InspectCodeSarif
     // SARIF 2.1.0, 3.27.10: a result without a level takes its rule's default, and one that is no failure has none.
     private static string Level(JsonElement result, string ruleDefault)
     {
-        if (Text(Child(result, "level")) is { Length: not 0 } level) return level;
-        if (Text(Child(result, "kind")) is { Length: not 0 } kind && kind != "fail") return "none";
+        if (Text(SolutionFolder.Child(result, "level")) is { Length: not 0 } level) return level;
+        if (Text(SolutionFolder.Child(result, "kind")) is { Length: not 0 } kind && kind != "fail") return "none";
         return ruleDefault.Length == 0 ? "warning" : ruleDefault;
     }
 
@@ -293,12 +293,6 @@ public static partial class InspectCodeSarif
         => uri.StartsWith("file:", StringComparison.OrdinalIgnoreCase) && Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile
             ? parsed.LocalPath
             : Uri.UnescapeDataString(uri);
-
-    private static JsonElement? Child(JsonElement? element, string name)
-        => element is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(name, out var child) ? child : null;
-
-    private static IEnumerable<JsonElement> Items(JsonElement? element)
-        => element is { ValueKind: JsonValueKind.Array } value ? value.EnumerateArray().ToArray() : [];
 
     private static string Text(JsonElement? element)
         => element is { ValueKind: JsonValueKind.String } value ? value.GetString() ?? "" : "";

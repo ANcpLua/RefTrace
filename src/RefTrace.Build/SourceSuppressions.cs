@@ -251,17 +251,40 @@ public static partial class SourceSuppressions
     // statement runs to its `;`.
     private static int StatementEnd(CSharpText file, int offset)
     {
+        var tokens = file.Tokens;
+        var low = 0;
+        var high = tokens.Count;
+        while (low < high)
+        {
+            var mid = low + ((high - low) / 2);
+            if (tokens[mid].Start < offset) low = mid + 1;
+            else high = mid;
+        }
         var depth = 0;
         var assigned = false;
-        foreach (var token in file.Tokens.Where(token => token.Start >= offset))
+        for (var i = low; i < tokens.Count; i++)
         {
-            if (depth == 0 && token.Is('=')) assigned = true;
+            var token = tokens[i];
+            if (depth == 0 && token.Is('=') && IsAssignmentOrLambda(tokens, i)) assigned = true;
             if (depth == 0 && (token.Is(';') || (token.Is('{') && !assigned))) return token.Line;
             if (token.Is('(') || token.Is('[') || token.Is('{')) depth++;
             else if (token.Is(')') || token.Is(']') || token.Is('}'))
                 if (--depth < 0) return token.Line;
         }
         return file.LineCount;
+    }
+
+    // Distinguishes assignment/lambda operators (`=`, `=>`, `+=`, `<<=`, `>>=`, `>>>=`, ...) from comparisons (`==`, `!=`, `<=`, `>=`).
+    private static bool IsAssignmentOrLambda(List<CSharpToken> tokens, int index)
+    {
+        if (index + 1 < tokens.Count && tokens[index + 1].Is('=')) return false;
+        if (index > 0)
+        {
+            var prev = tokens[index - 1];
+            if (prev.Is('=') || prev.Is('!')) return false;
+            if ((prev.Is('<') || prev.Is('>')) && (index < 2 || !tokens[index - 2].Is(prev.Text[0]))) return false;
+        }
+        return true;
     }
 
     // The qualified name of the namespace and types around each token, and each type declaration's lines.
@@ -372,6 +395,13 @@ public static partial class SourceSuppressions
             {
                 var (name, next) = QualifiedName(tokens, position);
                 if (name.Length == 0) break;
+                // Optional generic type arguments on C# 11+ attributes, e.g. `[MyGeneric<int>, SuppressMessage(...)]`.
+                if (next < close && tokens[next].Is('<'))
+                {
+                    var end = Matching(tokens, next, '<', '>');
+                    if (end < 0 || end > close) break;
+                    next = end + 1;
+                }
                 List<List<CSharpToken>> arguments = [];
                 if (next < close && tokens[next].Is('('))
                 {

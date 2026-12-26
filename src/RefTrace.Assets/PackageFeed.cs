@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using NuGet.Frameworks;
@@ -23,10 +24,11 @@ public sealed record PackageContents(string Id, string Version, string Sha256, s
 
 // Reads a NuGet V3 source: the service index names the registration resource, the registration lists each
 // version with its listed flag, publish date and package URL.
-public sealed class PackageFeed : IDisposable
+public sealed partial class PackageFeed : IDisposable
 {
     public const string NuGetOrg = "https://api.nuget.org/v3/index.json";
     internal const int MaxBytes = 256 * 1024 * 1024;
+    private const int MaxPackageIdLength = 100;
 
     private static readonly string[] RegistrationTypes =
         ["RegistrationsBaseUrl/3.6.0", "RegistrationsBaseUrl/Versioned", "RegistrationsBaseUrl/3.4.0", "RegistrationsBaseUrl"];
@@ -54,6 +56,8 @@ public sealed class PackageFeed : IDisposable
 
     public async Task<IReadOnlyList<PackageRelease>> ReleasesAsync(string source, string id, CancellationToken token)
     {
+        if (string.IsNullOrEmpty(id) || id.Length > MaxPackageIdLength || !ValidPackageId().IsMatch(id))
+            throw new InspectionException("invalid-argument", $"'{id}' is not a valid NuGet package ID.", id);
         string? registration = null;
         using (var index = await JsonAsync(source, token).ConfigureAwait(false))
         {
@@ -113,7 +117,13 @@ public sealed class PackageFeed : IDisposable
 
     public async Task<PackageFile> DownloadAsync(PackageRelease release, CancellationToken token)
     {
-        var bytes = await SendAsync(release.ContentUrl, content => content.ReadAsByteArrayAsync(token), token).ConfigureAwait(false);
+        var bytes = await SendAsync(release.ContentUrl, async content =>
+        {
+            var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            await using var lifetime = stream.ConfigureAwait(false);
+            return await PackageArchive.ReadBoundedAsync(stream, content.Headers.ContentLength ?? 0, MaxBytes,
+                release.ContentUrl, release.ContentUrl, token).ConfigureAwait(false);
+        }, token).ConfigureAwait(false);
         return new(release.ContentUrl, bytes, release.Published, release.Listed);
     }
 
@@ -144,7 +154,9 @@ public sealed class PackageFeed : IDisposable
         {
             var stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
             await using var lifetime = stream.ConfigureAwait(false);
-            return await JsonDocument.ParseAsync(stream, cancellationToken: token).ConfigureAwait(false);
+            var bytes = await PackageArchive.ReadBoundedAsync(stream, content.Headers.ContentLength ?? 0, MaxBytes,
+                url, url, token).ConfigureAwait(false);
+            return JsonDocument.Parse(bytes);
         }, token, notFound);
 
     private async Task<T> SendAsync<T>(string url, Func<HttpContent, Task<T>> read, CancellationToken token,
@@ -156,7 +168,7 @@ public sealed class PackageFeed : IDisposable
         {
             try
             {
-                using var response = await _client.GetAsync(address, token).ConfigureAwait(false);
+                using var response = await _client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.NotFound && notFound is not null) throw notFound();
                 var busy = response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway
                     or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
@@ -174,12 +186,15 @@ public sealed class PackageFeed : IDisposable
             {
                 throw new InspectionException("feed-unavailable", "The package source could not be read: " + exception.Message, url);
             }
-            catch (TaskCanceledException) when (!token.IsCancellationRequested)
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
             {
                 throw new InspectionException("timeout", "The package source did not answer in time.", url);
             }
         }
     }
+
+    [GeneratedRegex(@"^\w+(?:[_.-]\w+)*$", RegexOptions.CultureInvariant)]
+    private static partial Regex ValidPackageId();
 }
 
 public static class PackageArchive
@@ -249,7 +264,7 @@ public static class PackageArchive
                 try
                 {
                     using var stream = buildFile.Open();
-                    document = XDocument.Load(stream);
+                    document = LoadXml(stream);
                 }
                 catch (XmlException)
                 {
@@ -274,7 +289,7 @@ public static class PackageArchive
         try
         {
             using var stream = spec.Open();
-            var metadata = XDocument.Load(stream).Root?.Elements().FirstOrDefault(element => element.Name.LocalName == "metadata");
+            var metadata = LoadXml(stream).Root?.Elements().FirstOrDefault(element => element.Name.LocalName == "metadata");
             var id = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "id")?.Value;
             var version = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "version")?.Value;
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(version))
@@ -295,6 +310,12 @@ public static class PackageArchive
         return ReadBounded(stream, entry.Length, PackageFeed.MaxBytes, entry.FullName, source);
     }
 
+    private static XDocument LoadXml(Stream stream)
+    {
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        return XDocument.Load(reader);
+    }
+
     internal static byte[] ReadBounded(Stream stream, long declaredLength, int maxBytes, string entryName, string source)
     {
         if (declaredLength < 0 || declaredLength > maxBytes)
@@ -309,6 +330,24 @@ public static class PackageArchive
             if (total > maxBytes)
                 throw new InspectionException("invalid-artifact", $"'{entryName}' is larger than 256 MiB.", source);
             buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+
+    internal static async Task<byte[]> ReadBoundedAsync(Stream stream, long declaredLength, int maxBytes, string entryName, string source, CancellationToken token)
+    {
+        if (declaredLength < 0 || declaredLength > maxBytes)
+            throw new InspectionException("invalid-artifact", $"'{entryName}' has an invalid or oversized length (max 256 MiB).", source);
+        using var buffer = new MemoryStream((int)Math.Min(declaredLength, 1024 * 1024));
+        var chunk = new byte[81920];
+        long total = 0;
+        int read;
+        while ((read = await stream.ReadAsync(chunk, token).ConfigureAwait(false)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InspectionException("invalid-artifact", $"'{entryName}' is larger than 256 MiB.", source);
+            await buffer.WriteAsync(chunk.AsMemory(0, read), token).ConfigureAwait(false);
         }
         return buffer.ToArray();
     }

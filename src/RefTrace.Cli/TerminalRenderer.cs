@@ -202,6 +202,8 @@ internal static class TerminalRenderer
                 foreach (var diagnostic in audit.Diagnostics.Take(40))
                     diagnostics.AddRow(Text(diagnostic.Severity), Text(diagnostic.Code), Text(diagnostic.Text));
                 if (audit.Diagnostics.Count != 0) console.Write(diagnostics);
+                if (audit.Diagnostics.Count > 40)
+                    Note(console, $"Showing the first 40 of {audit.Diagnostics.Count} diagnostics; use --json for all.");
                 Note(console, $"Full diagnostics: {audit.Diagnostics.Count}; log: {audit.LogPath}");
                 if (audit.BinlogPath is not null) Note(console, "MSBuild binary log: " + audit.BinlogPath);
                 foreach (var limit in audit.Limitations) Note(console, limit);
@@ -212,6 +214,8 @@ internal static class TerminalRenderer
                     reviewTable.AddRow(Text(package.Package), Text(package.Current), Text(package.Selected ?? "unknown"), Text(package.Status),
                         Text(package.PublishAge is { } age ? age.Result + (age.AgeHours is { } hours ? $" ({hours.ToString(CultureInfo.InvariantCulture)} h)" : "") : ""));
                 console.Write(reviewTable);
+                foreach (var package in review.Packages.Where(p => !string.IsNullOrWhiteSpace(p.Error)))
+                    Note(console, $"{package.Package} {package.Current}: {CliText.OneLine(package.Error!)}");
                 Note(console, $"{review.PackageCount} packages; {review.UpdateCount} newer candidates; {review.YoungerThanMinimumCount} younger than the minimum publish age; {review.FailureCount} incomplete.");
                 Note(console, CliApplication.DescribeMinimumPublishAge(review.MinimumPublishAge));
                 Note(console, "Evidence: " + review.ReportPath);

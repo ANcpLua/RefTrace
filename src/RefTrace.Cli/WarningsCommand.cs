@@ -37,23 +37,15 @@ public static partial class CliApplication
         command.Options.Add(riderOnly);
         command.Options.Add(configuration);
         // The text report is made for agents to read: the terminal view and --plain print the same lines.
-        command.SetAction(async (parse, token) =>
+        command.SetAction((parse, token) => ExecuteTextAsync(parse.GetValue(json), "warnings", async () =>
         {
-            var asJson = parse.GetValue(json);
-            try
-            {
-                var options = new WarningsOptions(parse.GetValue(solution)!, parse.GetValue(files) ?? [],
-                    parse.GetValue(gate), parse.GetValue(all), parse.GetValue(configuration), parse.GetValue(riderOnly));
-                var resolvedHost = host is null ? new MachineHost { Progress = error }
-                    : host.Progress is null ? host with { Progress = error } : host;
-                var report = await WarningsInspector.RunAsync(options, resolvedHost, token).ConfigureAwait(false);
-                if (asJson) WriteJson(output, "warnings", report);
-                else await output.WriteAsync((WarningsText.Render(report) + "\n").AsMemory(), token).ConfigureAwait(false);
-                return report.Verdict == "pass" ? 0 : 1;
-            }
-            catch (OperationCanceledException exception) { return Error(exception, asJson, output, error, plain: true); }
-            catch (Exception exception) when (IsInputError(exception)) { return Error(exception, asJson, output, error, plain: true); }
-        });
+            var options = new WarningsOptions(parse.GetValue(solution)!, parse.GetValue(files) ?? [],
+                parse.GetValue(gate), parse.GetValue(all), parse.GetValue(configuration), parse.GetValue(riderOnly));
+            var resolvedHost = host is null ? new MachineHost { Progress = error }
+                : host.Progress is null ? host with { Progress = error } : host;
+            var report = await WarningsInspector.RunAsync(options, resolvedHost, token).ConfigureAwait(false);
+            return (report, report.Verdict == "pass" ? 0 : 1);
+        }, WarningsText.Render, output, error, token));
         root.Subcommands.Add(command);
     }
 }
@@ -72,16 +64,16 @@ internal static class WarningsText
         var notRun = build.NotRun;
         List<string> lines =
         [
-            $"ref warnings{(report.Gate ? " --gate" : "")}{(notRun is null ? "" : " " + notRun)}  {Path.GetRelativePath(Path.GetDirectoryName(report.Root) ?? report.Root, report.Solution).Replace('\\', '/')}",
+            $"ref warnings{(report.Gate ? " --gate" : "")}{(notRun is null ? "" : " " + notRun)}  {CliText.ShownSolution(report.Root, report.Solution)}",
             build is { Succeeded: { } succeeded, Errors: { } errors, Warnings: { } warnings } && report.Seconds.Build is { } rebuild
-                ? $"  dotnet build       {Counts(errors, warnings, null)}  ({built}, build {(succeeded ? "succeeded" : "failed")}, {Time(rebuild)})"
+                ? $"  dotnet build       {Counts(errors, warnings, null)}  ({built}, build {(succeeded ? "succeeded" : "failed")}, {CliText.Time(rebuild)})"
                 : $"  dotnet build       not run ({notRun}): this report has none of the build's warnings and errors  ({built}, build in place succeeded)",
-            $"  Rider inspections  {Counts(rider.Errors, rider.Warnings, report.Gate ? null : rider.Suggestions)}  ({rider.Tool}, {jb}, {Time(report.Seconds.Rider)})",
+            $"  Rider inspections  {Counts(rider.Errors, rider.Warnings, report.Gate ? null : rider.Suggestions)}  ({rider.Tool}, {jb}, {CliText.Time(report.Seconds.Rider)})",
             $"  settings           Rider: .editorconfig and the team-shared .DotSettings layers, solution-wide analysis off; off: {string.Join(", ", rider.DisabledSettingsLayers)}"
         ];
         if (report.Files is { } files)
             lines.Add($"  files              {string.Join(", ", files)}  ·  built: {string.Join(", ", build.Targets)}");
-        lines.Add($"  time               {Time(report.Seconds.Total)} in all: restore {Time(report.Seconds.Restore)}, build in place {Time(report.Seconds.BuildInPlace)}, then {(notRun is null ? "the build and Rider side by side" : "Rider")}");
+        lines.Add($"  time               {CliText.Time(report.Seconds.Total)} in all: restore {CliText.Time(report.Seconds.Restore)}, build in place {CliText.Time(report.Seconds.BuildInPlace)}, then {(notRun is null ? "the build and Rider side by side" : "Rider")}");
         lines.AddRange(NoWarn(report));
         lines.AddRange(report.Notes.Select(note => "  " + note));
         if (report.Gate) lines.AddRange(report.Findings.OrderBy(finding => finding.Path, StringComparer.Ordinal).ThenBy(finding => finding.Line)
@@ -91,7 +83,7 @@ internal static class WarningsText
         // The verdict of a run without the rebuild is Rider's, and says so.
         var judged = notRun is null ? "" : $" from Rider; the build was not run ({notRun})";
         lines.Add(report.Verdict == "pass"
-            ? $"PASS  no warnings or errors{judged}" + (report.Suggestions == 0 ? "" : $"; {Plural(report.Suggestions, "suggestion")} listed, which do not fail")
+            ? $"PASS  no warnings or errors{judged}" + (report.Suggestions == 0 ? "" : $"; {CliText.Plural(report.Suggestions, "suggestion")} listed, which do not fail")
             : $"FAIL  {Counts(report.Errors, report.Warnings, null)}{judged}");
         return string.Join('\n', lines);
     }
@@ -121,11 +113,9 @@ internal static class WarningsText
     private static string Shown(NoWarnProject project)
         => project.Frameworks is null ? project.Path : $"{project.Path} ({string.Join(", ", project.Frameworks)} only)";
 
-    private static string Time(double seconds) => seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s";
-
     // One finding per line, for a gate's log: where, what, and who reports it.
     private static string GateLine(WarningFinding finding)
-        => $"{Place(finding)}: {finding.Level} {finding.Code}: {OneLine(finding.Message)}{Times(finding)}  [{finding.Where}; {finding.Source}]";
+        => $"{Place(finding)}: {finding.Level} {finding.Code}: {CliText.OneLine(finding.Message)}{Times(finding)}  [{finding.Where}; {finding.Source}]";
 
     private static void Groups(IReadOnlyList<WarningFinding> findings, List<string> lines)
     {
@@ -137,7 +127,7 @@ internal static class WarningsText
             // A task or a tool of the build can log a message without an ID.
             lines.Add($"{group.Key.Level,-8} {(group.Key.Code.Length == 0 ? "no ID" : group.Key.Code)} ({rows.Sum(finding => finding.Count)})  ·  {group.Key.Source}");
             var width = rows.Max(finding => Place(finding).Length);
-            lines.AddRange(rows.Select(finding => $"  {Place(finding).PadRight(width)}  {finding.Where,-13}  {OneLine(finding.Message)}{Times(finding)}"));
+            lines.AddRange(rows.Select(finding => $"  {Place(finding).PadRight(width)}  {finding.Where,-13}  {CliText.OneLine(finding.Message)}{Times(finding)}"));
             lines.AddRange(rows.Select(finding => finding.Note).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(note => "  " + note));
             lines.AddRange(rows.Select(finding => finding.Help).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Select(url => "  docs: " + url));
             var categories = rows.Select(finding => finding.RiderCategory).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -145,20 +135,10 @@ internal static class WarningsText
         }
     }
 
-    private static string Place(WarningFinding finding)
-        => finding.Path.Length == 0 ? "(no file)" : finding.Line == 0 ? finding.Path : $"{finding.Path}:{finding.Line}";
+    private static string Place(WarningFinding finding) => CliText.Place(finding.Path, finding.Line);
 
     private static string Times(WarningFinding finding) => finding.Count > 1 ? $" ({finding.Count}×)" : "";
 
-    private static string OneLine(string message)
-    {
-        var text = message.Trim();
-        var end = text.IndexOfAny(['\r', '\n']);
-        return end < 0 ? text : text[..end].TrimEnd() + " …";
-    }
-
     private static string Counts(int errors, int warnings, int? suggestions)
-        => $"{Plural(errors, "error")}, {Plural(warnings, "warning")}" + (suggestions is > 0 ? $", {Plural(suggestions.Value, "suggestion")}" : "");
-
-    private static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
+        => $"{CliText.Plural(errors, "error")}, {CliText.Plural(warnings, "warning")}" + (suggestions is > 0 ? $", {CliText.Plural(suggestions.Value, "suggestion")}" : "");
 }

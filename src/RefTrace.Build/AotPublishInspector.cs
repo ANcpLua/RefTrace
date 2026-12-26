@@ -30,7 +30,7 @@ public static partial class AotPublishInspector
             throw new InspectionException("invalid-argument", "Publish timeout must be greater than zero and at most 1800 seconds.");
         var workingDirectory = Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(project)!);
         var normalizedOutput = Path.TrimEndingDirectorySeparator(requestedOutput);
-        if (string.Equals(normalizedOutput, workingDirectory, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(normalizedOutput, workingDirectory, SolutionFolder.PathComparison))
             throw new InspectionException("invalid-argument", "Use a separate output directory, not the project's source directory.");
         var started = TimeProvider.System.GetUtcNow();
         var deadlineAt = started + timeout;
@@ -128,7 +128,7 @@ public static partial class AotPublishInspector
         var arguments = new List<string> { "msbuild", project, "-nologo", "-verbosity:quiet",
              "-getProperty:TargetFramework,TargetFrameworks,RuntimeIdentifier,PublishAot,PublishTrimmed,SelfContained,IsAotCompatible,IsTrimmable,NETCoreSdkVersion,RuntimeFrameworkVersion,ArtifactsPath,NoWarn,WarningsAsErrors,TreatWarningsAsErrors",
              "-p:Configuration=Release", $"-p:RuntimeIdentifier={rid}", "-p:PublishAot=true",
-             "-p:TreatWarningsAsErrors=true", $"-p:ArtifactsPath={artifacts}" };
+             "-p:TreatWarningsAsErrors=true", $"-p:ArtifactsPath={SolutionFolder.EscapeMsBuildProperty(artifacts)}" };
         if (!string.IsNullOrWhiteSpace(targetFramework)) arguments.Add($"-p:TargetFramework={targetFramework}");
         var result = await ProcessCapture.RunAsync(dotnet, arguments, directory, timeout, token).ConfigureAwait(false);
         return ParseEvaluation(result.Output, result.ExitCode, result.Error);
@@ -164,6 +164,6 @@ public static partial class AotPublishInspector
                 pair.Match.Groups["code"].Value, pair.Line.Trim()))
             .Distinct().ToArray();
 
-    [GeneratedRegex(@"(?:^|:\s*)(?<severity>warning|error)\s+(?<code>IL\d{4}|CS\d{4}|MSB\d{4}|NETSDK\d+|NU\d{4})\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:^|:\s*)(?<severity>warning|error)\s+(?<code>(?:IL|CS|BC|FS|CA|IDE|SYSLIB|MSB)\d{4}|NETSDK\d+|NU\d{4})\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiagnosticPattern();
 }

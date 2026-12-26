@@ -145,4 +145,13 @@ public sealed class GraphQueriesTests
         var unrelated = CheckOk(graph, ["Other.*"], []);
         CollectionAssert.AreEqual(new[] { "Beta" }, unrelated.UnresolvedDependencies.ToArray());
     }
+
+    [TestMethod]
+    public void Check_DuplicateIdenticalPatterns_DoNotEmitDuplicateViolations()
+    {
+        var report = CheckOk(Fixtures.Read(), ["be*", "be*"], []);
+        Assert.IsFalse(report.Passed);
+        var violation = Assert.ContainsSingle(report.Violations);
+        Assert.AreEqual("Beta", violation.Dependency.Id);
+    }
 }

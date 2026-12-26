@@ -17,20 +17,12 @@ public static partial class CliApplication
         command.Options.Add(solution);
         command.Options.Add(profile);
         command.Options.Add(configuration);
-        command.SetAction(async (parse, token) =>
+        command.SetAction((parse, token) => ExecuteTextAsync(parse.GetValue(json), "cleanup", async () =>
         {
-            var asJson = parse.GetValue(json);
-            try
-            {
-                var options = new CleanupOptions(parse.GetValue(files) ?? [], parse.GetValue(solution)!, parse.GetValue(profile), parse.GetValue(configuration));
-                var report = await CleanupInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
-                if (asJson) WriteJson(output, "cleanup", report);
-                else await output.WriteAsync((CleanupText.Render(report) + "\n").AsMemory(), token).ConfigureAwait(false);
-                return report.Verdict == "pass" ? 0 : 1;
-            }
-            catch (OperationCanceledException exception) { return Error(exception, asJson, output, error, plain: true); }
-            catch (Exception exception) when (IsInputError(exception)) { return Error(exception, asJson, output, error, plain: true); }
-        });
+            var options = new CleanupOptions(parse.GetValue(files) ?? [], parse.GetValue(solution)!, parse.GetValue(profile), parse.GetValue(configuration));
+            var report = await CleanupInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
+            return (report, report.Verdict == "pass" ? 0 : 1);
+        }, CleanupText.Render, output, error, token));
         root.Subcommands.Add(command);
     }
 }
@@ -42,7 +34,7 @@ internal static class CleanupText
         var jb = report.Origin == "tool-manifest" ? $"jb {report.PinnedVersion} pinned in {report.Manifest}" : "global jb";
         List<string> lines =
         [
-            $"ref cleanup  {Path.GetRelativePath(Path.GetDirectoryName(report.Root) ?? report.Root, report.Solution).Replace('\\', '/')}",
+            $"ref cleanup  {CliText.ShownSolution(report.Root, report.Solution)}",
             $"  jb cleanupcode     {report.Tool}, {jb}  ·  profile {report.Profile}",
             .. report.Files.Select(file => $"  {(file.Changed ? "changed" : "unchanged"),-9}  {file.Path}")
         ];
@@ -59,12 +51,10 @@ internal static class CleanupText
             lines.AddRange(report.OtherChanges.Select(path => "    " + path));
         }
         lines.Add("");
-        var counts = $"{Plural(changed.Length, "file")} changed, {report.Files.Count - changed.Length} unchanged";
+        var counts = $"{CliText.Plural(changed.Length, "file")} changed, {report.Files.Count - changed.Length} unchanged";
         lines.Add(report.Verdict == "pass"
             ? $"PASS  {counts}" + (report.WatchedOtherFiles ? "; no other file changed while jb ran" : "")
-            : $"FAIL  {Plural(report.OtherChanges.Count, "other file")} changed while jb ran; {counts}");
+            : $"FAIL  {CliText.Plural(report.OtherChanges.Count, "other file")} changed while jb ran; {counts}");
         return string.Join('\n', lines);
     }
-
-    private static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
 }

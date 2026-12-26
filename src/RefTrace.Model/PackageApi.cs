@@ -82,8 +82,9 @@ public static class ApiComparison
     public static EquatableArray<ApiTypeChange> Compare(EquatableArray<PackageAssembly> before, EquatableArray<PackageAssembly> after)
     {
         var repeated = RepeatedNames(before).Union(RepeatedNames(after));
-        var older = Index(before, repeated);
-        var newer = Index(after, repeated);
+        var repeatedByAssembly = RepeatedAssemblyKeys(before).Union(RepeatedAssemblyKeys(after));
+        var older = Index(before, repeated, repeatedByAssembly);
+        var newer = Index(after, repeated, repeatedByAssembly);
         var changes = ImmutableArray.CreateBuilder<ApiTypeChange>();
         foreach (var name in older.Keys.Union(newer.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
@@ -139,13 +140,27 @@ public static class ApiComparison
             .Select(static group => group.Key)
             .ToImmutableHashSet(StringComparer.Ordinal);
 
-    private static ImmutableSortedDictionary<string, ApiType> Index(EquatableArray<PackageAssembly> assemblies, ImmutableHashSet<string> repeated)
+    private static ImmutableHashSet<(string TypeName, string AssemblyName)> RepeatedAssemblyKeys(EquatableArray<PackageAssembly> assemblies)
+        => assemblies.SelectMany(static assembly => assembly.Types.Select(type => (type.Name, assembly.Identity.Name)))
+            .GroupBy(static pair => pair)
+            .Where(static group => group.Count() > 1)
+            .Select(static group => group.Key)
+            .ToImmutableHashSet();
+
+    private static ImmutableSortedDictionary<string, ApiType> Index(
+        EquatableArray<PackageAssembly> assemblies,
+        ImmutableHashSet<string> repeated,
+        ImmutableHashSet<(string TypeName, string AssemblyName)> repeatedByAssembly)
     {
         var index = ImmutableSortedDictionary.Create<string, ApiType>(StringComparer.Ordinal);
         foreach (var assembly in assemblies)
             foreach (var type in assembly.Types)
             {
-                var key = repeated.Contains(type.Name) ? $"{type.Name} ({assembly.Identity.Name})" : type.Name;
+                var key = repeatedByAssembly.Contains((type.Name, assembly.Identity.Name))
+                    ? $"{type.Name} ({assembly.Identity.Name}, {assembly.Path})"
+                    : repeated.Contains(type.Name)
+                        ? $"{type.Name} ({assembly.Identity.Name})"
+                        : type.Name;
                 if (!index.ContainsKey(key)) index = index.SetItem(key, type);
             }
         return index;

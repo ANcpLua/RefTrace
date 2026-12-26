@@ -34,8 +34,8 @@ public sealed class RuntimeObservationBuilder
     public void Assembly(int clr, long assembly, long domain, string name, bool rundown, bool unloaded = false)
     {
         var entry = Get(clr, assembly);
-        entry.Domain = domain;
-        entry.Name = name;
+        if (domain != 0 || entry.Domain == 0) entry.Domain = domain;
+        if (!string.IsNullOrEmpty(name)) entry.Name = name;
         entry.Rundown |= rundown;
         entry.Loaded |= !rundown && !unloaded;
         entry.Unloaded |= unloaded;

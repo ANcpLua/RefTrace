@@ -340,4 +340,32 @@ public sealed class UnusedUnitTests
         var selected = AssetsInspector.ReadTargetAssets(noRid, "/fixture/project.assets.json", "net11.0");
         Assert.AreEqual("osx-arm64", selected.Graph.RuntimeIdentifier);
     }
+
+    [TestMethod]
+    public void ConditionalAttributeScanner_HandlesTargetNamedAliasQualifierAndCollectionExpressions()
+    {
+        var aliasSource = Source("Alias.cs", """
+            using type = JetBrains.Annotations;
+            [type::PublicAPI]
+            public sealed class Exported { }
+            """);
+        var aliasMatch = ConditionalAttributeScanner.FindFirstMatch([aliasSource], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike);
+        Assert.IsNotNull(aliasMatch);
+        Assert.AreEqual("PublicAPI", aliasMatch.AttributeName);
+
+        var collectionExpressions = Source("Collections.cs", """
+            using JetBrains.Annotations;
+            public sealed class C
+            {
+                public object M(bool cond, int PublicAPI)
+                {
+                    int[] a = cond ? [PublicAPI] : [];
+                    int[][] b = [[PublicAPI]];
+                    int[][] c = new[] { [PublicAPI] };
+                    return (a, b, c);
+                }
+            }
+            """);
+        Assert.IsNull(ConditionalAttributeScanner.FindFirstMatch([collectionExpressions], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike));
+    }
 }

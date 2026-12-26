@@ -503,4 +503,15 @@ public sealed class OutdatedCommandTests(TestContext context)
         Assert.DoesNotContain("No package source lists JetBrains.ReSharper.GlobalTools 2026.3.2 yet", result.Output);
         Assert.Contains(".NET SDK  11.0.100+build1 -> 11.0.101 (patch)", result.Output);
     }
+
+    [TestMethod]
+    public async Task Sdk_TwoPartVersion_ComputesStepWithoutThrowing()
+    {
+        var machine = new Machine(context);
+        machine.Write("global.json", """{"sdk": {"version": "11.0"}}""");
+        machine.SdkIndex = """{"releases-index": [{"channel-version": "11.0", "latest-sdk": "11.0.101"}]}""";
+        var result = await RunAsync(machine);
+        Assert.AreEqual(1, result.Exit, result.Output + result.Error);
+        Assert.Contains(".NET SDK  11.0 -> 11.0.101 (feature band)", result.Output);
+    }
 }

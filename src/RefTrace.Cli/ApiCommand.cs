@@ -33,15 +33,18 @@ public static partial class CliApplication
                 using var feed = new PackageFeed(packageSource);
                 var reader = new PackageApiReader(feed, parse.GetValue(source)!, parse.GetValue(framework), parse.GetValue(type)!,
                     parse.GetValue(prerelease), token);
-                var current = await reader.ReadAsync(parse.GetValue(package)!, parse.GetValue(version)).ConfigureAwait(false);
+                var packageArg = parse.GetValue(package)!;
+                var current = await reader.ReadAsync(packageArg, parse.GetValue(version)).ConfigureAwait(false);
                 if (parse.GetValue(since) is not { } older)
                 {
                     if (asJson) WriteJson(output, "api", current);
                     else await output.WriteAsync((ApiMarkdown.Render(current) + "\n").AsMemory(), token).ConfigureAwait(false);
                     return 0;
                 }
-                var previous = await reader.ReadAsync(PackageApiReader.IsFile(older) ? older : parse.GetValue(package)!,
-                    PackageApiReader.IsFile(older) ? null : older).ConfigureAwait(false);
+                var olderIsFile = PackageApiReader.IsFile(older);
+                var olderPackage = olderIsFile ? older
+                    : PackageApiReader.IsFile(packageArg) ? current.Package.Package : packageArg;
+                var previous = await reader.ReadAsync(olderPackage, olderIsFile ? null : older).ConfigureAwait(false);
                 var changes = new PackageApiChangeReport(previous.Package, current.Package,
                     ApiComparison.Compare(previous.Assemblies, current.Assemblies));
                 if (asJson) WriteJson(output, "api-changes", changes);
@@ -147,9 +150,12 @@ internal static class ApiMarkdown
     internal static string Render(PackageApiChangeReport report)
     {
         var groups = new[] { ("added", "Added types"), ("removed", "Removed types"), ("changed", "Changed types") };
+        var heading = string.Equals(report.Before.Package, report.After.Package, StringComparison.OrdinalIgnoreCase)
+            ? $"# {report.After.Package} {report.Before.Version} to {report.After.Version}"
+            : $"# {report.Before.Package} {report.Before.Version} to {report.After.Package} {report.After.Version}";
         List<string> lines =
         [
-            $"# {report.After.Package} {report.Before.Version} to {report.After.Version}", "",
+            heading, "",
             "- Before: " + Describe(report.Before),
             "- After: " + Describe(report.After),
             "- Types: " + string.Join(", ", groups.Select(group => $"{report.Types.Count(type => type.Change == group.Item1).ToString(CultureInfo.InvariantCulture)} {group.Item1}")),

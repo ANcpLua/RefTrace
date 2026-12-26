@@ -108,6 +108,19 @@ public sealed class RuntimeInspectorTests(TestContext context)
     }
 
     [TestMethod]
+    public void Builder_UnloadWithEmptyName_PreservesRecordedIdentityAndDomain()
+    {
+        var builder = new RuntimeObservationBuilder();
+        builder.Assembly(1, 10, 42, "Demo, Version=1.0.0.0", false);
+        builder.Assembly(1, 10, 0, "", false, unloaded: true);
+        var observed = builder.Build(1, "target", 2, Start, Start, 0).Assemblies.Single();
+        Assert.AreEqual("Demo, Version=1.0.0.0", observed.FullName);
+        Assert.AreEqual(42L, observed.AppDomainId);
+        Assert.IsTrue(observed.LoadObserved);
+        Assert.IsTrue(observed.UnloadObserved);
+    }
+
+    [TestMethod]
     [Timeout(30000, CooperativeCancellation = true)]
     public async Task Capture_ControlledProcess_EnumeratesExistingAssembliesWithoutObserverDependencies()
     {

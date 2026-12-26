@@ -10,7 +10,7 @@ namespace RefTrace.Core;
 // rule to the one source the review queries and to nothing else.
 public sealed class PublishAgePolicy
 {
-    public const string NuGetOrg = "https://api.nuget.org/v3/index.json";
+    public const string NuGetOrg = PackageFeed.NuGetOrg;
 
     private readonly MinPublishAgeExceptions _exceptions;
 

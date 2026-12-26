@@ -75,7 +75,8 @@ class Cache:
                     raise AuditError(f"Response declares neither Content-Length nor chunked encoding; "
                                      f"a complete body cannot be told from a cut-off one: {url}")
                 if data[:2] == b"\x1f\x8b":
-                    data = gzip.decompress(data)
+                    with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+                        data = gz.read(MAX_DOWNLOAD + 1)
                 if len(data) > MAX_DOWNLOAD:
                     raise AuditError(f"Download exceeds 256 MiB: {url}")
                 with tempfile.NamedTemporaryFile(dir=self.root, delete=False) as temporary:

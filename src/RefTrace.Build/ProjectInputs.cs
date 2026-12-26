@@ -9,9 +9,6 @@ public sealed record ProjectInput(string? ProjectPath, string AssetsPath, string
 
 public static class ProjectInputs
 {
-    private static readonly HashSet<string> IgnoredDirectories =
-        [with(StringComparer.OrdinalIgnoreCase), ".git", ".vs", ".idea", ".venv", "node_modules", "bin", "obj", "artifacts"];
-
     public static IReadOnlyList<string> FindProjects(string input)
     {
         var path = Path.GetFullPath(input);
@@ -29,7 +26,7 @@ public static class ProjectInputs
         {
             files.AddRange(Directory.EnumerateFiles(directory).Where(IsProject));
             foreach (var child in Directory.EnumerateDirectories(directory))
-                if (!IgnoredDirectories.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
+                if (!SolutionFolder.SkippedDirectories.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
                     pending.Push(child);
         }
         return files.Order(StringComparer.Ordinal).ToArray();
@@ -58,7 +55,7 @@ public static class ProjectInputs
             ["msbuild", project, "-nologo", "-verbosity:quiet", "-getProperty:ProjectAssetsFile,MSBuildProjectExtensionsPath,NETCoreSdkVersion"],
             directory, TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
         if (evaluation.ExitCode != 0)
-            throw new InspectionException("evaluation-failed", evaluation.Error.Trim() + evaluation.Output.Trim(), project);
+            throw new InspectionException("evaluation-failed", CombineOutput(evaluation), project);
         using var document = JsonDocument.Parse(evaluation.Output);
         if (!document.RootElement.TryGetProperty("Properties", out var properties))
             throw new InspectionException("evaluation-failed", "MSBuild did not identify a restore assets file.", project);
@@ -93,7 +90,7 @@ public static class ProjectInputs
         if (!Directory.Exists(directory)) throw new InspectionException("directory-not-found", "SDK selection directory does not exist.", directory);
         if (File.Exists(Path.Combine(directory, "dotnet.dll")) && Directory.Exists(Path.Combine(directory, "Sdks"))) return directory;
         var version = await ProcessCapture.RunAsync("dotnet", ["--version"], directory, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
-        if (version.ExitCode != 0) throw new InspectionException("sdk-unavailable", version.Error.Trim() + version.Output.Trim(), directory);
+        if (version.ExitCode != 0) throw new InspectionException("sdk-unavailable", CombineOutput(version), directory);
         var installed = await ProcessCapture.RunAsync("dotnet", ["--list-sdks"], directory, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         var prefix = version.Output.Trim() + " [";
         var entries = installed.Output.Split('\n').Select(line => line.Trim()).Where(line => line.StartsWith(prefix, StringComparison.Ordinal) && line.EndsWith(']')).Distinct(StringComparer.Ordinal).ToArray();
@@ -108,10 +105,7 @@ public static class ProjectInputs
         XDocument document;
         try
         {
-            // From a stream: XmlReader reads a path as a URI, in which # and % have a meaning of their own.
-            using var stream = File.OpenRead(path);
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            document = XDocument.Load(reader, LoadOptions.SetLineInfo);
+            document = SolutionFolder.LoadXml(path, LoadOptions.SetLineInfo);
         }
         catch (XmlException error)
         {
@@ -147,6 +141,9 @@ public static class ProjectInputs
         }
         return projects.Order(StringComparer.Ordinal).ToArray();
     }
+
+    private static string CombineOutput(ProcessResult result)
+        => string.Join('\n', new[] { result.Error.Trim(), result.Output.Trim() }.Where(text => text.Length != 0));
 
     private static bool IsSolution(string path) => string.Equals(Path.GetExtension(path), ".slnx", StringComparison.OrdinalIgnoreCase);
     private static bool IsProject(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";

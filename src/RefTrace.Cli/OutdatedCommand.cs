@@ -14,20 +14,12 @@ public static partial class CliApplication
         command.Arguments.Add(solution);
         command.Options.Add(prerelease);
         // The text report is made for agents to read: the terminal view and --plain print the same lines.
-        command.SetAction(async (parse, token) =>
+        command.SetAction((parse, token) => ExecuteTextAsync(parse.GetValue(json), "outdated", async () =>
         {
-            var asJson = parse.GetValue(json);
-            try
-            {
-                var report = await OutdatedInspector.RunAsync(new(parse.GetValue(solution)!, parse.GetValue(prerelease)),
-                    host ?? new MachineHost(), token).ConfigureAwait(false);
-                if (asJson) WriteJson(output, "outdated", report);
-                else await output.WriteAsync((OutdatedText.Render(report) + "\n").AsMemory(), token).ConfigureAwait(false);
-                return report.Verdict switch { "pass" => 0, "fail" => 1, _ => 2 };
-            }
-            catch (OperationCanceledException exception) { return Error(exception, asJson, output, error, plain: true); }
-            catch (Exception exception) when (IsInputError(exception)) { return Error(exception, asJson, output, error, plain: true); }
-        });
+            var report = await OutdatedInspector.RunAsync(new(parse.GetValue(solution)!, parse.GetValue(prerelease)),
+                host ?? new MachineHost(), token).ConfigureAwait(false);
+            return (report, report.Verdict switch { "pass" => 0, "fail" => 1, _ => 2 });
+        }, OutdatedText.Render, output, error, token));
         root.Subcommands.Add(command);
     }
 }
@@ -38,7 +30,7 @@ internal static class OutdatedText
     {
         List<string> lines =
         [
-            $"ref outdated  {Path.GetRelativePath(Path.GetDirectoryName(report.Root) ?? report.Root, report.Solution).Replace('\\', '/')}",
+            $"ref outdated  {CliText.ShownSolution(report.Root, report.Solution)}",
             "  checked    packages (dotnet list package --outdated); local tools and global.json msbuild-sdks (dotnet package search); "
                 + "the global.json SDK (.NET release index)" + (report.Prerelease ? "; prereleases count for every version" : "")
         ];
@@ -55,8 +47,8 @@ internal static class OutdatedText
         var behind = report.Rider.Jb.Count(tool => tool.Update is not null);
         string[] found =
         [
-            report.Outdated.Count == 0 ? "" : Plural(report.Outdated.Count, "outdated version"),
-            report.UnreadManifests.Count == 0 ? "" : Plural(report.UnreadManifests.Count, "tool manifest") + " that dotnet never reads",
+            report.Outdated.Count == 0 ? "" : CliText.Plural(report.Outdated.Count, "outdated version"),
+            report.UnreadManifests.Count == 0 ? "" : CliText.Plural(report.UnreadManifests.Count, "tool manifest") + " that dotnet never reads",
             behind == 0 ? "" : $"{behind} jb older than Rider"
         ];
         var listed = string.Join(", ", found.Where(text => text.Length != 0));
@@ -64,7 +56,7 @@ internal static class OutdatedText
         {
             "pass" => "PASS  nothing is outdated",
             "fail" => "FAIL  " + listed,
-            _ => $"INCOMPLETE  {Plural(report.Problems.Count, "check")} could not run" + (listed.Length == 0 ? "" : "; found so far: " + listed)
+            _ => $"INCOMPLETE  {CliText.Plural(report.Problems.Count, "check")} could not run" + (listed.Length == 0 ? "" : "; found so far: " + listed)
         });
         return string.Join('\n', lines);
     }
@@ -98,6 +90,4 @@ internal static class OutdatedText
             ? $"{places.Count} projects: {string.Join(", ", places.Select(place => Path.GetFileNameWithoutExtension(place)))}"
             : $"{places.Count} places: {string.Join(", ", places)}";
     }
-
-    private static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
 }

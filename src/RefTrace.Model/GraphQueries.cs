@@ -55,13 +55,15 @@ public static class GraphQueries
                 "A forbidden pattern matches an unresolved dependency constraint. No pass/fail conclusion can be drawn for that dependency."));
         }
 
+        EquatableArray<string> distinctPackages = [.. forbiddenPackages.Distinct(StringComparer.Ordinal)];
+        EquatableArray<string> distinctProjects = [.. forbiddenProjects.Distinct(StringComparer.Ordinal)];
         var matches = ImmutableArray.CreateBuilder<(string Pattern, DependencyNode Node)>();
         foreach (var node in graph.Nodes)
         {
             EquatableArray<string> patterns = node.Kind switch
             {
-                "package" => forbiddenPackages,
-                "project" => forbiddenProjects,
+                "package" => distinctPackages,
+                "project" => distinctProjects,
                 _ => [],
             };
             foreach (var pattern in patterns.Where(pattern => MatchesNode(node, pattern, ignoreProjectPathCase)))
