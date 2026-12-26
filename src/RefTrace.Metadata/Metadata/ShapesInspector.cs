@@ -127,6 +127,9 @@ public static class ShapesInspector
         var typeInfos = new Dictionary<string, TypeShapeInfo>(StringComparer.Ordinal);
         var typeInfosByKey = new Dictionary<(string Assembly, string Type), TypeShapeInfo>();
         var explicitOverrides = new List<(MethodId Declared, MethodId Body)>();
+        var attributeConstructors = new HashSet<MethodId>();
+        var generatedTypes = new HashSet<(string Assembly, string Type)>();
+        var generatedAccessors = new HashSet<MethodId>();
         var registrations = new List<DiRegistration>();
         var gates = new List<GateCallSite>();
         var delegatedCallsByType = new Dictionary<string, Dictionary<string, HashSet<string>>>(StringComparer.Ordinal);
@@ -143,12 +146,24 @@ public static class ShapesInspector
             var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
             var sigTypes = new TypeArgSignatureProvider(names);
 
+            foreach (var caHandle in reader.CustomAttributes)
+            {
+                var ca = reader.GetCustomAttribute(caHandle);
+                if (CallGraphBuilder.TryResolveMethodId(reader, names, ca.Constructor, out var ctorId))
+                    attributeConstructors.Add(ctorId);
+            }
+
             foreach (var typeHandle in reader.TypeDefinitions)
             {
                 var typeDef = reader.GetTypeDefinition(typeHandle);
                 var rawName = names.Type(typeHandle);
                 var logical = MetadataOwners.LogicalDeclaredType(reader, names, typeHandle, stateMachines);
                 var isDeclared = logical == rawName;
+
+                if (HasGeneratedCodeInTypeChain(reader, names, typeHandle))
+                    generatedTypes.Add((names.AssemblyName, rawName));
+
+                CollectGeneratedAccessors(reader, names, typeDef, generatedAccessors);
 
                 if (isDeclared)
                 {
@@ -306,7 +321,8 @@ public static class ShapesInspector
         }
 
         // 1. Reachability & Unreachable private/internal methods.
-        var unreachable = ComputeUnreachable(graph, typeInfos, typeInfosByKey, explicitOverrides, registrations, entryPatterns, typeFilter);
+        var unreachable = ComputeUnreachable(graph, typeInfos, typeInfosByKey, explicitOverrides,
+            attributeConstructors, generatedTypes, generatedAccessors, registrations, entryPatterns, typeFilter);
 
         // 2. DI Captive Dependencies & Constructor Cycles.
         var (captive, ctorCycles) = AnalyzeDiWiring(typeInfos, registrations, typeFilter);
@@ -339,7 +355,7 @@ public static class ShapesInspector
 
         return new(graph.SourcePaths, graph.Assemblies, typesScanned, graph.MethodBodiesScanned,
             passed, failOnKinds, unreachable, orderedRegistrations, captive, ctorCycles, decorators, filteredGates,
-            ["Reachability traces static IL calls, delegate targets, static constructors, and virtual/interface overrides from entry points and externally accessible APIs; reflection or dynamic invocation is not proven absent.",
+            ["Reachability traces static IL calls, delegate targets, static constructors, custom attribute constructors, and virtual/interface overrides from entry points and externally accessible APIs; reflection or dynamic invocation is not proven absent.",
              "DI lifetime analysis inspects static constructor parameters and Add*/TryAdd* registrations present in the scanned assemblies; factory delegates and external registration assemblies are not resolved.",
              "Gate detection reports string literals (ldstr) loaded directly ahead of matching gate calls; dynamically computed keys are not evaluated."]);
     }
@@ -349,6 +365,9 @@ public static class ShapesInspector
         Dictionary<string, TypeShapeInfo> typeInfos,
         Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,
         IReadOnlyList<(MethodId Declared, MethodId Body)> explicitOverrides,
+        HashSet<MethodId> attributeConstructors,
+        HashSet<(string Assembly, string Type)> generatedTypes,
+        HashSet<MethodId> generatedAccessors,
         IReadOnlyList<DiRegistration> registrations,
         IReadOnlyList<string> entryPatterns,
         string? typeFilter)
@@ -380,6 +399,11 @@ public static class ShapesInspector
         foreach (var node in graph.Methods.Values)
         {
             if (graph.EntryPoints.Contains(node.Id))
+            {
+                Enqueue(node.Id);
+                continue;
+            }
+            if (attributeConstructors.Contains(node.Id))
             {
                 Enqueue(node.Id);
                 continue;
@@ -484,7 +508,9 @@ public static class ShapesInspector
         var results = new List<UnreachableMethod>();
         foreach (var node in graph.Methods.Values
             .Where(m => !m.IsCompilerGenerated && m.HasBody && !reachable.Contains(m.Id))
-            .Where(m => !m.CustomAttributes.Contains("System.Runtime.CompilerServices.CompilerGeneratedAttribute")
+            .Where(m => !generatedTypes.Contains((m.Id.Assembly, m.Id.Type))
+                && !generatedAccessors.Contains(m.Id)
+                && !m.CustomAttributes.Contains("System.Runtime.CompilerServices.CompilerGeneratedAttribute")
                 && !m.CustomAttributes.Contains("System.CodeDom.Compiler.GeneratedCodeAttribute"))
             .Where(m => m.Id.Name is not (".cctor" or "Finalize" or "<Clone>$"))
             .Where(m => !m.Attributes.HasFlag(MethodAttributes.Virtual))
@@ -771,6 +797,64 @@ public static class ShapesInspector
     {
         var dot = caller.LastIndexOf('.');
         return dot > 0 ? caller[..dot] : caller;
+    }
+
+    private static bool HasGeneratedCodeInTypeChain(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle)
+    {
+        var current = handle;
+        while (!current.IsNil)
+        {
+            var def = reader.GetTypeDefinition(current);
+            if (HasGeneratedAttribute(reader, names, def.GetCustomAttributes()))
+                return true;
+            current = def.GetDeclaringType();
+        }
+        return false;
+    }
+
+    private static void CollectGeneratedAccessors(
+        MetadataReader reader,
+        MetadataNames names,
+        TypeDefinition typeDef,
+        HashSet<MethodId> generatedAccessors)
+    {
+        foreach (var propHandle in typeDef.GetProperties())
+        {
+            var prop = reader.GetPropertyDefinition(propHandle);
+            if (!HasGeneratedAttribute(reader, names, prop.GetCustomAttributes())) continue;
+            var accessors = prop.GetAccessors();
+            if (!accessors.Getter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Getter, out var getterId))
+                generatedAccessors.Add(getterId);
+            if (!accessors.Setter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Setter, out var setterId))
+                generatedAccessors.Add(setterId);
+        }
+
+        foreach (var eventHandle in typeDef.GetEvents())
+        {
+            var ev = reader.GetEventDefinition(eventHandle);
+            if (!HasGeneratedAttribute(reader, names, ev.GetCustomAttributes())) continue;
+            var accessors = ev.GetAccessors();
+            if (!accessors.Adder.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Adder, out var adderId))
+                generatedAccessors.Add(adderId);
+            if (!accessors.Remover.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Remover, out var removerId))
+                generatedAccessors.Add(removerId);
+            if (!accessors.Raiser.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Raiser, out var raiserId))
+                generatedAccessors.Add(raiserId);
+        }
+    }
+
+    private static bool HasGeneratedAttribute(MetadataReader reader, MetadataNames names, CustomAttributeHandleCollection attributes)
+    {
+        foreach (var handle in attributes)
+        {
+            var typeName = names.Method(reader.GetCustomAttribute(handle).Constructor).Type;
+            if (typeName is "System.CodeDom.Compiler.GeneratedCodeAttribute"
+                or "System.Runtime.CompilerServices.CompilerGeneratedAttribute")
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private readonly record struct DecodedType(string Name, string? ElementName);

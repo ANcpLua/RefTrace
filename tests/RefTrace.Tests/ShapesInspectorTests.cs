@@ -1,3 +1,4 @@
+using System.CodeDom.Compiler;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -238,6 +239,45 @@ namespace RefTrace.Tests
             Assert.IsTrue(report.UnreachableMethods.Any(m => m.Assembly == "SameNameInternal" && m.Method == "InternalOrphan"));
         }
 
+        [TestMethod]
+        public void Read_TreatsAppliedCustomAttributeConstructorsAsReachableAndFlagsUnusedAttributes()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.ShapeFixtures.*MarkerAttribute");
+            var names = report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}").ToArray();
+
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Type == "RefTrace.ShapeFixtures.AppliedMarkerAttribute" && m.Method == ".ctor"),
+                $"Applied custom attribute constructor must be reachable. Found: {string.Join(", ", names)}");
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "AppliedAttrHelper"),
+                $"Helper invoked by applied custom attribute constructor must be reachable. Found: {string.Join(", ", names)}");
+            Assert.IsTrue(report.UnreachableMethods.Any(m => m.Type == "RefTrace.ShapeFixtures.UnusedMarkerAttribute" && m.Method == ".ctor"),
+                $"Unused internal custom attribute constructor must still be reported as unreachable. Found: {string.Join(", ", names)}");
+            Assert.IsTrue(report.UnreachableMethods.Any(m => m.Method == "UnusedAttrHelper"),
+                $"Helper on unused internal attribute must still be reported as unreachable. Found: {string.Join(", ", names)}");
+        }
+
+        [TestMethod]
+        public void Read_SkipsGeneratedCodeTypesAndPropertiesWhileFlaggingUserMethods()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.ShapeFixtures.GeneratedFixture*");
+            var names = report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}").ToArray();
+
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Type.StartsWith("RefTrace.ShapeFixtures.GeneratedFixtureContext", StringComparison.Ordinal)),
+                $"[GeneratedCode] type and its nested helpers must not be reported as unreachable. Found: {string.Join(", ", names)}");
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "get_GeneratedValue"),
+                $"Property accessor whose property carries [GeneratedCode] must not be reported as unreachable. Found: {string.Join(", ", names)}");
+            Assert.IsTrue(report.UnreachableMethods.Any(m => m.Type == "RefTrace.ShapeFixtures.GeneratedFixtureUserHost" && m.Method == "DeadUserMethod"),
+                $"Hand-written unreachable method next to a [GeneratedCode] property must still be reported. Found: {string.Join(", ", names)}");
+
+            var cliReport = ShapesInspector.Read([
+                typeof(RefTrace.Cli.CliApplication).Assembly.Location,
+                typeof(DependencyGraph).Assembly.Location
+            ]);
+            Assert.IsFalse(cliReport.UnreachableMethods.Any(m => m.Type == "RefTrace.Cli.RefTraceJsonContext"),
+                "STJ source-generated JsonSerializerContext members must not be reported as unreachable.");
+            Assert.IsFalse(cliReport.UnreachableMethods.Any(m => m.Type == "Fprog.FunctionalCoreAttribute"),
+                "Applied internal [Fprog.FunctionalCore] attribute constructor must not be reported as unreachable.");
+        }
+
         private static MemoryStream CreateSameNamedTypePe(string assemblyName, TypeAttributes visibility, string methodName)
         {
             var metadata = new MetadataBuilder();
@@ -424,5 +464,49 @@ namespace RefTrace.ShapeFixtures
         internal static int Parse(List<string> items) => UnusedListStringHelper(items.Count);
         private static int UsedListIntHelper(int n) => n + 1;
         internal static int UnusedListStringHelper(int n) => n + 2;
+    }
+
+    [AttributeUsage(AttributeTargets.Class)]
+    internal sealed class AppliedMarkerAttribute : Attribute
+    {
+        public AppliedMarkerAttribute()
+        {
+            _ = AppliedAttrHelper();
+        }
+
+        private static int AppliedAttrHelper() => 42;
+    }
+
+    [AttributeUsage(AttributeTargets.Class)]
+    internal sealed class UnusedMarkerAttribute : Attribute
+    {
+        public UnusedMarkerAttribute()
+        {
+            _ = UnusedAttrHelper();
+        }
+
+        private static int UnusedAttrHelper() => 99;
+    }
+
+    [AppliedMarker]
+    public sealed class AttributeMarkerHost;
+
+    [GeneratedCode("System.Text.Json.SourceGeneration", "11.0")]
+    internal sealed class GeneratedFixtureContext
+    {
+        public int Payload => 1;
+
+        internal static class NestedHelper
+        {
+            public static int Read() => 2;
+        }
+    }
+
+    internal static class GeneratedFixtureUserHost
+    {
+        [GeneratedCode("TestGenerator", "1.0")]
+        internal static int GeneratedValue => 3;
+
+        internal static int DeadUserMethod() => 4;
     }
 }
