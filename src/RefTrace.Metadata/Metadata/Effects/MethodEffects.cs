@@ -26,8 +26,10 @@ internal sealed partial class MethodEffects
     private readonly TypeRelations _types;
     private readonly Func<EffectMethod, EffectSummary> _summaryOf;
     private readonly bool _cultureIsFixed;
+    private readonly bool _settleObjects;
     private readonly EffectMethod _method;
     private readonly EffectAssembly _assembly;
+    private readonly MethodCfg _cfg;
     private readonly IReadOnlyList<IlOperation> _operations;
     private readonly ImmutableArray<EffectType> _variableTypes;
     private readonly int _argumentCount;
@@ -37,62 +39,49 @@ internal sealed partial class MethodEffects
     private readonly Dictionary<int, EffectNode> _variableFields = [];
     private readonly Dictionary<(int Holder, string Field), EffectNode> _cells = [];
     private readonly Dictionary<(int Holder, string Field), EffectNode> _cellFields = [];
+    private readonly Dictionary<int, List<EffectNode>> _cellFieldsByHolder = [];
     private readonly Dictionary<int, EffectNode> _owned = [];
     private readonly HashSet<int> _ownWrites = [];
     private readonly HashSet<int> _stackAllocations = [];
     private readonly HashSet<int> _spanAllocations = [];
-    private readonly Dictionary<int, int> _indexOf = [];
     private readonly List<int>?[] _handlersAt;
-    private readonly Dictionary<int, EffectType?> _caught = [];
+    private readonly Dictionary<int, EffectType?> _caught;
     // Where the code goes on after each finally block, by the block's first instruction.
     private readonly Dictionary<int, HashSet<int>> _afterFinally = [];
-    private readonly Dictionary<int, Frame> _entries = [];
-    private readonly SortedSet<int> _pending = [];
+    private readonly Frame?[] _entries;
+    private readonly PriorityQueue<int, int> _pending = new();
+    private readonly bool[] _inPending;
     private readonly MethodFacts _facts = new();
     private int[] _returned = [];
     private Frame _frame = new([], []);
+    private int _blockStart;
     private int _index;
     private int _offset;
     private bool _heapChanged;
 
     public MethodEffects(EffectProgram program, OwnerPaths paths, TypeRelations types, Func<EffectMethod, EffectSummary> summaryOf,
-        bool cultureIsFixed, EffectMethod method)
+        bool cultureIsFixed, EffectMethod method, bool settleObjects = false)
     {
         _program = program;
         _paths = paths;
         _types = types;
         _summaryOf = summaryOf;
         _cultureIsFixed = cultureIsFixed;
+        _settleObjects = settleObjects;
         _method = method;
         _assembly = method.Assembly;
-        _operations = method.Operations;
+        _cfg = method.Cfg;
+        _operations = _cfg.Operations;
+        _variableTypes = _cfg.VariableTypes;
         _argumentCount = method.ArgumentCount;
+        _handlersAt = _cfg.HandlersAt;
+        _caught = _cfg.Caught;
+        _entries = new Frame?[_operations.Count];
+        _inPending = new bool[_operations.Count];
         _nodes.Add(new(0, EffectNodeKind.Unknown));
-        var body = method.Body;
-        var locals = body.LocalSignature.IsNil ? [] : _assembly.Reader.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(_assembly.Types, null);
-        _variableTypes = [.. Enumerable.Range(0, _argumentCount).Select(ArgumentType), .. locals];
-        for (var i = 0; i < _operations.Count; i++) _indexOf[_operations[i].Offset] = i;
-        _handlersAt = new List<int>?[_operations.Count];
-        foreach (var region in body.ExceptionRegions)
-        {
-            var handlers = new List<int> { IndexAt(region.HandlerOffset) };
-            _caught[handlers[0]] = region.Kind == ExceptionRegionKind.Catch && !region.CatchType.IsNil ? _assembly.TypeOf(region.CatchType) : null;
-            if (region.Kind == ExceptionRegionKind.Filter)
-            {
-                handlers.Add(IndexAt(region.FilterOffset));
-                _caught[handlers[1]] = null;
-            }
-            for (var i = IndexAt(region.TryOffset); i < _operations.Count && _operations[i].Offset < region.TryOffset + region.TryLength; i++)
-                (_handlersAt[i] ??= []).AddRange(handlers);
-        }
     }
 
-    private int IndexAt(int offset)
-        => _indexOf.TryGetValue(offset, out var index) ? index : throw new BadImageFormatException($"{_method.DisplayName} jumps into the middle of an instruction at {MethodFacts.At(offset)}.");
-
-    // The this of a struct is a reference to it.
-    private EffectType ArgumentType(int argument)
-        => argument == 0 && _method.HasThis && _method.Type.IsValueType ? EffectType.ReferenceTo(_method.ArgumentType(0)) : _method.ArgumentType(argument);
+    private int IndexAt(int offset) => _cfg.IndexAt(_method, offset);
 
     public (EffectSummary Summary, MethodFacts Facts) Run()
     {
@@ -111,23 +100,33 @@ internal sealed partial class MethodEffects
         return (Summarize(), _facts);
     }
 
+    private void EnqueuePending(int target)
+    {
+        if (!_inPending[target])
+        {
+            _inPending[target] = true;
+            _pending.Enqueue(target, target);
+        }
+    }
+
     private void RunBlocks()
     {
-        _entries.Clear();
+        Array.Clear(_entries);
         _pending.Clear();
+        Array.Clear(_inPending);
         var variables = new int[_variableTypes.Length][];
         for (var i = 0; i < variables.Length; i++) variables[i] = i < _argumentCount ? Argument(i) : [];
         Flow(0, new(variables, []));
-        while (_pending.Count > 0)
+        while (_pending.TryDequeue(out var start, out _))
         {
-            var start = _pending.Min;
-            _pending.Remove(start);
-            _frame = _entries[start].Copy();
+            _inPending[start] = false;
+            _blockStart = start;
+            _frame = _entries[start]!.Copy();
             FlowToHandlers(start);
             for (_index = start; ; _index++)
             {
                 if (_index >= _operations.Count) break;
-                if (_index != start && _entries.ContainsKey(_index) | IsJumpTarget(_index))
+                if (_index != start && (_entries[_index] is not null || _cfg.IsJumpTarget[_index]))
                 {
                     Flow(_index, _frame);
                     break;
@@ -138,30 +137,14 @@ internal sealed partial class MethodEffects
         }
     }
 
-    private HashSet<int> JumpTargets => field ??= FindJumpTargets();
-    private bool IsJumpTarget(int index) => JumpTargets.Contains(index);
-
-    private HashSet<int> FindJumpTargets()
-    {
-        var targets = new HashSet<int>();
-        foreach (var operation in _operations)
-        {
-            if (operation.Targets is { } many)
-                foreach (var target in many) targets.Add(IndexAt(target));
-            else if (operation.Code is >= ILOpCode.Br_s and <= ILOpCode.Blt_un or ILOpCode.Leave or ILOpCode.Leave_s) targets.Add(IndexAt(operation.Operand));
-        }
-        for (var i = 1; i < _handlersAt.Length; i++)
-            if (!ReferenceEquals(_handlersAt[i], _handlersAt[i - 1]) && _handlersAt[i]?.Count != _handlersAt[i - 1]?.Count) targets.Add(i);
-        return targets;
-    }
-
     private void Flow(int target, Frame from)
     {
         if (target >= _operations.Count) return;
-        if (!_entries.TryGetValue(target, out var entry))
+        var entry = _entries[target];
+        if (entry is null)
         {
             _entries[target] = from.Copy();
-            _pending.Add(target);
+            EnqueuePending(target);
             return;
         }
         var changed = false;
@@ -190,18 +173,23 @@ internal sealed partial class MethodEffects
             var nodes = NodeSets.Union(left.Nodes, right.Nodes);
             // From unknown to one type to mixed, and never back: a loop has to settle.
             var type = left.Type is null ? right.Type : right.Type is null || string.Equals(left.Type.Display, right.Type.Display, StringComparison.Ordinal) ? left.Type : EffectType.Mixed;
+            var literal = string.Equals(left.Literal, right.Literal, StringComparison.Ordinal) ? left.Literal : null;
+            var function = left.Function ?? right.Function;
+            var functionIsVirtual = left.FunctionIsVirtual || right.FunctionIsVirtual;
             var mayBeNull = left.MayBeNull || right.MayBeNull;
             var isNullLiteral = left.IsNullLiteral && right.IsNullLiteral;
             var sourceVariable = left.SourceVariable == right.SourceVariable ? left.SourceVariable : -1;
             var nullTest = left.NullTest == right.NullTest ? left.NullTest : null;
             if (ReferenceEquals(nodes, left.Nodes) && ReferenceEquals(type, left.Type)
+                && string.Equals(literal, left.Literal, StringComparison.Ordinal)
+                && ReferenceEquals(function, left.Function) && functionIsVirtual == left.FunctionIsVirtual
                 && mayBeNull == left.MayBeNull && isNullLiteral == left.IsNullLiteral
                 && sourceVariable == left.SourceVariable && nullTest == left.NullTest)
                 continue;
-            entry.Stack[i] = new(nodes, type, null, left.Function ?? right.Function, mayBeNull, isNullLiteral, sourceVariable, nullTest);
+            entry.Stack[i] = new(nodes, type, literal, function, functionIsVirtual, mayBeNull, isNullLiteral, sourceVariable, nullTest);
             changed = true;
         }
-        if (changed) _pending.Add(target);
+        if (changed) EnqueuePending(target);
     }
 
     private void FlowToHandlers(int index)
@@ -245,7 +233,7 @@ internal sealed partial class MethodEffects
             if (region.Kind != ExceptionRegionKind.Finally || !Covers(leave.Offset) || Covers(leave.Operand)) continue;
             var handler = IndexAt(region.HandlerOffset);
             if (!_afterFinally.TryGetValue(handler, out var targets)) _afterFinally[handler] = targets = [];
-            if (targets.Add(IndexAt(leave.Operand)) && _entries.ContainsKey(handler)) _pending.Add(handler);
+            if (targets.Add(IndexAt(leave.Operand)) && _entries[handler] is not null) EnqueuePending(handler);
         }
     }
 
@@ -403,7 +391,7 @@ internal sealed partial class MethodEffects
             case ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
                 var condition = Pop();
                 var isTrueBranch = code is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
-                var prevWasDup = _index > 0 && _operations[_index - 1].Code == ILOpCode.Dup;
+                var prevWasDup = _index > _blockStart && _operations[_index - 1].Code == ILOpCode.Dup;
                 var taken = _frame.Copy();
                 RefineNonNull(isTrueBranch ? taken : _frame, condition, prevWasDup, truthyBranch: true);
                 RefineNonNull(isTrueBranch ? _frame : taken, condition, prevWasDup: false, truthyBranch: false);
@@ -445,15 +433,14 @@ internal sealed partial class MethodEffects
                 var read = FieldAt(operation.Operand);
                 var from = Pop();
                 if (code == ILOpCode.Ldfld) Push(Load(from.Nodes, EffectFields.Normalize(read.Name), read.Type), read.Type);
-                else Push([.. from.Nodes.Select(id => _nodes[id]).Select(n => n.Kind == EffectNodeKind.Unknown ? n.Id : Cell(n, EffectFields.Normalize(read.Name), read.Type).Id).Order()],
-                    EffectType.ReferenceTo(read.Type));
+                else Push(CellsOf(from.Nodes, EffectFields.Normalize(read.Name), read.Type), EffectType.ReferenceTo(read.Type));
                 return true;
             case ILOpCode.Stfld:
                 var stored = Pop();
                 var target0 = Pop();
                 var written = FieldAt(operation.Operand);
                 Store(target0.Nodes, EffectFields.Normalize(written.Name), written.Type.IsImmutableLeaf ? [] : stored.Nodes,
-                    written.IsGenerated ? null : DirectWrite(code, new(written.Assembly, written.DeclaringType, written.Name), $"Writes {FieldName(written.Name)} of"));
+                    written.IsGenerated ? default : WriteSite.Field(code, written));
                 return true;
             case ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld:
                 Static(code, FieldAt(operation.Operand));
@@ -471,8 +458,8 @@ internal sealed partial class MethodEffects
             case ILOpCode.Ldelema:
                 Pop();
                 var elements = Pop();
-                Push([.. elements.Nodes.Select(id => _nodes[id].Kind == EffectNodeKind.Unknown ? id : Cell(_nodes[id], EffectFields.Contents, TypeAt(operation.Operand)).Id).Order()],
-                    EffectType.ReferenceTo(TypeAt(operation.Operand)));
+                var elemType = TypeAt(operation.Operand);
+                Push(CellsOf(elements.Nodes, EffectFields.Contents, elemType), EffectType.ReferenceTo(elemType));
                 return true;
             case >= ILOpCode.Ldelem_i1 and <= ILOpCode.Ldelem_ref or ILOpCode.Ldelem:
                 Pop();
@@ -486,7 +473,8 @@ internal sealed partial class MethodEffects
                 var item = Pop();
                 Pop();
                 var into = Pop();
-                Store(into.Nodes, EffectFields.Contents, item.Nodes, DirectWrite(code, new("", into.Type?.Display ?? "System.Array", EffectFields.Contents), "Writes an element of"));
+                Store(into.Nodes, EffectFields.Contents, item.Nodes,
+                    new WriteSite(code, "", into.Type?.Display ?? "System.Array", EffectFields.Contents, "Writes an element of"));
                 return true;
 
             case >= ILOpCode.Ldind_i1 and <= ILOpCode.Ldind_r8:
@@ -502,11 +490,13 @@ internal sealed partial class MethodEffects
                 var value = Pop();
                 if (code == ILOpCode.Cpobj) value = new(Dereference(value.Nodes, null), null);
                 var place = Pop();
-                StoreThrough(place.Nodes, value.Nodes, DirectWrite(code, new("", place.Type?.Element?.Display ?? "reference", EffectFields.Target), "Writes through a reference into"));
+                StoreThrough(place.Nodes, value.Nodes,
+                    new WriteSite(code, "", place.Type?.Element?.Display ?? "reference", EffectFields.Target, "Writes through a reference into"));
                 return true;
             case ILOpCode.Initobj:
                 var cleared = Pop();
-                StoreThrough(cleared.Nodes, [], DirectWrite(code, new("", TypeAt(operation.Operand).Display, EffectFields.Target), "Resets"));
+                StoreThrough(cleared.Nodes, [],
+                    new WriteSite(code, "", TypeAt(operation.Operand).Display, EffectFields.Target, "Resets"));
                 return true;
             case ILOpCode.Cpblk or ILOpCode.Initblk:
                 Pop();
@@ -538,11 +528,11 @@ internal sealed partial class MethodEffects
                 return true;
 
             case ILOpCode.Ldftn:
-                Push(new([], null, null, MethodAt(operation.Operand)));
+                Push(new([], null, null, MethodAt(operation.Operand), FunctionIsVirtual: false));
                 return true;
             case ILOpCode.Ldvirtftn:
                 Pop();
-                Push(new([], null, null, MethodAt(operation.Operand)));
+                Push(new([], null, null, MethodAt(operation.Operand), FunctionIsVirtual: true));
                 return true;
             case ILOpCode.Newobj:
                 Create(MethodAt(operation.Operand));
@@ -557,7 +547,11 @@ internal sealed partial class MethodEffects
                 CallIndirect(operation.Operand);
                 return true;
 
-            case ILOpCode.Mkrefany or ILOpCode.Refanyval or ILOpCode.Refanytype or ILOpCode.Neg or ILOpCode.Not or ILOpCode.Ckfinite:
+            case ILOpCode.Neg or ILOpCode.Not:
+                var unary = Pop();
+                Push(unary with { Literal = null, IsNullLiteral = false, NullTest = null });
+                return true;
+            case ILOpCode.Mkrefany or ILOpCode.Refanyval or ILOpCode.Refanytype or ILOpCode.Ckfinite:
             case >= ILOpCode.Conv_i1 and <= ILOpCode.Conv_u8:
             case ILOpCode.Conv_r_un or ILOpCode.Conv_u or ILOpCode.Conv_i or ILOpCode.Conv_u1 or ILOpCode.Conv_u2:
             case >= ILOpCode.Conv_ovf_i1_un and <= ILOpCode.Conv_ovf_u_un:
@@ -576,11 +570,15 @@ internal sealed partial class MethodEffects
                     nullCheck = firstTest with { TrueWhenNull = !firstTest.TrueWhenNull };
                 else if (code == ILOpCode.Ceq && eqSecond.NullTest is { } secondTest && eqFirst.Literal == "0")
                     nullCheck = secondTest with { TrueWhenNull = !secondTest.TrueWhenNull };
-                Push(new(NodeSets.Union(eqFirst.Nodes, eqSecond.Nodes), eqFirst.Type, NullTest: nullCheck));
+                Push(new([], EffectType.Primitive("System.Int32"), NullTest: nullCheck));
+                return true;
+            case ILOpCode.Cgt or ILOpCode.Clt or ILOpCode.Clt_un:
+                Pop();
+                Pop();
+                Push(EffectValue.Of(EffectType.Primitive("System.Int32")));
                 return true;
             case >= ILOpCode.Add and <= ILOpCode.Shr_un:
             case >= ILOpCode.Add_ovf and <= ILOpCode.Sub_ovf_un:
-            case ILOpCode.Cgt or ILOpCode.Clt or ILOpCode.Clt_un:
                 var second = Pop();
                 var first = Pop();
                 // Arithmetic on a reference or a pointer stays inside what it points at.
@@ -606,7 +604,7 @@ internal sealed partial class MethodEffects
             if (value.Nodes.Length == 0) return;
             var task = Made(Created, _method.Return);
             AddField(task, EffectFields.Contents, value.Nodes);
-            _returned = NodeSets.Union(_returned, [task.Id]);
+            _returned = NodeSets.Add(_returned, task.Id);
             return;
         }
         _returned = NodeSets.Union(_returned, value.Nodes);
@@ -621,7 +619,7 @@ internal sealed partial class MethodEffects
             return;
         }
         var box = Made(Created, type, isExact: true);
-        StoreThrough([box.Id], value.Nodes, null);
+        StoreThrough([box.Id], value.Nodes, default);
         Push([box.Id], type);
     }
 

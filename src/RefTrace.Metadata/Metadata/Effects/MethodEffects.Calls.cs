@@ -22,12 +22,12 @@ internal sealed partial class MethodEffects
     {
         var type = constructor.DeclaringType;
         var arguments = PopArguments(constructor.Parameters.Length);
-        if (arguments is [var target, { Function: { } function }])
+        if (arguments is [var target, { Function: { } function, FunctionIsVirtual: var isVirtual }])
         {
-            CreateFunction(type, target, function);
+            CreateFunction(type, target, function, isVirtual);
             return;
         }
-        if (constructor.Definition is null && type.Name is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1")
+        if (constructor.Definition is null && IsSpanOrMemory(type.Name))
         {
             Push(Covered(arguments), type);
             return;
@@ -40,10 +40,11 @@ internal sealed partial class MethodEffects
     }
 
     // What a function does counts where it is created: a later call through the delegate can't be matched to it.
-    private void CreateFunction(EffectType type, EffectValue target, EffectMethodReference function)
+    private void CreateFunction(EffectType type, EffectValue target, EffectMethodReference function, bool isVirtual)
     {
         var made = Made(Created, type, isExact: true);
         made.Function = function;
+        made.FunctionIsVirtual = made.FunctionIsVirtual || isVirtual;
         made.FunctionTarget = NodeSets.Union(made.FunctionTarget, target.Nodes);
         InvokeFunction(made, []);
         Push([made.Id], type);
@@ -64,7 +65,7 @@ internal sealed partial class MethodEffects
                 : i - bound < passed.Count ? passed[i - bound]
                 : new(type.IsImmutableLeaf ? [] : [Unknown.Id], type);
         }
-        return Call(function, arguments, function.HasThis, null).Nodes;
+        return Call(function, arguments, node.FunctionIsVirtual && function.HasThis, null).Nodes;
     }
 
     private EffectValue Call(EffectMethodReference called, EffectValue[] arguments, bool isVirtual, EffectType? constraint)
@@ -150,10 +151,28 @@ internal sealed partial class MethodEffects
         return new(CellsOf(arguments[0].Nodes, EffectFields.Contents, called.Return.Element), called.Return);
     }
 
-    private int[] CellsOf(int[] holders, string field, EffectType? type)
-        => [.. holders.Select(id => _nodes[id]).Select(n => n.Kind == EffectNodeKind.Unknown ? n.Id : Cell(n, field, type).Id).Order()];
+    private static bool IsSpanOrMemory(string typeName)
+        => typeName is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1";
 
-    private static ExternalCall KnownOf(EffectMethodReference called, EffectType on) => ReferenceEquals(on, called.DeclaringType) ? called.Known : new(called, on);
+    private int[] CellsOf(int[] holders, string field, EffectType? type)
+    {
+        if (holders.Length == 0) return [];
+        if (holders.Length == 1)
+        {
+            var single = _nodes[holders[0]];
+            return [single.Kind == EffectNodeKind.Unknown ? single.Id : Cell(single, field, type).Id];
+        }
+        var result = new int[holders.Length];
+        for (var i = 0; i < holders.Length; i++)
+        {
+            var node = _nodes[holders[i]];
+            result[i] = node.Kind == EffectNodeKind.Unknown ? node.Id : Cell(node, field, type).Id;
+        }
+        Array.Sort(result);
+        return result;
+    }
+
+    private static ExternalCall KnownOf(EffectMethodReference called, EffectType on) => called.KnownOn(on);
 
     private void ClassifyCall(EffectMethodReference called, EffectType on, EffectValue[] arguments, bool hashIsKnown)
     {
@@ -178,7 +197,8 @@ internal sealed partial class MethodEffects
             && arguments.Any(a => a.Nodes.Any(id => EffectCatalog.IsCultureFormattedValue(_nodes[id].IsExact ? _nodes[id].Type : null)
                 || _nodes[id][EffectFields.Contents].Any(held => EffectCatalog.IsCultureFormattedValue(_nodes[held].IsExact ? _nodes[held].Type : null))));
         var isInterpolated = EffectCatalog.IsInterpolationHandler(on.Name) && EffectCatalog.FormatsWithCulture(called, arguments)
-            && !Dereference(arguments[0].Nodes, null).Any(id => _nodes[id].IsSettled);
+            && !(Dereference(arguments[0].Nodes, null) is { Length: > 0 } handlerNodes
+                && handlerNodes.All(id => _nodes[id] is { Kind: EffectNodeKind.Made, IsExact: true, IsSettled: true }));
         if (isBoxedFormat || isInterpolated)
             _facts.Add(new DirectFact(EffectKind.CultureRead, null, _offset, instruction, target,
                 "Formats a number or a date in the current culture; pass one, for example string.Create(CultureInfo.InvariantCulture, $\"…\")."));
@@ -192,9 +212,14 @@ internal sealed partial class MethodEffects
         var summary = _summaryOf(callee);
         var call = new CallFact(callee, _offset, declared, isFolded);
         _facts.Add(call);
-        var mapped = new Dictionary<int, int[]>();
+        if (summary.Mutated.IsEmpty && summary.Stores.IsEmpty && summary.Returned.IsEmpty
+            && summary.ResultFields.IsEmpty && summary.InteriorFields.IsEmpty)
+            return [];
+
+        Dictionary<int, int[]>? mapped = null;
         int[] Map(OwnerPath path)
         {
+            mapped ??= [];
             if (mapped.TryGetValue(path.Id, out var known)) return known;
             if (path.Static is not null) return mapped[path.Id] = [Owned(path).Id];
             if (path.Parent is null) return mapped[path.Id] = path.Argument < arguments.Length ? arguments[path.Argument].Nodes : [];
@@ -206,13 +231,15 @@ internal sealed partial class MethodEffects
         {
             int[] result = [];
             foreach (var target in targets)
-                result = NodeSets.Union(result, target.Kind switch
+            {
+                result = target.Kind switch
                 {
-                    SummaryTargetKind.Owned => target.Field is { } field ? CellsOf(Map(target.Path!), field, null) : Map(target.Path!),
-                    SummaryTargetKind.Result => [Made(callee.IsConstructor ? Interior : Returned, summary.ReturnedType?.Substitute(typeArguments, methodArguments), summary.ReturnedType is not null).Id],
-                    SummaryTargetKind.Interior => [Made(Interior, null).Id],
-                    _ => [Unknown.Id]
-                });
+                    SummaryTargetKind.Owned => NodeSets.Union(result, target.Field is { } field ? CellsOf(Map(target.Path!), field, null) : Map(target.Path!)),
+                    SummaryTargetKind.Result => NodeSets.Add(result, Made(callee.IsConstructor ? Interior : Returned, summary.ReturnedType?.Substitute(typeArguments, methodArguments), summary.ReturnedType is not null).Id),
+                    SummaryTargetKind.Interior => NodeSets.Add(result, Made(Interior, null).Id),
+                    _ => NodeSets.Add(result, Unknown.Id)
+                };
+            }
             return result;
         }
 
@@ -220,8 +247,8 @@ internal sealed partial class MethodEffects
         {
             var (node, field) = (store.Node, store.Field);
             // An out parameter is assigned before it is read: what the variable held is gone.
-            if (node.Parent is null && field == EffectFields.Target) StoreThrough(Map(node), MapAll(store.Values), null, replaces: callee.IsOut(node.Argument));
-            else if (store.StructField is null) Store(Map(node), field, MapAll(store.Values), null);
+            if (node.Parent is null && field == EffectFields.Target) StoreThrough(Map(node), MapAll(store.Values), default, replaces: callee.IsOut(node.Argument));
+            else if (store.StructField is null) Store(Map(node), field, MapAll(store.Values), default);
             else
                 foreach (var id in Map(node))
                     if (_nodes[id].Kind != EffectNodeKind.Unknown) AddField(FieldsOfCell(_nodes[id], store.StructField), field, MapAll(store.Values));
@@ -236,10 +263,10 @@ internal sealed partial class MethodEffects
                 _facts.Add(new WriteThroughCall(owner.IsStatic ? null : owner, path, call));
             }
         }
-        var returned = MapAll(summary.Returned);
+        var returned = summary.Returned.IsEmpty ? [] : MapAll(summary.Returned);
         if (summary.ResultFields.Length > 0)
         {
-            var result = _nodes[MapAll([new(SummaryTargetKind.Result)])[0]];
+            var result = Made(callee.IsConstructor ? Interior : Returned, summary.ReturnedType?.Substitute(typeArguments, methodArguments), summary.ReturnedType is not null);
             foreach (var field in summary.ResultFields) AddField(result, field.Name, MapAll(field.Values));
         }
         foreach (var field in summary.InteriorFields) AddField(Made(Interior, null), field.Name, MapAll(field.Values));
@@ -261,7 +288,7 @@ internal sealed partial class MethodEffects
         if (!called.HasThis || !called.DeclaringType.Name.StartsWith("System.Runtime.CompilerServices.Async", StringComparison.Ordinal)
             || !called.DeclaringType.Name.Contains("MethodBuilder", StringComparison.Ordinal)) return null;
         var machines = arguments[0].Nodes.Where(id => _nodes[id].Kind == EffectNodeKind.Cell).Select(id => _nodes[id].Holder!.Id).ToArray();
-        if (called.Name == "SetResult" && arguments.Length == 2) Store(machines, EffectFields.Result, arguments[1].Nodes, null);
+        if (called.Name == "SetResult" && arguments.Length == 2) Store(machines, EffectFields.Result, arguments[1].Nodes, default);
         if (called.Name != "get_Task") return EffectValue.Of(called.Return);
         var task = Made(Awaited, called.Return);
         int[] held = [];

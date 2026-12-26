@@ -4,7 +4,6 @@ namespace RefTrace.Metadata;
 // the same few methods over and over.
 internal sealed class ExternalCall(EffectMethodReference called, EffectType on)
 {
-    public EffectType On { get; } = on;
     public bool MutatesReceiver { get; } = ExternalCalls.MutatesReceiver(called, on, receiverIsStruct: false);
     public bool MutatesStruct { get; } = ExternalCalls.MutatesReceiver(called, on, receiverIsStruct: true);
     public bool MutatesThroughStruct { get; } = ExternalCalls.MutatesThroughStruct(called, on);
@@ -51,7 +50,7 @@ internal static class ExternalCalls
     // A parameter or a return type that stands for its elements, not for itself.
     public static bool HoldsElements(EffectType type)
         => type.Kind == EffectTypeKind.Array || type.Kind == EffectTypeKind.Named
-           && (type.Name.StartsWith("System.Collections.", Ordinal) || type.Name.StartsWith("System.Linq.", Ordinal)
+           && (type.Name == "System.Array" || type.Name.StartsWith("System.Collections.", Ordinal) || type.Name.StartsWith("System.Linq.", Ordinal)
                || type.Name.StartsWith("System.Threading.Tasks.", Ordinal)
                || type.Name is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1" or "System.ArraySegment`1"
                    or "System.Nullable`1" or "System.Lazy`1");
@@ -66,7 +65,7 @@ internal static class ExternalCalls
 
     // Only these give a by-reference argument something the receiver holds, as TryGetValue(key, out value) does.
     public static bool HandsOut(EffectType collection, EffectType? element)
-        => (collection.Name.StartsWith("System.Collections.", Ordinal) || IsCollection(collection.Name))
+        => IsCollection(collection.Name)
            && element is not null && collection.Arguments.Any(a => string.Equals(a.Display, element.Display, Ordinal));
 
     // Each element of the result holds elements of the source: groups, chunks, and the pairs of Zip.
@@ -81,7 +80,8 @@ internal static class ExternalCalls
 
     private static bool IsSink(string type)
         => type is "System.Text.Json.Utf8JsonWriter" or "System.Buffers.IBufferWriter`1" or "System.Text.StringBuilder" or "System.IO.TextWriter"
-            or "System.IO.Pipelines.PipeWriter" or "System.IO.Stream" or "System.Xml.XmlWriter" or "Google.Protobuf.CodedOutputStream";
+            or "System.IO.BinaryWriter" or "System.IO.Pipelines.PipeWriter" or "System.IO.Stream" or "System.Xml.XmlWriter"
+            or "Google.Protobuf.CodedOutputStream";
 
     // own.Append(other) and writer.Write(text) read the StringBuilder they are handed.
     private static bool WritesTo(EffectMethodReference called, EffectType on, EffectType parameter, string member)

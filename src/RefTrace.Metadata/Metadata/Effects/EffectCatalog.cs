@@ -32,6 +32,7 @@ internal readonly record struct EffectValue(
     EffectType? Type,
     string? Literal = null,
     EffectMethodReference? Function = null,
+    bool FunctionIsVirtual = false,
     bool MayBeNull = false,
     bool IsNullLiteral = false,
     int SourceVariable = -1,
@@ -135,7 +136,7 @@ internal static class EffectCatalog
         => type == "System.DateTime" && member is "get_Now" or "get_UtcNow" or "get_Today"
            || type == "System.DateTimeOffset" && member is "get_Now" or "get_UtcNow"
            || type == "System.TimeProvider" && member is "get_System" or "GetUtcNow" or "GetLocalNow" or "GetTimestamp" or "GetElapsedTime" or "CreateTimer"
-           || type == "System.Guid" && member is "NewGuid" or "CreateVersion7" && parameters.IsEmpty
+           || type == "System.Guid" && (member == "NewGuid" && parameters.IsEmpty || member == "CreateVersion7")
            || type == "System.IO.Path" && member == "GetRandomFileName"
            || type == "System.Random" && !(member == ".ctor" && parameters.Length == 1)
            || type == "System.Security.Cryptography.RandomNumberGenerator"
@@ -216,9 +217,10 @@ internal static class EffectCatalog
                             return false;
                     }
                 }
-                return i + first < arguments.Count
-                    && (arguments[i + first].MayBeNull || arguments[i + first] is { Nodes.Length: 0, Literal: null })
-                    && IsCultureFormatted(FormattedType(called, on));
+                return IsNullFormatProvider(arguments, i + first)
+                    && (IsCultureFormatted(FormattedType(called, on))
+                        || on.Name is "System.String" or "System.MemoryExtensions"
+                            && called.Name is "ToUpper" or "ToLower" or "Compare" or "StartsWith" or "EndsWith");
             }
             if (parameters[i].Name is "System.StringComparison") return arguments.ElementAtOrDefault(i + first).Literal is "0" or "1";
         }
@@ -290,11 +292,13 @@ internal static class EffectCatalog
         for (var i = 0; i < called.Parameters.Length; i++)
         {
             if (called.Parameters[i].Name == "System.IFormatProvider")
-                return i + first < arguments.Count
-                    && (arguments[i + first].MayBeNull || arguments[i + first] is { Nodes.Length: 0, Literal: null });
+                return IsNullFormatProvider(arguments, i + first);
         }
         return true;
     }
+
+    private static bool IsNullFormatProvider(IReadOnlyList<EffectValue> arguments, int index)
+        => index < arguments.Count && (arguments[index].MayBeNull || arguments[index] is { Nodes.Length: 0, Literal: null });
 
     public static bool IsCultureFormattedValue(EffectType? type) => IsCultureFormatted(type);
 

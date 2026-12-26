@@ -66,7 +66,7 @@ internal sealed class EffectSolver
         var rounds = new int[order.Length];
         var isStale = new bool[order.Length];
         Array.Fill(isStale, true);
-        // Sweeps in that order, so that a method in a circle is read once for all that changed since the last sweep.
+        // Sweeps in callees-first order, so that a method in a circle is read once for all that changed since the last sweep.
         for (var goesOn = true; goesOn;)
         {
             goesOn = false;
@@ -77,7 +77,8 @@ internal sealed class EffectSolver
                 var method = _program.Methods[index];
                 if (!method.HasBody || method.Type.IsCompilerHelper) continue;
                 _current = index;
-                var (summary, facts) = new MethodEffects(_program, _paths, _types, SummaryOf, _cultureIsFixed, method).Run();
+                var settleObjects = rounds[index] >= ObjectRounds;
+                var (summary, facts) = new MethodEffects(_program, _paths, _types, SummaryOf, _cultureIsFixed, method, settleObjects).Run();
                 _facts[index] = facts;
                 if (++rounds[index] > ObjectRounds) summary = summary.WithObjectsOf(_summaries[index]);
                 if (summary.SameAs(_summaries[index]) || rounds[index] > MaxRounds) continue;
@@ -91,14 +92,43 @@ internal sealed class EffectSolver
     // Callees before their callers, so that most methods are read once.
     private int[] CalleesFirst()
     {
-        var order = new List<int>(_program.Methods.Count);
-        var state = new byte[_program.Methods.Count];
+        var count = _program.Methods.Count;
+        var order = new List<int>(count);
+        var state = new byte[count];
         var stack = new Stack<(int Method, int[] Callees, int Next)>();
+        var seen = new HashSet<int>();
+
+        int[] CalleesOf(EffectMethod method)
+        {
+            seen.Clear();
+            if (method.StateMachineBody is { } body) seen.Add(body.Index);
+            if (method.HasBody && !method.Type.IsCompilerHelper)
+            {
+                foreach (var operation in method.Operations)
+                {
+                    if (operation.Code is not (ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn)) continue;
+                    var called = _program.MethodOf(method.Assembly, MetadataTokens.EntityHandle(operation.Operand));
+                    if (called.Definition is not { } definition) continue;
+                    if (definition.HasBody)
+                    {
+                        seen.Add(definition.Index);
+                    }
+                    else
+                    {
+                        var implementations = _program.Implementations(called, null);
+                        if (implementations.Count <= EffectProgram.MaxImplementations)
+                            foreach (var implementation in implementations) seen.Add(implementation.Index);
+                    }
+                }
+            }
+            return seen.Count == 0 ? [] : [.. seen];
+        }
+
         foreach (var start in _program.Methods)
         {
             if (state[start.Index] != 0) continue;
             state[start.Index] = 1;
-            stack.Push((start.Index, [.. Callees(start)], 0));
+            stack.Push((start.Index, CalleesOf(start), 0));
             while (stack.TryPop(out var top))
             {
                 if (top.Next == top.Callees.Length)
@@ -110,25 +140,10 @@ internal sealed class EffectSolver
                 var callee = top.Callees[top.Next];
                 if (state[callee] != 0) continue;
                 state[callee] = 1;
-                stack.Push((callee, [.. Callees(_program.Methods[callee])], 0));
+                stack.Push((callee, CalleesOf(_program.Methods[callee]), 0));
             }
         }
         return [.. order];
-    }
-
-    private IEnumerable<int> Callees(EffectMethod method)
-    {
-        if (method.StateMachineBody is { } body) yield return body.Index;
-        if (!method.HasBody) yield break;
-        foreach (var operation in method.Operations)
-        {
-            if (operation.Code is not (ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn)) continue;
-            var called = _program.MethodOf(method.Assembly, MetadataTokens.EntityHandle(operation.Operand));
-            if (called.Definition is not { } definition) continue;
-            if (definition.HasBody) yield return definition.Index;
-            else
-                foreach (var implementation in _program.Implementations(called, null).Take(EffectProgram.MaxImplementations)) yield return implementation.Index;
-        }
     }
 
     private static int KeyOf(EffectKind kind, OwnerPath? owner) => owner is null ? (int)kind : OwnedKeys + owner.Id;
@@ -136,23 +151,45 @@ internal sealed class EffectSolver
     // Shortest ways first, and a way without a possible step before any way with one.
     private void FindWays()
     {
-        var callers = new List<(EffectMethod Caller, CallFact Call)>[_program.Methods.Count];
+        var count = _program.Methods.Count;
+        var callers = new List<(EffectMethod Caller, CallFact Call)>[count];
         var writers = new Dictionary<(int Callee, int Path), List<(EffectMethod Caller, WriteThroughCall Write)>>();
+        var best = new Dictionary<int, (int Possible, int Length)>[count];
         var pending = new PriorityQueue<EffectFact, (int Possible, int Length, int Sequence)>();
         var sequence = 0;
-        void Reach(EffectFact fact)
+
+        bool ShouldEnqueue(int methodIndex, int key, int possible, int length)
         {
-            if (!_effects[fact.Method.Index].ContainsKey(KeyOf(fact.Kind, fact.Owner)))
-                pending.Enqueue(fact, (fact.PossibleSteps, fact.Length, sequence++));
+            if (_effects[methodIndex].ContainsKey(key)) return false;
+            var map = best[methodIndex] ??= [];
+            if (map.TryGetValue(key, out var prev) && (prev.Possible < possible || prev.Possible == possible && prev.Length <= length))
+                return false;
+            map[key] = (possible, length);
+            return true;
+        }
+
+        void ReachDirect(EffectMethod method, EffectKind kind, OwnerPath? owner, DirectFact fact)
+        {
+            if (ShouldEnqueue(method.Index, KeyOf(kind, owner), 0, 1))
+                pending.Enqueue(new(method, kind, owner, null, null, fact, 0, 1), (0, 1, sequence++));
+        }
+
+        void ReachThrough(EffectMethod caller, EffectKind kind, OwnerPath? owner, CallFact call, EffectFact next)
+        {
+            var possible = next.PossibleSteps + (call.Declared is null ? 0 : 1);
+            var length = next.Length + (call.IsFolded ? 0 : 1);
+            if (ShouldEnqueue(caller.Index, KeyOf(kind, owner), possible, length))
+                pending.Enqueue(new(caller, kind, owner, next, call, null, possible, length), (possible, length, sequence++));
         }
 
         var written = _facts.Where(f => f is not null).SelectMany(f => f!.StaticWrites).ToHashSet();
         foreach (var method in _program.Methods)
         {
-            foreach (var fact in DeclaredEffects(method)) Reach(new(method, fact.Kind, null, null, null, fact, 0, 1));
+            foreach (var fact in DeclaredEffects(method)) ReachDirect(method, fact.Kind, null, fact);
             if (_facts[method.Index] is not { } facts) continue;
             // A write says more than the read before it, so it is the one that is kept.
-            foreach (var fact in facts.Direct.Where(f => f.Reads is null || !EffectProgram.IsSettled(f.Reads, written)).OrderBy(f => f.Reads is not null)) Reach(new(method, fact.Kind, fact.Owner, null, null, fact, 0, 1));
+            foreach (var fact in facts.Direct.Where(f => f.Reads is null || !EffectProgram.IsSettled(f.Reads, written)).OrderBy(f => f.Reads is not null))
+                ReachDirect(method, fact.Kind, fact.Owner, fact);
             foreach (var call in facts.Calls) (callers[call.Callee.Index] ??= []).Add((method, call));
             foreach (var write in facts.Writes)
             {
@@ -165,14 +202,11 @@ internal sealed class EffectSolver
         {
             if (!_effects[fact.Method.Index].TryAdd(KeyOf(fact.Kind, fact.Owner), fact)) continue;
             if (fact.Owner is null)
-                foreach (var (caller, call) in callers[fact.Method.Index] ?? []) Reach(Through(caller, fact.Kind, null, call, fact));
+                foreach (var (caller, call) in callers[fact.Method.Index] ?? []) ReachThrough(caller, fact.Kind, null, call, fact);
             else if (writers.TryGetValue((fact.Method.Index, fact.Owner.Id), out var list))
-                foreach (var (caller, write) in list) Reach(Through(caller, EffectKind.MutableStatic, write.Owner, write.Call, fact));
+                foreach (var (caller, write) in list) ReachThrough(caller, EffectKind.MutableStatic, write.Owner, write.Call, fact);
         }
     }
-
-    private static EffectFact Through(EffectMethod caller, EffectKind kind, OwnerPath? owner, CallFact call, EffectFact next)
-        => new(caller, kind, owner, next, call, null, next.PossibleSteps + (call.Declared is null ? 0 : 1), next.Length + (call.IsFolded ? 0 : 1));
 
     // What the declaration alone says.
     private static IEnumerable<DirectFact> DeclaredEffects(EffectMethod method)
@@ -185,11 +219,7 @@ internal sealed class EffectSolver
         else if (method.HasPointerSignature)
             yield return new(EffectKind.Unsafe, null, 0, "MethodSignature", self, "Method signature uses an unmanaged pointer type.");
         if (!method.HasBody || method.Type.IsCompilerHelper) yield break;
-        var locals = method.Body.LocalSignature;
-        if (!locals.IsNil && method.Assembly.Reader.GetStandaloneSignature(locals).DecodeLocalSignature(method.Assembly.Types, null).Any(HoldsPointer))
+        if (method.Cfg.HasPointerLocal)
             yield return new(EffectKind.Unsafe, null, 0, "LocalSignature", self, "Method declares an unmanaged pointer local variable.");
     }
-
-    private static bool HoldsPointer(EffectType type)
-        => type.Kind is EffectTypeKind.Pointer or EffectTypeKind.FunctionPointer || type.Arguments.Any(HoldsPointer);
 }
