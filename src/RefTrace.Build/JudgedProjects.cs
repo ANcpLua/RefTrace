@@ -20,25 +20,44 @@ public sealed record JudgedProjects(IReadOnlyList<string> Skipped, IReadOnlyList
     public static JudgedProjects Of(string target, string root, bool solutionBuilt, IReadOnlyList<string> started)
     {
         // A project file that no longer exists was a build's temporary one, such as WPF's `*_wpftmp.csproj`.
-        var built = started.Where(File.Exists).ToHashSet(SolutionFolder.PathComparer);
+        var built = started.Where(File.Exists).Select(PathSpelling.RealPath).ToHashSet(SolutionFolder.PathComparer);
         if (built.Count == 0) return All;
+        var realRoot = PathSpelling.RealPath(root);
         var listed = RuleInputs.Projects(target).Select(project => (Listed: project, Real: PathSpelling.RealPath(project))).ToArray();
         var known = listed.Select(project => project.Real).ToHashSet(SolutionFolder.PathComparer);
         var unlisted = built.Where(project => !known.Contains(project)).Order(StringComparer.Ordinal).ToArray();
         if (!SolutionFolder.IsSolution(target) || !solutionBuilt) return new([], [], unlisted);
-        var notBuilt = listed.Where(project => !built.Contains(project.Real)).Select(project => project.Listed).ToArray();
-        var inspected = listed.Where(project => built.Contains(project.Real)).Select(project => Path.GetDirectoryName(project.Listed)!).ToArray();
+        var notBuilt = listed.Where(project => !built.Contains(project.Real)).ToArray();
+        var inspectedListed = listed.Where(project => built.Contains(project.Real)).Select(project => Path.GetDirectoryName(project.Listed)!).ToArray();
+        var inspectedReal = listed.Where(project => built.Contains(project.Real)).Select(project => Path.GetDirectoryName(project.Real)!).ToArray();
         // The SDK compiles every file below a project's folder, nested projects' folders included, so neither
-        // folder may hold the other.
-        bool Separate(string folder) => folder.Length > root.Length && SolutionFolder.IsWithin(folder, root)
-            && !inspected.Any(other => SolutionFolder.IsWithin(other, folder) || SolutionFolder.IsWithin(folder, other));
-        return new([.. notBuilt.Where(project => Separate(Path.GetDirectoryName(project)!)).Order(StringComparer.Ordinal)],
-            [.. notBuilt.Where(project => !Separate(Path.GetDirectoryName(project)!)).Order(StringComparer.Ordinal)], unlisted);
+        // folder may hold the other. Compare realized paths as well so symlinks and casing differences inside
+        // root do not misclassify a skipped project.
+        bool Separate((string Listed, string Real) project)
+        {
+            var realFolder = Path.GetDirectoryName(project.Real)!;
+            var listedFolder = Path.GetDirectoryName(project.Listed)!;
+            return realFolder.Length > realRoot.Length && SolutionFolder.IsWithin(realFolder, realRoot)
+                && !inspectedReal.Any(other => SolutionFolder.IsWithin(other, realFolder) || SolutionFolder.IsWithin(realFolder, other))
+                && !inspectedListed.Any(other => SolutionFolder.IsWithin(other, listedFolder) || SolutionFolder.IsWithin(listedFolder, other));
+        }
+        return new([.. notBuilt.Where(Separate).Select(project => project.Listed).Order(StringComparer.Ordinal)],
+            [.. notBuilt.Where(project => !Separate(project)).Select(project => project.Listed).Order(StringComparer.Ordinal)], unlisted);
     }
 
     // The folders jb leaves out, as its --exclude takes them: relative to the solution's folder.
     public IReadOnlyList<string> Excluded(string root)
-        => [.. Skipped.Select(project => SolutionFolder.Shown(Path.GetDirectoryName(project)!, root) + "/**").Distinct(StringComparer.Ordinal)];
+    {
+        var realRoot = PathSpelling.RealPath(root);
+        return [.. Skipped.Select(project =>
+        {
+            var folder = Path.GetDirectoryName(project)!;
+            var shown = SolutionFolder.IsWithin(folder, root)
+                ? SolutionFolder.Shown(folder, root)
+                : SolutionFolder.Shown(Path.GetDirectoryName(PathSpelling.RealPath(project))!, realRoot);
+            return shown + "/**";
+        }).Distinct(StringComparer.Ordinal)];
+    }
 
     // What a reader needs to know about them, as notes of the report; none when both engines judged every project.
     public IReadOnlyList<string> Notes(string target, string root)

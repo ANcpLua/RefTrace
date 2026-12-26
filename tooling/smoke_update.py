@@ -21,7 +21,7 @@ def smoke_update(work: Path) -> None:
     subprocess.run([*pack, f"-p:Version={OLD}"], cwd=ROOT, check=True)
     subprocess.run([*pack, f"-p:Version={NEW}", "--no-restore", "-p:BuildProjectReferences=false"],
                    cwd=ROOT, check=True)
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8").strip()
 
     home = work / "home"
     home.mkdir()
@@ -43,7 +43,7 @@ def smoke_update(work: Path) -> None:
 
     def run(*args, check=True) -> subprocess.CompletedProcess:
         result = subprocess.run(args, cwd=work, env=env, stdout=subprocess.PIPE,
-                                text=True, timeout=120)
+                                text=True, encoding="utf-8", errors="replace", timeout=120)
         print(result.stdout, end="", flush=True)
         if check:
             result.check_returncode()
@@ -65,11 +65,16 @@ def smoke_update(work: Path) -> None:
             process.check_returncode()
             receipt = Path(result["resultFile"])
             deadline = time.monotonic() + 120
-            while not receipt.exists():
+            while True:
+                if receipt.exists():
+                    try:
+                        result = json.loads(receipt.read_text(encoding="utf-8"))
+                        break
+                    except (json.JSONDecodeError, PermissionError):
+                        pass
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"Update did not finish at {receipt}")
                 time.sleep(0.25)
-            result = json.loads(receipt.read_text(encoding="utf-8"))
         elif process.returncode != result["exitCode"]:
             raise AssertionError(f"Update returned {process.returncode} but reported {result}")
         expected = "succeeded" if expect_success else "failed"

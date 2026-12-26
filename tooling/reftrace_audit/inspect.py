@@ -14,7 +14,7 @@ RETRIEVED = ("retrieved-at-nuspec-commit", "retrieved-at-release-tag")
 
 
 def run(arguments: list[str], *, timeout: int = 120) -> str:
-    result = subprocess.run(arguments, text=True, capture_output=True, timeout=timeout)
+    result = subprocess.run(arguments, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=timeout)
     if result.returncode:
         raise AuditError(f"Command failed ({result.returncode}): {arguments[0]}\n{result.stderr[-2000:]}")
     return result.stdout
@@ -51,7 +51,7 @@ def package_evidence(package: str, version: str, folder: Path, cache: Cache,
     for dll in assemblies(archive):
         target = folder / (dll.stem + ".assembly.json")
         evidence = ref_json(ref, ["assembly", str(dll), "--type", "*"])
-        target.write_text(json.dumps(evidence, indent=2) + "\n")
+        target.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         metadata["assemblies"].append({"path": str(dll.relative_to(archive)),
                                       "report": str(target), "targetFramework": evidence.get("targetFramework")})
         if dll.name.lower() == package.lower() + ".dll":
@@ -59,11 +59,11 @@ def package_evidence(package: str, version: str, folder: Path, cache: Cache,
             decompile_target = implementation_assembly(archive, dll.name) or dll
             for type_name in probes.get("types", []):
                 text = run([ilspy, "-t", type_name, str(decompile_target)])
-                (folder / (type_name + ".cs")).write_text(text)
+                (folder / (type_name + ".cs")).write_text(text, encoding="utf-8")
     metadata.update(collect_source(metadata["repository"], probes, version, built_from, cache, folder))
     if not metadata["assemblies"]:
         metadata["notes"] = ["No supported ref/lib DLL; inspect extracted SDK/build/analyzer assets instead."]
-    (folder / "evidence.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    (folder / "evidence.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
     return metadata
 
 
@@ -125,18 +125,18 @@ def compare(before: Path, after: Path, output: Path) -> list[str]:
     reports = []
     for name in sorted({p.name for root in (before, after) for p in root.glob("*.cs") if not p.name.startswith("source-")}):
         left, right = before / name, after / name
-        old = left.read_text().splitlines(True) if left.exists() else []
-        new = right.read_text().splitlines(True) if right.exists() else []
+        old = left.read_text(encoding="utf-8", errors="replace").splitlines(True) if left.exists() else []
+        new = right.read_text(encoding="utf-8", errors="replace").splitlines(True) if right.exists() else []
         diff = "".join(difflib.unified_diff(old, new, fromfile=str(left), tofile=str(right)))
         if diff:
             target = output / (name + ".diff")
-            target.write_text(diff)
+            target.write_text(diff, encoding="utf-8")
             reports.append(str(target))
 
     def signatures(path: Path) -> set[str]:
         if not path.exists():
             return set()
-        report = json.loads(path.read_text())
+        report = json.loads(path.read_text(encoding="utf-8"))
         result = set()
         for entry in report["types"]:
             header = {key: entry.get(key) for key in ("name", "kind", "modifiers", "baseType", "interfaces", "genericParameters",
@@ -161,6 +161,6 @@ def compare(before: Path, after: Path, output: Path) -> list[str]:
             continue
         target = output / (Path(name).stem + ".api-diff.json")
         target.write_text(json.dumps({"added": sorted(new - old), "removed": sorted(old - new),
-            "scope": "declared public/protected metadata signatures; not binary or source compatibility"}, indent=2))
+            "scope": "declared public/protected metadata signatures; not binary or source compatibility"}, indent=2), encoding="utf-8")
         reports.append(str(target))
     return reports

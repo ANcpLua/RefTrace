@@ -95,7 +95,10 @@ public sealed partial record Annotation(string Kind, IReadOnlyList<Trigger> Trig
         if (FrameworkTrigger().Match(text) is { Success: true } framework)
             return new("framework", text) { Framework = framework.Groups["framework"].Value.ToLowerInvariant() };
         if (IssueTrigger().Match(text) is { Success: true } issue)
-            return new("issue", text) { Url = "https://" + issue.Groups["url"].Value };
+        {
+            var url = "https://" + issue.Groups["url"].Value;
+            return IssueTrackers.ApiOf(url) is null ? null : new("issue", text) { Url = url };
+        }
         return null;
     }
 
@@ -121,6 +124,6 @@ public sealed partial record Annotation(string Kind, IReadOnlyList<Trigger> Trig
     [GeneratedRegex(@"^no\s+(?<framework>[A-Za-z][A-Za-z0-9.\-]*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex FrameworkTrigger();
 
-    [GeneratedRegex(@"^(?:https?://)?(?<url>(?:github\.com/[\w.\-]+/[\w.\-]+/(?:issues|pull)/\d+)|(?:youtrack\.jetbrains\.com/issue/[A-Za-z]+-\d+))/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:https?://)?(?<url>(?:github\.com/[\w.\-]+/[\w.\-]+/(?:issues|pull)/\d+)|(?:youtrack\.jetbrains\.com/issue/[A-Za-z][A-Za-z0-9_]*-\d+))/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex IssueTrigger();
 }

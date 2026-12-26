@@ -30,7 +30,7 @@ public static class DotNetReleases
         {
             throw new InspectionException("feed-unavailable", "The .NET release index could not be read: " + exception.Message, IndexUrl);
         }
-        catch (TaskCanceledException) when (!token.IsCancellationRequested)
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
             throw new InspectionException("timeout", "The .NET release index did not answer in time.", IndexUrl);
         }
@@ -44,8 +44,8 @@ public static class DotNetReleases
             if (document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("releases-index", out var channels) && channels.ValueKind == JsonValueKind.Array)
                 return channels.EnumerateArray()
-                    .Select(channel => (Channel: Text(channel, "channel-version"), Sdk: Text(channel, "latest-sdk")))
-                    .Where(channel => channel is { Channel: not null, Sdk: not null })
+                    .Select(channel => (Channel: Text(channel, "channel-version")?.Trim(), Sdk: Text(channel, "latest-sdk")?.Trim()))
+                    .Where(channel => !string.IsNullOrEmpty(channel.Channel) && !string.IsNullOrEmpty(channel.Sdk))
                     .Select(channel => new SdkChannel(channel.Channel!, channel.Sdk!)).ToArray();
         }
         catch (JsonException) { }

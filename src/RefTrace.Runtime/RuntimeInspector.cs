@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.Tracing;
 using Microsoft.Diagnostics.NETCore.Client;
@@ -22,6 +23,7 @@ public static class RuntimeInspector
             }
             catch (ArgumentException) { /* Process exited after discovery. */ }
             catch (InvalidOperationException) { /* Process exited after discovery. */ }
+            catch (Win32Exception) { /* Process is not accessible to this user. */ }
         }
         return result;
     }
@@ -35,8 +37,17 @@ public static class RuntimeInspector
         if (timeout <= duration || timeout > TimeSpan.FromMinutes(5))
             throw new InspectionException("invalid-argument", "--timeout must exceed --seconds and cannot exceed 300 seconds.");
 
-        using var process = Process.GetProcessById(processId);
-        var processName = process.ProcessName;
+        string processName;
+        try
+        {
+            using var process = Process.GetProcessById(processId);
+            processName = process.ProcessName;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            throw new InspectionException("diagnostics-unavailable",
+                $"Cannot observe process {processId}: {ex.Message}");
+        }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
         var started = TimeProvider.System.GetUtcNow();
@@ -71,18 +82,41 @@ public static class RuntimeInspector
             rundown.MethodDCStopComplete += e => builder.CompleteRundown(e.ClrInstanceID);
 
             var reading = Task.Run(source.Process, CancellationToken.None);
+            var stopped = false;
             try
             {
-                await Task.Delay(duration, deadline.Token).ConfigureAwait(false);
-                await session.StopAsync(deadline.Token).ConfigureAwait(false);
-                await reading.WaitAsync(deadline.Token).ConfigureAwait(false);
+                using var window = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                var delay = Task.Delay(duration, window.Token);
+                var first = await Task.WhenAny(delay, reading).ConfigureAwait(false);
+                if (first == reading)
+                {
+                    await window.CancelAsync().ConfigureAwait(false);
+                    await delay.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    await reading.ConfigureAwait(false);
+                    stopped = true;
+                }
+                else
+                {
+                    await delay.ConfigureAwait(false);
+                    await session.StopAsync(deadline.Token).ConfigureAwait(false);
+                    stopped = true;
+                    await reading.WaitAsync(deadline.Token).ConfigureAwait(false);
+                }
                 return builder.Build(processId, processName, Environment.ProcessId, started, TimeProvider.System.GetUtcNow(), source.EventsLost);
             }
             finally
             {
-                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                try { await session.StopAsync(cleanup.Token).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is DiagnosticsClientException or IOException or OperationCanceledException) { }
+                if (!stopped)
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    try { await session.StopAsync(cleanup.Token).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is DiagnosticsClientException or IOException or ObjectDisposedException or OperationCanceledException) { }
+                }
+                if (!reading.IsCompleted)
+                {
+                    try { source.StopProcessing(); }
+                    catch (ObjectDisposedException) { }
+                }
                 await CompleteReaderAsync(reading, session.EventStream, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
             }
         }

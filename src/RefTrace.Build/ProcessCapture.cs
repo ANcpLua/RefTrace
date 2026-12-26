@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 using RefTrace.Core;
 
 namespace RefTrace.Build;
@@ -19,7 +21,8 @@ public static class ProcessCapture
         var start = new ProcessStartInfo(executable, arguments)
         {
             WorkingDirectory = directory, RedirectStandardOutput = true,
-            RedirectStandardError = true, UseShellExecute = false
+            RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8, UseShellExecute = false
         };
         foreach (var (name, value) in environment ?? new Dictionary<string, string?>())
         {
@@ -37,10 +40,10 @@ public static class ProcessCapture
         catch (OperationCanceledException)
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { /* Process exited while cancellation was handled. */ }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception) { /* Process exited or access denied while cancellation was handled. */ }
             await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             try { await capture.ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException) { }
             cancellationToken.ThrowIfCancellationRequested();
             throw new InspectionException("timeout", $"{executable} exceeded the {timeout.TotalSeconds:g} second deadline.", executable);
         }

@@ -17,7 +17,12 @@ public static partial class IssueTrackers
     public static Uri? ApiOf(string url)
     {
         if (GitHub().Match(url) is { Success: true } github)
-            return new($"https://api.github.com/repos/{github.Groups["owner"].Value}/{github.Groups["repo"].Value}/issues/{github.Groups["number"].Value}");
+        {
+            var owner = github.Groups["owner"].Value;
+            var repo = github.Groups["repo"].Value;
+            if (owner is "." or ".." || repo is "." or "..") return null;
+            return new($"https://api.github.com/repos/{owner}/{repo}/issues/{github.Groups["number"].Value}");
+        }
         if (YouTrack().Match(url) is { Success: true } youtrack)
             return new($"https://youtrack.jetbrains.com/api/issues/{youtrack.Groups["id"].Value}?fields=idReadable,resolved");
         return null;
@@ -82,15 +87,15 @@ public static partial class IssueTrackers
         {
             throw new InspectionException("feed-unavailable", "The issue tracker could not be reached: " + exception.Message, api.ToString());
         }
-        catch (TaskCanceledException) when (!token.IsCancellationRequested)
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
             throw new InspectionException("timeout", "The issue tracker did not answer in time.", api.ToString());
         }
     }
 
-    [GeneratedRegex(@"^https://github\.com/(?<owner>[\w.\-]+)/(?<repo>[\w.\-]+)/(?:issues|pull)/(?<number>\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^https://github\.com/(?<owner>[\w.\-]+)/(?<repo>[\w.\-]+)/(?:issues|pull)/(?<number>\d+)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex GitHub();
 
-    [GeneratedRegex(@"^https://youtrack\.jetbrains\.com/issue/(?<id>[A-Za-z]+-\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^https://youtrack\.jetbrains\.com/issue/(?<id>[A-Za-z][A-Za-z0-9_]*-\d+)/?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex YouTrack();
 }

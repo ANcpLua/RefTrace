@@ -93,29 +93,49 @@ public static class DiagnosticRows
             var code = (twin ?? alias ?? finding).Code is { Length: not 0 } known ? known : "compiler error";
             var level = new[] { finding, twin, alias }.OfType<EngineFinding>().Select(item => item.Level).MinBy(LevelOrder)!;
             if (twin is not null) matched.Add(twin);
+            var help = finding.Help.Length != 0 ? finding.Help : twin?.Help ?? "";
+            var raisedIn = twin?.RaisedIn ?? "";
             var key = (code, finding.Path, finding.Line, finding.Message);
             if (index.TryGetValue(key, out var existing))
             {
+                var current = rows[existing];
+                var mergedLevel = LevelOrder(level) < LevelOrder(current.Level) ? level : current.Level;
                 // Rider reports some inspections once per matched element.
-                if (finding.Code != "InconsistentNaming" || code != "IDE1006")
-                    rows[existing] = rows[existing] with { Count = rows[existing].Count + 1 };
+                var nextCount = finding.Code != "InconsistentNaming" || code != "IDE1006" ? current.Count + 1 : current.Count;
+                rows[existing] = current with
+                {
+                    Level = mergedLevel,
+                    InBuild = current.InBuild || twin is not null,
+                    Help = current.Help.Length != 0 ? current.Help : help,
+                    RaisedIn = current.RaisedIn.Length != 0 ? current.RaisedIn : raisedIn,
+                    Count = nextCount
+                };
                 continue;
             }
             index[key] = rows.Count;
             rows.Add(new(level, code, finding.Path, finding.Line, finding.Message, twin is not null, true,
-                (alias ?? finding).RiderKind, finding.Help.Length != 0 ? finding.Help : twin?.Help ?? "", finding.Category));
+                (alias ?? finding).RiderKind, help, finding.Category) { RaisedIn = raisedIn });
         }
 
         foreach (var finding in build.Where(f => !matched.Contains(f)))
         {
-            var row = new DiagnosticRow(finding.Level, finding.Code, finding.Path, finding.Line, finding.Message,
-                true, false, "", finding.Help, "") { RaisedIn = finding.RaisedIn };
             var key = (finding.Code, finding.Path, finding.Line, finding.Message);
-            if (index.TryGetValue(key, out var existing)) rows[existing] = row;
+            if (index.TryGetValue(key, out var existing))
+            {
+                var current = rows[existing];
+                rows[existing] = current with
+                {
+                    Level = LevelOrder(finding.Level) < LevelOrder(current.Level) ? finding.Level : current.Level,
+                    InBuild = true,
+                    Help = current.Help.Length != 0 ? current.Help : finding.Help,
+                    RaisedIn = current.RaisedIn.Length != 0 ? current.RaisedIn : finding.RaisedIn
+                };
+            }
             else
             {
                 index[key] = rows.Count;
-                rows.Add(row);
+                rows.Add(new(finding.Level, finding.Code, finding.Path, finding.Line, finding.Message,
+                    true, false, "", finding.Help, "") { RaisedIn = finding.RaisedIn });
             }
         }
         // The message is the last key, so two machines list the same findings in the same order.

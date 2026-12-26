@@ -26,7 +26,7 @@ internal sealed class CSharpText
         for (var index = 0; index < text.Length; index++)
             if (text[index] == '\n' || (text[index] == '\r' && (index + 1 == text.Length || text[index + 1] != '\n')))
                 _lineStarts.Add(index + 1);
-        var position = 0;
+        var position = text.Length > 0 && text[0] == '\uFEFF' ? 1 : 0;
         var lineStart = true;
         while (position < text.Length)
         {
@@ -126,7 +126,8 @@ internal sealed class CSharpText
             if (end < text.Length && text[end] == '\\') end += 2;
             else end++;
             while (end < text.Length && text[end] != '\'' && text[end] is not ('\r' or '\n')) end++;
-            end = Math.Min(end + 1, text.Length);
+            if (end < text.Length && text[end] == '\'') end++;
+            end = Math.Min(end, text.Length);
             tokens?.Add(new(CSharpTokenKind.Literal, position, end, LineOf(position), text[position..end], null));
             return end;
         }
@@ -201,7 +202,7 @@ internal sealed class CSharpText
                     continue;
                 }
                 holes = true;
-                position = Hole(position + 1, 1);
+                position = Hole(position + 1, 1, verbatim, raw: false);
                 continue;
             }
             if (dollars > 0 && character == '}' && position + 1 < text.Length && text[position + 1] == '}') position++;
@@ -253,7 +254,7 @@ internal sealed class CSharpText
                 if (run >= quotes)
                 {
                     var end = position + run;
-                    return (end, holes ? null : RawValue(text[(quote + quotes)..position]));
+                    return (end, holes ? null : RawValue(text[(quote + quotes)..(end - quotes)]));
                 }
                 position += run;
                 continue;
@@ -265,7 +266,7 @@ internal sealed class CSharpText
                 if (run >= dollars)
                 {
                     holes = true;
-                    position = Hole(position + run, dollars);
+                    position = Hole(position + run, dollars, verbatim: false, raw: true);
                     continue;
                 }
                 position += run;
@@ -280,26 +281,61 @@ internal sealed class CSharpText
     private static string RawValue(string content)
     {
         var lines = content.ReplaceLineEndings("\n").Split('\n');
-        if (lines.Length < 3) return content;
+        if (lines.Length < 2) return content;
         var indentation = lines[^1].Length - lines[^1].TrimStart().Length;
         return string.Join('\n', lines[1..^1].Select(line => line.Length >= indentation ? line[indentation..] : line.TrimStart()));
     }
 
     // The code of an interpolation hole, from position to after the closers that end it at depth 0.
-    private int Hole(int position, int closers)
+    // After an unnested ':' (not '::'), the remainder until the closing brace(s) is a literal format string.
+    private int Hole(int position, int closers, bool verbatim, bool raw)
     {
         var depth = 0;
+        var format = false;
         while (position < Text.Length)
         {
             var character = Text[position];
+            if (format)
+            {
+                if (character == '}')
+                {
+                    var run = 0;
+                    while (position + run < Text.Length && run < closers && Text[position + run] == '}') run++;
+                    if (run >= closers) return position + run;
+                    position += run;
+                    continue;
+                }
+                if (!raw)
+                {
+                    if (!verbatim && character == '\\' && position + 1 < Text.Length) { position += 2; continue; }
+                    if (!verbatim && character is '\r' or '\n') return position;
+                    if (verbatim && character == '"' && position + 1 < Text.Length && Text[position + 1] == '"') { position += 2; continue; }
+                    if (character == '"') return position;
+                }
+                position++;
+                continue;
+            }
             if (character == '}' && depth == 0)
             {
                 var run = 0;
                 while (position + run < Text.Length && run < closers && Text[position + run] == '}') run++;
-                return position + run;
+                if (run >= closers) return position + run;
+                position += run;
+                continue;
+            }
+            if (character == ':' && depth == 0)
+            {
+                if (position + 1 < Text.Length && Text[position + 1] == ':')
+                {
+                    position += 2;
+                    continue;
+                }
+                format = true;
+                position++;
+                continue;
             }
             if (character is '{' or '(' or '[') depth++;
-            else if (character is '}' or ')' or ']') depth--;
+            else if (character is '}' or ')' or ']' && depth > 0) depth--;
             if (character is '"' or '\'' or '$' or '@' || (character == '/' && position + 1 < Text.Length && Text[position + 1] is '/' or '*'))
             {
                 position = Next(position, null);

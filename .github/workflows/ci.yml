@@ -14,9 +14,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Fast path filter: skip the 3-OS .NET build/test/warnings matrix when only docs, plugins, or the
-  # Gemini export workflow changed. Required status-check jobs still run a 2 s no-op so branch
-  # protection stays green.
+  # Fast path filter: skip the 3-OS .NET build/test/warnings matrix when only docs or the
+  # Gemini export workflow changed. Changes under plugins/ still run the suite because
+  # SkillTests validates plugins/debug-trace/skills/ref/SKILL.md against `ref help`.
+  # Required status-check jobs still run a 2 s no-op so branch protection stays green.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -44,7 +45,7 @@ jobs:
               exit 0
             fi
           fi
-          mapfile -t files < <(git diff --name-only "$base" "$head")
+          mapfile -t files < <(git -c core.quotepath=false diff --name-only "$base" "$head")
           if [[ ${#files[@]} -eq 0 ]]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -52,7 +53,8 @@ jobs:
           code=false
           for f in "${files[@]}"; do
             case "$f" in
-              docs/*|plugins/*|*.md|.github/workflows/gemini-web-export.yml) ;;
+              plugins/*) code=true; break ;;
+              docs/*|*.md|.github/workflows/gemini-web-export.yml) ;;
               *) code=true; break ;;
             esac
           done
@@ -63,9 +65,9 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     steps:
-      - name: Skip warnings gate for docs/plugins-only change
+      - name: Skip warnings gate for docs-only change
         if: needs.changes.outputs.code != 'true'
-        run: echo "No code, build, or tooling files changed."
+        run: echo "No code, build, plugin, or tooling files changed."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.code == 'true'
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -91,9 +93,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Skip test matrix for docs/plugins-only change
+      - name: Skip test matrix for docs-only change
         if: needs.changes.outputs.code != 'true'
-        run: echo "No code, build, or tooling files changed."
+        run: echo "No code, build, plugin, or tooling files changed."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.changes.outputs.code == 'true'
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -141,6 +143,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(dotnet msbuild src/RefTrace.Cli/RefTrace.Cli.csproj -getProperty:Version -nologo)
+          version=${version%$'\r'}
           dotnet tool install RefTrace --version "$version" --source artifacts/packages --tool-path artifacts/smoke
           command=./artifacts/smoke/ref
           if [[ "$RUNNER_OS" == Windows ]]; then command+=.exe; fi
