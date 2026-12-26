@@ -452,4 +452,32 @@ public sealed class PackageApiTests(TestContext context)
         Assert.AreEqual("sealed class N.Box`1", ApiText.Describe(type));
         Assert.AreEqual("struct N.S", ApiText.Declaration(new("N.S", "struct", [], "System.ValueType", [], []) { Layout = "sequential" }));
     }
+
+    [TestMethod]
+    public async Task Api_BuildReferences_DoesNotConsumeMissingHintPathBeforeBuildFallbackAndHandlesEmptyHintPath()
+    {
+        var packagePath = Save("build-refs-fallback.1.0.0.nupkg", Package("BuildRefs", "1.0.0",
+            ("lib/net10.0/BuildRefs.dll", Fixture),
+            ("buildTransitive/net10.0/BuildRefs.targets", Encoding.UTF8.GetBytes("""
+                <Project>
+                  <ItemGroup>
+                    <Reference Include="Extra.dll"><HintPath>$(MSBuildThisFileDirectory)sub/Extra.dll</HintPath></Reference>
+                  </ItemGroup>
+                </Project>
+                """)),
+            ("build/net10.0/BuildRefs.targets", Encoding.UTF8.GetBytes("""
+                <Project>
+                  <ItemGroup>
+                    <Reference Include="Extra.dll"><HintPath></HintPath></Reference>
+                  </ItemGroup>
+                </Project>
+                """)),
+            ("build/net10.0/Extra.dll", Model)));
+
+        var result = await RunAsync(null, "api", packagePath, "--json");
+        Assert.AreEqual(0, result.Exit, result.Output + "\n" + result.Error);
+        var assemblies = Data(result.Output, "api").GetProperty("assemblies").EnumerateArray()
+            .Select(a => a.GetProperty("path").GetString()).ToArray();
+        CollectionAssert.Contains(assemblies, "build/net10.0/Extra.dll");
+    }
 }

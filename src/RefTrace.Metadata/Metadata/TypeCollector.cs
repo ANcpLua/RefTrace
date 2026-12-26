@@ -34,9 +34,26 @@ internal static class MetadataOwners
         return owners;
     }
 
+    private static readonly System.Buffers.SearchValues<char> s_hexadecimal =
+        System.Buffers.SearchValues.Create("0123456789ABCDEFabcdef");
+
+    // `file class Deleter` is compiled as <Orders>F1B2…__Deleter: the angle brackets hold its file's name.
+    public static bool IsFileLocal(string name)
+        => name.StartsWith('<') && name.IndexOf(">F", StringComparison.Ordinal) is > 0 and var hash
+           && name.IndexOf("__", hash, StringComparison.Ordinal) is var end && end > hash + 2
+           && name.AsSpan(hash + 2, end - hash - 2).IndexOfAnyExcept(s_hexadecimal) < 0;
+
+    // A file-local type, unless a source generator says that it wrote it, as the one for regular expressions does.
+    public static bool IsHandWrittenFileLocal(MetadataReader reader, MetadataNames names, TypeDefinition definition)
+        => IsFileLocal(reader.GetString(definition.Name)) && !definition.GetCustomAttributes()
+            .Any(a => names.Method(reader.GetCustomAttribute(a).Constructor).Type == "System.CodeDom.Compiler.GeneratedCodeAttribute");
+
     public static bool IsCompilerGenerated(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle)
     {
         var definition = reader.GetTypeDefinition(handle);
+        if (IsHandWrittenFileLocal(reader, names, definition))
+            return false;
+
         var name = reader.GetString(definition.Name);
         if (name is "<Module>" or "<PrivateImplementationDetails>"
             || name.StartsWith("<>", StringComparison.Ordinal)

@@ -568,8 +568,8 @@ internal sealed partial class MethodEffects
                 var eqSecond = Pop();
                 var eqFirst = Pop();
                 NullCheck? nullCheck = null;
-                if (eqFirst.IsNullLiteral && eqSecond.SourceVariable >= 0)
-                    nullCheck = new(eqSecond.SourceVariable, TrueWhenNull: code == ILOpCode.Ceq);
+                if (code == ILOpCode.Ceq && eqFirst.IsNullLiteral && eqSecond.SourceVariable >= 0)
+                    nullCheck = new(eqSecond.SourceVariable, TrueWhenNull: true);
                 else if (eqSecond.IsNullLiteral && eqFirst.SourceVariable >= 0)
                     nullCheck = new(eqFirst.SourceVariable, TrueWhenNull: code == ILOpCode.Ceq);
                 else if (code == ILOpCode.Ceq && eqFirst.NullTest is { } firstTest && eqSecond.Literal == "0")

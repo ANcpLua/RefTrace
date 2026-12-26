@@ -82,9 +82,9 @@ internal static class IlReader
             Require(bytes, position, size);
             var operand = size switch
             {
-                1 => IsBranch(code) ? (sbyte)bytes[position] : bytes[position],
+                1 => IsBranch(code) || code == 0x1f ? (sbyte)bytes[position] : bytes[position],
                 2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes[position..]),
-                4 => BinaryPrimitives.ReadInt32LittleEndian(bytes[position..]),
+                4 or 8 => BinaryPrimitives.ReadInt32LittleEndian(bytes[position..]),
                 _ => 0
             };
             position += size;

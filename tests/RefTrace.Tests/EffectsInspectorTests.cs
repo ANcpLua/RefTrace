@@ -437,6 +437,124 @@ namespace RefTrace.Tests
             Assert.AreEqual("", releasePure.Error);
         }
 
+        [TestMethod]
+        public void Read_ResolvesMultipleGenericInterfaceImplementationsIndependently()
+        {
+            var intCall = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.DualHandlerCaller"], Method = "CallInt", Pure = true });
+            Assert.IsTrue(intCall.Passed,
+                $"Expected CallInt via IDualHandler<int> to be pure, but found: {string.Join(", ", intCall.Methods.Single().Findings.Select(f => f.Category + ":" + f.Evidence.Reason))}");
+
+            var stringCall = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.DualHandlerCaller"], Method = "CallString", Pure = true });
+            Assert.IsFalse(stringCall.Passed,
+                "Calling IDualHandler<string>.Handle on DualHandler must resolve the impure string implementation, not the first matching interface.");
+            Assert.IsTrue(stringCall.Methods.Single().Findings.Any(f => f.Category == "filesystem"));
+        }
+
+        [TestMethod]
+        public void Read_RoundTripDateTimeFormatsWithNullProviderArePure()
+        {
+            foreach (var pureMethod in new[] { "DateTimeRoundTripWithNullProvider", "DateTimeOffsetSortableWithNullProvider" })
+            {
+                var report = EffectsInspector.Read([TestAssemblyPath],
+                    new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = pureMethod, Pure = true });
+                Assert.IsTrue(report.Passed,
+                    $"Expected {pureMethod} to be pure, but found: {string.Join(", ", report.Methods.Single().Findings.Select(f => f.Category + ":" + f.Evidence.Reason))}");
+            }
+
+            var general = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "DateTimeGeneralWithNullProvider", Pure = true });
+            Assert.IsFalse(general.Passed);
+            Assert.IsTrue(general.Methods.Single().Findings.Any(f => f.Category == "environment"));
+        }
+
+        [TestMethod]
+        public void Read_ReversedCgtUnAgainstNullDoesNotClearNullability()
+        {
+            using var reversedPe = CreateCgtUnNullCheckPe(reversed: true);
+            var reversedReport = EffectsInspector.Read([(reversedPe, "reversed-cgtun.dll")],
+                new() { Method = "Format", Pure = true });
+            Assert.IsFalse(reversedReport.Passed,
+                "cgt.un(ldnull, arg0) is always false and must never mark arg0 as non-null.");
+            Assert.IsTrue(reversedReport.Methods.Single().Findings.Any(f => f.Category == "environment"));
+
+            using var normalPe = CreateCgtUnNullCheckPe(reversed: false);
+            var normalReport = EffectsInspector.Read([(normalPe, "normal-cgtun.dll")],
+                new() { Method = "Format", Pure = true });
+            Assert.IsTrue(normalReport.Passed,
+                "cgt.un(arg0, ldnull) proves arg0 is non-null on the true branch.");
+        }
+
+        private static MemoryStream CreateCgtUnNullCheckPe(bool reversed)
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("CgtUnFixture.dll"),
+                metadata.GetOrAddGuid(reversed ? new Guid("6c7d8e9f-0123-4234-9567-89abcdef0123") : new Guid("7d8e9f01-1234-4345-a678-9abcdef01234")),
+                default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("CgtUnFixture"), new Version(1, 0, 0, 0),
+                default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0),
+                default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            var doubleRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Double"));
+            var formatProviderRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("IFormatProvider"));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("NullCheckOrder"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var toStringSig = new BlobBuilder();
+            new BlobEncoder(toStringSig).MethodSignature(isInstanceMethod: true).Parameters(1, r => r.Type().String(), p =>
+                p.AddParameter().Type().Type(formatProviderRef, isValueType: false));
+            var doubleToString = metadata.AddMemberReference(doubleRef, metadata.GetOrAddString("ToString"), metadata.GetOrAddBlob(toStringSig));
+
+            var code = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            var keep = code.DefineLabel();
+            var skip = code.DefineLabel();
+            code.LoadArgument(2);
+            code.Branch(ILOpCode.Brfalse_s, keep);
+            code.OpCode(ILOpCode.Ldnull);
+            code.OpCode(ILOpCode.Starg_s);
+            code.CodeBuilder.WriteByte(0);
+            code.MarkLabel(keep);
+            if (reversed)
+            {
+                code.OpCode(ILOpCode.Ldnull);
+                code.LoadArgument(0);
+            }
+            else
+            {
+                code.LoadArgument(0);
+                code.OpCode(ILOpCode.Ldnull);
+            }
+            code.OpCode(ILOpCode.Cgt_un);
+            code.Branch(ILOpCode.Brfalse_s, skip);
+            code.OpCode(ILOpCode.Ldarga_s);
+            code.CodeBuilder.WriteByte(1);
+            code.LoadArgument(0);
+            code.Call(doubleToString);
+            code.OpCode(ILOpCode.Ret);
+            code.MarkLabel(skip);
+            code.LoadString(metadata.GetOrAddUserString(""));
+            code.OpCode(ILOpCode.Ret);
+
+            var methodSig = new BlobBuilder();
+            new BlobEncoder(methodSig).MethodSignature().Parameters(3, r => r.Type().String(), p =>
+            {
+                p.AddParameter().Type().Type(formatProviderRef, isValueType: false);
+                p.AddParameter().Type().Double();
+                p.AddParameter().Type().Boolean();
+            });
+            var bodies = new BlobBuilder();
+            var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("Format"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return new(output.ToArray());
+        }
+
         private static byte[] CreateDebuggablePe(string assemblyName, bool isDebug)
         {
             var metadata = new MetadataBuilder();
@@ -613,5 +731,26 @@ namespace RefTrace.EffectFixtures
             }
             return formatted;
         }
+
+        public static string DateTimeRoundTripWithNullProvider(DateTime dt) => dt.ToString("O", null);
+        public static string DateTimeOffsetSortableWithNullProvider(DateTimeOffset dto) => dto.ToString("s", null);
+        public static string DateTimeGeneralWithNullProvider(DateTime dt) => dt.ToString("G", null);
+    }
+
+    public interface IDualHandler<in T>
+    {
+        string Handle(T value);
+    }
+
+    public sealed class DualHandler : IDualHandler<int>, IDualHandler<string>
+    {
+        public string Handle(int value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        public string Handle(string value) => File.Exists(value) ? "yes" : "no";
+    }
+
+    public static class DualHandlerCaller
+    {
+        public static string CallInt(DualHandler handler) => ((IDualHandler<int>)handler).Handle(1);
+        public static string CallString(DualHandler handler) => ((IDualHandler<string>)handler).Handle("x");
     }
 }

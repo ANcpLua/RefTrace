@@ -308,6 +308,36 @@ public sealed class UnusedUnitTests
     {
         Assert.AreEqual("8.0.1", ReleaseCatalog.RangeMinimum("[8.0.1, )"));
         Assert.AreEqual("1.2.3", ReleaseCatalog.RangeMinimum(">= 1.2.3"));
+        Assert.AreEqual("1.2.3", ReleaseCatalog.RangeMinimum("> 1.2.3"));
+        Assert.AreEqual("1.2.3", ReleaseCatalog.RangeMinimum("1.2.3"));
+        Assert.IsNull(ReleaseCatalog.RangeMinimum("< 2.0.0"));
+        Assert.IsNull(ReleaseCatalog.RangeMinimum("<= 2.0.0"));
+        Assert.IsNull(ReleaseCatalog.RangeMinimum("(, 2.0.0)"));
         Assert.IsNull(ReleaseCatalog.RangeMinimum(""));
+    }
+
+    [TestMethod]
+    public void ReadTargetAssets_DoesNotSilentlySelectDifferentRidWhenRidExplicitlyRequested()
+    {
+        const string assetsJson = """
+            {
+              "version": 3,
+              "targets": {
+                "net11.0/osx-arm64": {}
+              },
+              "libraries": {},
+              "packageFolders": { "/tmp/packages/": {} },
+              "projectFileDependencyGroups": { "net11.0": [] }
+            }
+            """;
+
+        using var wrongRid = new MemoryStream(Encoding.UTF8.GetBytes(assetsJson));
+        var error = Assert.ThrowsExactly<InspectionException>(() =>
+            AssetsInspector.ReadTargetAssets(wrongRid, "/fixture/project.assets.json", "net11.0", "linux-x64"));
+        Assert.AreEqual("target-not-found", error.Code);
+
+        using var noRid = new MemoryStream(Encoding.UTF8.GetBytes(assetsJson));
+        var selected = AssetsInspector.ReadTargetAssets(noRid, "/fixture/project.assets.json", "net11.0");
+        Assert.AreEqual("osx-arm64", selected.Graph.RuntimeIdentifier);
     }
 }

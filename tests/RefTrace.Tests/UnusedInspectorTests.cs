@@ -74,6 +74,9 @@ public sealed class UnusedInspectorTests(TestContext context)
         WriteNupkg(_feedDir, "Used.Lib", "1.0.0",
             [("lib/net11.0/Used.Lib.dll", usedDll)],
             dependencies: [("Pinned.Transitive", "1.0.0")]);
+        WriteNupkg(_feedDir, "Used.Lib.UnusedSink", "1.0.0",
+            [("lib/net11.0/Used.Lib.UnusedSink.dll", deadDll)],
+            dependencies: [("Used.Lib", "1.0.0")]);
         WriteNupkg(_feedDir, "Dead.Lib", "1.0.0",
             [
                 ("lib/net11.0/Dead.Lib.dll", deadDll),
@@ -875,6 +878,39 @@ public sealed class UnusedInspectorTests(TestContext context)
 
         // 3. User-declared, actively used Microsoft.ApplicationInsights is NOT flagged as transitive-bloat.
         Assert.IsFalse(report.Findings.Any(f => f.Package == "Microsoft.ApplicationInsights"));
+    }
+
+    [TestMethod]
+    public async Task UnusedSatellitePackageAndExcludedBuildAssets_AreFlaggedAsUnused()
+    {
+        var repo = CreateWorkspace("satellite-and-exclude-build");
+        WriteFile(repo, "Sample.slnx", """<Solution><Project Path="App/App.csproj" /></Solution>""");
+        WriteFile(repo, "App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Used.Lib" Version="1.0.0" />
+                <PackageReference Include="Used.Lib.UnusedSink" Version="1.0.0" />
+                <PackageReference Include="Fake.BuildTask" Version="1.0.0" ExcludeAssets="build" />
+                <PackageReference Include="Fake.BuildTransitive" Version="1.0.0" ExcludeAssets="build" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repo, "App/Program.cs", """
+            namespace App;
+            public static class Runner { public static int Run() => Used.Lib.Helper.Value(); }
+            """);
+
+        await BuildSolutionAsync(repo, "Sample.slnx");
+        var report = await UnusedInspector.RunAsync(new(Path.Combine(repo, "Sample.slnx")), IsolatedHost(repo), context.CancellationToken);
+
+        Assert.AreEqual("fail", report.Verdict);
+        var unused = report.Findings.Where(f => f.Category == UnusedInspector.UnusedPackage).Select(f => f.Package).ToArray();
+        Assert.Contains("Used.Lib.UnusedSink", unused);
+        Assert.Contains("Fake.BuildTask", unused);
+        Assert.DoesNotContain("Used.Lib", unused);
+        Assert.DoesNotContain("Fake.BuildTransitive", unused);
+        Assert.IsTrue(report.Classified.Any(c => c.Package == "Fake.BuildTransitive" && c.Classification == "build-assets"));
     }
 
     private string CreateWorkspace(string name, bool allowAmbientSources = false)

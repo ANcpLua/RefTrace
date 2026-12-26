@@ -252,7 +252,9 @@ public static class ShapesInspector
                         if (ins.Kind == IlOperandKind.Token)
                         {
                             var th = MetadataTokens.EntityHandle(ins.Token);
-                            if (th.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)
+                            if (th.Kind == HandleKind.TypeSpecification)
+                                recentTypes.Add((i, reader.GetTypeSpecification((TypeSpecificationHandle)th).DecodeSignature(sigTypes, null).Name));
+                            else if (th.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference)
                                 recentTypes.Add((i, names.Type(th)));
                             continue;
                         }
@@ -375,7 +377,7 @@ public static class ShapesInspector
         var reachable = new HashSet<MethodId>();
         var reachableTypes = new HashSet<(string Assembly, string Type)>();
         var queue = new Queue<MethodId>();
-        var registeredImpls = registrations.Select(r => r.ImplementationType).ToHashSet(StringComparer.Ordinal);
+        var registeredImpls = registrations.Select(r => StripGenericArgs(r.ImplementationType)).ToHashSet(StringComparer.Ordinal);
 
         var methodsByType = graph.Methods.Values.GroupBy(m => (m.Id.Assembly, m.Id.Type))
             .ToDictionary(g => g.Key, g => g.ToArray());
@@ -649,18 +651,21 @@ public static class ShapesInspector
             foreach (var (paramType, elementType) in selectedCtor)
             {
                 var dep = elementType ?? paramType;
-                if (regsByService.TryGetValue(dep, out var impls))
+                if (regsByService.TryGetValue(dep, out var impls)
+                    || regsByService.TryGetValue(StripGenericArgs(dep), out impls))
                 {
                     foreach (var impl in impls)
                     {
-                        ctorNodes.Add(impl.ImplementationType);
-                        ctorEdges.Add((typeName, impl.ImplementationType));
+                        var implNode = ResolveTypeNode(typeInfos, impl.ImplementationType);
+                        ctorNodes.Add(implNode);
+                        ctorEdges.Add((typeName, implNode));
                     }
                 }
-                else if (typeInfos.ContainsKey(dep))
+                else if (TryGetTypeInfo(typeInfos, dep, out _))
                 {
-                    ctorNodes.Add(dep);
-                    ctorEdges.Add((typeName, dep));
+                    var depNode = ResolveTypeNode(typeInfos, dep);
+                    ctorNodes.Add(depNode);
+                    ctorEdges.Add((typeName, depNode));
                 }
             }
         }
@@ -686,13 +691,14 @@ public static class ShapesInspector
             while (queue.Count > 0)
             {
                 var (currentImpl, chain) = queue.Dequeue();
-                if (!typeInfos.TryGetValue(currentImpl, out var info) || info.Constructors.Count == 0) continue;
+                if (!TryGetTypeInfo(typeInfos, currentImpl, out var info) || info.Constructors.Count == 0) continue;
                 var selectedCtor = info.Constructors.OrderByDescending(c => c.Count).First();
 
                 foreach (var (paramType, elementType) in selectedCtor)
                 {
                     var depService = elementType ?? paramType;
-                    if (regsByService.TryGetValue(depService, out var depRegs))
+                    if (regsByService.TryGetValue(depService, out var depRegs)
+                        || regsByService.TryGetValue(StripGenericArgs(depService), out depRegs))
                     {
                         foreach (var depReg in depRegs)
                         {
@@ -714,7 +720,7 @@ public static class ShapesInspector
                             }
                         }
                     }
-                    else if (typeInfos.ContainsKey(depService) && visited.Add(depService))
+                    else if (TryGetTypeInfo(typeInfos, depService, out _) && visited.Add(depService))
                     {
                         queue.Enqueue((depService, [.. chain, depService]));
                     }
@@ -742,9 +748,9 @@ public static class ShapesInspector
                 if (!callsByTarget.TryGetValue(parent, out var delegated) || delegated.Count == 0) continue;
 
                 // Match direct field (decorator) or collection field (composite) of the same parent/interface type.
-                var directField = info.InstanceFields.FirstOrDefault(f => f.FieldType == parent);
+                var directField = info.InstanceFields.FirstOrDefault(f => StripGenericArgs(f.FieldType) == parent);
                 var compositeField = directField.Name is null
-                    ? info.InstanceFields.FirstOrDefault(f => f.ElementType == parent)
+                    ? info.InstanceFields.FirstOrDefault(f => f.ElementType is not null && StripGenericArgs(f.ElementType) == parent)
                     : default;
 
                 var matchedField = directField.Name is not null ? directField : compositeField;
@@ -752,7 +758,9 @@ public static class ShapesInspector
 
                 var kind = directField.Name is not null ? "decorator" : "composite";
                 var acceptedInCtor = info.Constructors.Any(ctor => ctor.Any(p =>
-                    kind == "decorator" ? p.ParamType == parent : p.ElementType == parent));
+                    kind == "decorator"
+                        ? StripGenericArgs(p.ParamType) == parent
+                        : p.ElementType is not null && StripGenericArgs(p.ElementType) == parent));
                 if (!acceptedInCtor) continue;
 
                 decorators.Add(new(info.Assembly, typeName, parent, kind, matchedField.Name,
@@ -792,6 +800,31 @@ public static class ShapesInspector
 
     private static bool MatchesAny(string value, IReadOnlyList<string> patterns)
         => patterns.Any(p => FileSystemName.MatchesSimpleExpression(p, value, ignoreCase: false));
+
+    private static bool TryGetTypeInfo(
+        Dictionary<string, TypeShapeInfo> typeInfos,
+        string typeName,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TypeShapeInfo? info)
+        => typeInfos.TryGetValue(typeName, out info) || typeInfos.TryGetValue(StripGenericArgs(typeName), out info);
+
+    private static string ResolveTypeNode(Dictionary<string, TypeShapeInfo> typeInfos, string typeName)
+    {
+        if (typeInfos.ContainsKey(typeName)) return typeName;
+        var bare = StripGenericArgs(typeName);
+        return typeInfos.ContainsKey(bare) ? bare : typeName;
+    }
+
+    private static string StripGenericArgs(string name)
+    {
+        if (!name.EndsWith('>')) return name;
+        var depth = 0;
+        for (var i = name.Length - 1; i >= 0; i--)
+        {
+            if (name[i] == '>') depth++;
+            else if (name[i] == '<' && --depth == 0) return name[..i];
+        }
+        return name;
+    }
 
     private static string ExtractTypeFromCaller(string caller)
     {
@@ -882,12 +915,16 @@ public static class ShapesInspector
             => reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
 
         public DecodedType GetGenericInstantiation(DecodedType genericType, ImmutableArray<DecodedType> typeArguments)
-            => CollectionWrappers.Contains(genericType.Name) && typeArguments.Length == 1
-                ? new(genericType.Name, typeArguments[0].Name)
-                : new(genericType.Name, null);
+        {
+            var formatted = $"{genericType.Name}<{string.Join(",", typeArguments.Select(a => a.Name))}>";
+            return CollectionWrappers.Contains(genericType.Name) && typeArguments.Length == 1
+                ? new(formatted, typeArguments[0].Name)
+                : new(formatted, null);
+        }
 
         public DecodedType GetSZArrayType(DecodedType elementType) => new(elementType.Name + "[]", elementType.Name);
-        public DecodedType GetArrayType(DecodedType elementType, ArrayShape shape) => new(elementType.Name + "[]", elementType.Name);
+        public DecodedType GetArrayType(DecodedType elementType, ArrayShape shape)
+            => new($"{elementType.Name}[{new string(',', Math.Max(0, shape.Rank - 1))}]", elementType.Name);
         public DecodedType GetByReferenceType(DecodedType elementType) => new(elementType.Name + "&", elementType.ElementName);
         public DecodedType GetFunctionPointerType(MethodSignature<DecodedType> signature) => new("method-pointer", null);
         public DecodedType GetGenericMethodParameter(object? genericContext, int index) => new("!!" + index, null);

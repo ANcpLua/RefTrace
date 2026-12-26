@@ -199,11 +199,24 @@ internal static class EffectCatalog
         var first = called.HasThis ? 1 : 0;
         for (var i = 0; i < parameters.Length; i++)
         {
-            // A culture or a comparison that is passed decides; null stands for the current culture.
+            // A culture or a comparison that is passed decides; null stands for the current culture,
+            // except on round-trip ToString formats ("O", "R", "s", "u") which ignore the format provider.
             if (parameters[i].Name is "System.IFormatProvider" or "System.Globalization.CultureInfo")
+            {
+                if (called.Name == "ToString" && IsCultureFormatted(on))
+                {
+                    for (var f = 0; f < parameters.Length; f++)
+                    {
+                        if (parameters[f].Name == "System.String"
+                            && f + first < arguments.Count
+                            && IsRoundTripFormat(on, arguments[f + first].Literal))
+                            return false;
+                    }
+                }
                 return i + first < arguments.Count
                     && (arguments[i + first].MayBeNull || arguments[i + first] is { Nodes.Length: 0, Literal: null })
                     && IsCultureFormatted(FormattedType(called, on));
+            }
             if (parameters[i].Name is "System.StringComparison") return arguments.ElementAtOrDefault(i + first).Literal is "0" or "1";
         }
         switch (on.Name)

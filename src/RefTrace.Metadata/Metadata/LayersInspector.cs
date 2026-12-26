@@ -292,9 +292,16 @@ public static class LayersInspector
                                     foreach (var (asm, tgt) in collector.CollectFromHandle(tokenHandle))
                                         Record(sourceType, memberName, asm, tgt, "il-type");
                                 }
-                                else if (tokenHandle.Kind is HandleKind.MethodDefinition or HandleKind.MethodSpecification or HandleKind.MemberReference)
+                                else if (tokenHandle.Kind is HandleKind.MethodDefinition or HandleKind.MethodSpecification)
                                 {
                                     RecordMethodToken(reader, names, collector, tokenHandle, sourceType, memberName, "il-call", Record);
+                                }
+                                else if (tokenHandle.Kind == HandleKind.MemberReference)
+                                {
+                                    if (reader.GetMemberReference((MemberReferenceHandle)tokenHandle).GetKind() == MemberReferenceKind.Field)
+                                        RecordFieldToken(reader, collector, tokenHandle, sourceType, memberName, Record);
+                                    else
+                                        RecordMethodToken(reader, names, collector, tokenHandle, sourceType, memberName, "il-call", Record);
                                 }
                                 else if (tokenHandle.Kind == HandleKind.FieldDefinition)
                                 {

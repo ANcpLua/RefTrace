@@ -25,6 +25,10 @@ public sealed class AotPublishInspectorTests(TestContext context)
         Assert.AreEqual("IL3053", report[1].Code);
         Assert.AreEqual("NETSDK1207", report[2].Code);
         Assert.IsEmpty(AotPublishInspector.ParseDiagnostics("Build succeeded."));
+        Assert.IsEmpty(AotPublishInspector.ParseDiagnostics("""
+            No error CS0168 found in this run.
+            Resolved error IL2026 in generator output.
+            """));
     }
 
     [TestMethod]
@@ -33,6 +37,12 @@ public sealed class AotPublishInspectorTests(TestContext context)
         await Assert.ThrowsExactlyAsync<InspectionException>(() => AotPublishInspector.RunAsync(
             Path.Combine(context.TestTempDirectory!, "missing.csproj"), "osx-arm64", context.TestTempDirectory!,
             TimeSpan.FromSeconds(1), cancellationToken: context.CancellationToken));
+
+        var project = CreateFixtureProject("same-dir");
+        var sourceDirWithTrailingSep = Path.GetDirectoryName(project)! + Path.DirectorySeparatorChar;
+        var ex = await Assert.ThrowsExactlyAsync<InspectionException>(() => AotPublishInspector.RunAsync(
+            project, "osx-arm64", sourceDirWithTrailingSep, TimeSpan.FromSeconds(1), cancellationToken: context.CancellationToken));
+        Assert.AreEqual("invalid-argument", ex.Code);
     }
 
     [TestMethod]

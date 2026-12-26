@@ -34,6 +34,7 @@ public sealed class OutdatedCommandTests(TestContext context)
         public string Root { get; }
         // Package ID in lower case and the versions the package source lists; a missing ID is on no source.
         public Dictionary<string, string[]> Versions { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string[]> SearchProblems { get; } = new(StringComparer.Ordinal);
         // The local tools as dotnet resolves them: package ID, version and the manifest that pins them.
         public List<(string Id, string Version, string Manifest)> Tools { get; } = [];
         public string? GlobalJb { get; set; }
@@ -96,7 +97,7 @@ public sealed class OutdatedCommandTests(TestContext context)
                     : new(0, JsonSerializer.Serialize(new
                     {
                         version = 2,
-                        problems = Array.Empty<string>(),
+                        problems = SearchProblems.GetValueOrDefault(id.ToLowerInvariant(), []),
                         searchResult = new[] { new { sourceName = "nuget.org", packages = Versions.GetValueOrDefault(id.ToLowerInvariant(), []).Select(version => new { id, version }) } }
                     }), ""),
                 _ => throw new AssertFailedException("unexpected command: dotnet " + string.Join(' ', arguments))
@@ -481,5 +482,25 @@ public sealed class OutdatedCommandTests(TestContext context)
         Assert.AreEqual(0, help.Exit);
         foreach (var option in new[] { "--prerelease", "--json" }) Assert.Contains(option, help.Output);
         Assert.Contains("outdated [<solution>]", (await Fixtures.RunCliAsync(context, "help")).Output);
+    }
+
+    [TestMethod]
+    public async Task PartialSourceFailureAndSdkBuildMetadata_ReportIncompleteAndPatchStep()
+    {
+        var machine = new Machine(context) { GlobalJb = "2026.3.1" };
+        machine.InstallRider("2026.3.2");
+        machine.Write("global.json", """{"sdk": {"version": "11.0.100+build1"}, "msbuild-sdks": {"MSTest.Sdk": "4.5.2"}}""");
+        machine.SdkIndex = """{"releases-index": [{"channel-version": "11.0", "latest-sdk": "11.0.101"}]}""";
+        machine.Versions["mstest.sdk"] = ["4.5.2"];
+        machine.SearchProblems["mstest.sdk"] = ["private-feed returned HTTP 401"];
+        machine.Versions[Jb] = ["2026.3.1"];
+        machine.SearchProblems[Jb] = ["private-feed returned HTTP 401"];
+
+        var result = await RunAsync(machine);
+        Assert.AreEqual(2, result.Exit, result.Output);
+        Assert.Contains("MSTest.Sdk could not be looked up: private-feed returned HTTP 401", result.Output);
+        Assert.Contains("JetBrains.ReSharper.GlobalTools could not be looked up for the comparison with Rider: private-feed returned HTTP 401", result.Output);
+        Assert.DoesNotContain("No package source lists JetBrains.ReSharper.GlobalTools 2026.3.2 yet", result.Output);
+        Assert.Contains(".NET SDK  11.0.100+build1 -> 11.0.101 (patch)", result.Output);
     }
 }

@@ -118,14 +118,20 @@ public static partial class OutdatedInspector
             var found = await searching[(pin.Id.ToLowerInvariant(), prerelease)].ConfigureAwait(false);
             if (!ReleaseCatalog.IsVersion(pin.Version))
                 problems.Add($"{pin.Id} {pin.Version} ({pin.Source}) is not a NuGet version, so it was not compared");
-            else if (ReleaseCatalog.Newest(found.Versions, pin.Version, prerelease) is not { } latest)
+            else
             {
-                if (found.Problem.Length == 0) problems.Add($"{pin.Id} ({pin.Source}) is on no package source");
-                else if (failedSearches.TryGetValue(found.Problem, out var names)) names.Add(pin.Id);
-                else failedSearches[found.Problem] = [pin.Id];
+                if (found.Problem.Length != 0)
+                {
+                    if (failedSearches.TryGetValue(found.Problem, out var names)) names.Add(pin.Id);
+                    else failedSearches[found.Problem] = [pin.Id];
+                }
+                if (ReleaseCatalog.Newest(found.Versions, pin.Version, prerelease) is not { } latest)
+                {
+                    if (found.Problem.Length == 0) problems.Add($"{pin.Id} ({pin.Source}) is on no package source");
+                }
+                else if (ReleaseCatalog.Compare(latest, pin.Version) > 0)
+                    rows.Add(new(pin.Kind, pin.Id, pin.Version, latest, pin.Source));
             }
-            else if (ReleaseCatalog.Compare(latest, pin.Version) > 0)
-                rows.Add(new(pin.Kind, pin.Id, pin.Version, latest, pin.Source));
         }
         problems.AddRange(failedSearches.Select(failed =>
             $"{string.Join(", ", failed.Value.Distinct(StringComparer.OrdinalIgnoreCase))} could not be looked up: {failed.Key}"));
@@ -173,7 +179,7 @@ public static partial class OutdatedInspector
             rider = rider with { Jb = tools };
             if (match is null && tools.Any(tool => tool.Relation == "older"))
             {
-                if (listed.Versions.Count == 0)
+                if (listed.Versions.Count == 0 || listed.Problem.Length != 0)
                     problems.Add($"{InspectCodeNotes.ToolPackage} could not be looked up for the comparison with Rider"
                         + (listed.Problem.Length == 0 ? "" : ": " + listed.Problem));
                 else
@@ -365,7 +371,7 @@ public static partial class OutdatedInspector
     {
         var step = ReleaseCatalog.Step(current, latest);
         if (step != "patch") return step;
-        static int Band(string version) => int.TryParse(version.Split('.', '-')[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var patch) ? patch / 100 : 0;
+        static int Band(string version) => int.TryParse(version.Split('.', '-', '+')[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var patch) ? patch / 100 : 0;
         return Band(current) == Band(latest) ? "patch" : "feature band";
     }
 
