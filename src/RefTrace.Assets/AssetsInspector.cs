@@ -54,11 +54,14 @@ public static class AssetsInspector
             libraries.TryAdd(Key(entry.Name, entry.Version.ToNormalizedString()), entry);
         }
         var packageAssets = new Dictionary<string, PackageAssetInfo>(StringComparer.OrdinalIgnoreCase);
+        var seenLibraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootId };
 
         foreach (var library in selected.Libraries.OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(library.Name) || library.Version is null)
                 throw new InspectionException("invalid-artifact", $"A library in target '{selected.Name}' has no valid name or version.");
+            if (!seenLibraries.Add(library.Name))
+                throw new InspectionException("invalid-artifact", $"Target '{selected.Name}' records dependency '{library.Name}' more than once.", sourcePath);
             var version = library.Version.ToNormalizedString();
             libraries.TryGetValue(Key(library.Name, version), out var metadata);
             var kind = library.Type ?? metadata?.Type ?? "unknown";

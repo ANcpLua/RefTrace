@@ -160,4 +160,28 @@ public sealed class AssetsInspectorTests
         var graph = Fixtures.Read(json);
         Assert.HasCount(2, graph.Nodes);
     }
+
+    [TestMethod]
+    public void Read_DuplicatePackageVersionsInTarget_RejectsAsInvalidArtifact()
+    {
+        const string json = """
+            {
+              "version": 3,
+              "targets": {
+                "net10.0": {
+                  "Alpha/1.0.0": { "type": "package" },
+                  "Alpha/2.0.0": { "type": "package" }
+                }
+              },
+              "libraries": {
+                "Alpha/1.0.0": { "type": "package", "path": "alpha/1.0.0", "files": [] },
+                "Alpha/2.0.0": { "type": "package", "path": "alpha/2.0.0", "files": [] }
+              },
+              "projectFileDependencyGroups": { "net10.0": ["Alpha >= 1.0.0"] }
+            }
+            """;
+        var error = Assert.ThrowsExactly<InspectionException>(() => Fixtures.Read(json));
+        Assert.AreEqual("invalid-artifact", error.Code);
+        StringAssert.Contains(error.Message, "Alpha");
+    }
 }

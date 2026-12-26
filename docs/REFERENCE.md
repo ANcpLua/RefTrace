@@ -947,7 +947,9 @@ does not establish AOT compatibility.
   assembly under `ref/` when there is one, otherwise the DLL under `lib/`. It adds an assembly that a
   `.targets` or `.props` file in `build/<framework>/` or `buildTransitive/<framework>/` references with a
   `<Reference>` item and a `HintPath`, taking the copy beside that file; a condition in the file can select
-  another copy, which only an MSBuild evaluation of the consuming project can tell. Task assemblies
+  another copy, which only an MSBuild evaluation of the consuming project can tell. In JSON, `published` and
+  `listed` are omitted for a local `.nupkg`, and `referencedBy` names the build file that brings an assembly
+  (omitted for `lib/` and `ref/`). Task assemblies
   (`<UsingTask>`), satellite assemblies, `runtimes/`, `tools/` and `analyzers/` are not read, and a native DLL
   is skipped. The API is what the metadata declares as
   public or protected; it says nothing about behavior. `[Experimental]` and `[Obsolete]` are read from the
@@ -1121,7 +1123,8 @@ is a published release, not your changes.
 
 Layout:
 
-* `RefTrace.Model`: typed reports, graph queries and policies; no package dependencies.
+* `RefTrace.Model`: typed reports, graph queries and policies; no runtime package dependencies (build-time
+  `ANcpLua.Fprog.Analyzers` with `PrivateAssets="all"`).
 * `RefTrace.Metadata`: PE/IL readers, SDK evidence and static reflection/AOT inspection.
 * `RefTrace.Assets`: NuGet restore-file adapter, and the package source and `.nupkg` reader of `ref api`.
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.

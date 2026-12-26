@@ -13,8 +13,14 @@ public static class GraphQueries
     public static DependencyTrace Explain(DependencyGraph graph, string dependency)
     {
         var nodes = IndexNodes(graph.Nodes);
+        if (!nodes.ContainsKey(dependency))
+        {
+            return new(dependency, false, []);
+        }
+
         var outgoing = IndexOutgoing(graph.Edges);
-        var path = FindPath(graph.RootId, nodes, outgoing, dependency);
+        var (visited, previous) = BuildParents(graph.RootId, outgoing);
+        var path = TraceBack(dependency, nodes, visited, previous);
         return new(dependency, !path.IsEmpty, path);
     }
 
@@ -49,9 +55,7 @@ public static class GraphQueries
                 "A forbidden pattern matches an unresolved dependency constraint. No pass/fail conclusion can be drawn for that dependency."));
         }
 
-        var nodes = IndexNodes(graph.Nodes);
-        var outgoing = IndexOutgoing(graph.Edges);
-        var violations = ImmutableArray.CreateBuilder<PolicyViolation>();
+        var matches = ImmutableArray.CreateBuilder<(string Pattern, DependencyNode Node)>();
         foreach (var node in graph.Nodes)
         {
             ImmutableArray<string> patterns = node.Kind switch
@@ -62,12 +66,25 @@ public static class GraphQueries
             };
             foreach (var pattern in patterns.Where(pattern => MatchesNode(node, pattern, ignoreProjectPathCase)))
             {
-                violations.Add(new(pattern, node, FindPath(graph.RootId, nodes, outgoing, node.Id)));
+                matches.Add((pattern, node));
             }
         }
 
-        var found = violations.ToImmutable();
-        return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, found.IsEmpty, found, unresolved));
+        if (matches.Count == 0)
+        {
+            return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, true, [], unresolved));
+        }
+
+        var nodes = IndexNodes(graph.Nodes);
+        var outgoing = IndexOutgoing(graph.Edges);
+        var (visited, previous) = BuildParents(graph.RootId, outgoing);
+        var violations = ImmutableArray.CreateBuilder<PolicyViolation>(matches.Count);
+        foreach (var (pattern, node) in matches)
+        {
+            violations.Add(new(pattern, node, TraceBack(node.Id, nodes, visited, previous)));
+        }
+
+        return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, false, violations.ToImmutable(), unresolved));
     }
 
     private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase) =>
@@ -90,7 +107,7 @@ public static class GraphQueries
 
     private static Dictionary<string, ImmutableArray<string>> IndexOutgoing(ImmutableArray<DependencyEdge> edges)
     {
-        var grouped = new SortedDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var edge in edges)
         {
             if (!grouped.TryGetValue(edge.From, out var targets))
@@ -101,7 +118,7 @@ public static class GraphQueries
             targets.Add(edge.To);
         }
 
-        var map = new Dictionary<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, ImmutableArray<string>>(grouped.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var (from, targets) in grouped)
         {
             map[from] = [.. targets.Order(StringComparer.OrdinalIgnoreCase)];
@@ -109,22 +126,17 @@ public static class GraphQueries
         return map;
     }
 
-    private static ImmutableArray<DependencyNode> FindPath(
+    private static (HashSet<string> Visited, Dictionary<string, string> Previous) BuildParents(
         string rootId,
-        Dictionary<string, DependencyNode> nodes,
-        Dictionary<string, ImmutableArray<string>> outgoing,
-        string destination)
+        Dictionary<string, ImmutableArray<string>> outgoing)
     {
-        if (!nodes.ContainsKey(destination)) return [];
-
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootId };
         var previous = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var pending = new Queue<string>();
         pending.Enqueue(rootId);
 
-        while (!visited.Contains(destination))
+        while (pending.TryDequeue(out var current))
         {
-            if (!pending.TryDequeue(out var current)) return [];
             if (!outgoing.TryGetValue(current, out var targets)) continue;
             foreach (var target in targets)
             {
@@ -136,14 +148,17 @@ public static class GraphQueries
             }
         }
 
-        return TraceBack(destination, nodes, previous);
+        return (visited, previous);
     }
 
     private static ImmutableArray<DependencyNode> TraceBack(
         string destination,
         Dictionary<string, DependencyNode> nodes,
+        HashSet<string> visited,
         Dictionary<string, string> previous)
     {
+        if (!visited.Contains(destination)) return [];
+
         var reversed = new List<DependencyNode>();
         var current = destination;
         while (true)

@@ -25,7 +25,7 @@ warnings: build tools
 	$(DOTNET) artifacts/warnings-tool/RefTrace.Cli.dll warnings RefTrace.slnx --gate -c Release --rider-only
 purity: build
 	$(DOTNET) artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll effects artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure
-	! git grep -n '"FP0901' -- '*.cs'
+	@rc=0; git grep -n '"FP0901' -- '*.cs' || rc=$$?; test "$$rc" -eq 1
 check: test audit-test warnings purity
 pack:
 	$(DOTNET) pack src/RefTrace.Cli -c Release -o artifacts/packages "-bl:artifacts/pack-{}.binlog"
