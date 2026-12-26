@@ -63,8 +63,8 @@ public static partial class WarningsInspector
         + " is for a caller whose own build, with warnings as errors, has just succeeded, and it leaves no warning a warning to get past a failure: "
         + "run `ref warnings` without " + RiderOnlyOption + " to list the build's findings.";
 
-    // What the rebuild gave: whether it succeeded, its console text, the lines of RefTrace's logger and its wall time.
-    private readonly record struct Rebuild(bool Succeeded, string Console, string Events, TimeSpan Elapsed);
+    // What the rebuild gave: whether it succeeded, its parsed findings and its wall time.
+    private readonly record struct Rebuild(bool Succeeded, IReadOnlyList<EngineFinding> Findings, TimeSpan Elapsed);
 
     private static readonly string[] TargetPatterns = ["*.slnx", "*.sln", "*.csproj", "*.fsproj", "*.vbproj"];
     private static readonly IReadOnlyList<string> DisabledSettingsLayers = SolutionFolder.DisabledSettingsLayers;
@@ -215,7 +215,7 @@ public static partial class WarningsInspector
             // The trailing separator matters: repositories build paths such as $(ArtifactsPath)bin/ on it.
             var building = options.RiderOnly ? null
                 : OrStop(BuildAsync(buildTargets, Directory.CreateDirectory(Path.Combine(run, "build")).FullName + Path.DirectorySeparatorChar,
-                    run, options.Configuration, Start, clock, stopped), stop);
+                    run, root, target, options.Configuration, Start, clock, stopped), stop);
 
             var inspecting = OrStop(InspectedAsync(), stop);
             // Waits for both, so no process outlives the run folder; the first failure in this order is thrown.
@@ -232,10 +232,7 @@ public static partial class WarningsInspector
             // Without a rebuild the build has no findings in this report. Its build in place succeeded, or the run
             // had ended there, so what the notes say after a build without an error holds.
             var buildSucceeded = rebuilt?.Succeeded ?? true;
-            var build = rebuilt is { } ran ? BuildEvents.Parse(ran.Events, root) : [];
-            if (rebuilt is { Succeeded: false } failed && build.All(finding => finding.Level != "error"))
-                throw new InspectionException("build-failed",
-                    $"dotnet build failed without a diagnostic:\n{SolutionFolder.LastLines(failed.Console, 15)}", target);
+            var build = rebuilt?.Findings ?? [];
             var named = files.ToHashSet(PathComparer);
             // An error elsewhere stops the build before it reaches the named files, so it stays in the report.
             if (files.Length != 0)
@@ -287,8 +284,11 @@ public static partial class WarningsInspector
             {
                 var from = clock.GetTimestamp();
                 var state = await RuleInputs.ReadAsync(target, root, options.Configuration, Start).ConfigureAwait(false);
-                using var cache = RuleInputs.AcquireCacheFolder(
-                    host.CacheDirectory, pin?.Version ?? "global", target, state.Key, cancellationToken: cancellationToken);
+                using var cache = await RuleInputs.AcquireCacheFolderAsync(
+                    host.CacheDirectory, pin?.Version ?? "global", target, state.Key,
+                    lockTimeout: host.CacheLockTimeout ?? RuleInputs.DefaultCacheLockTimeout,
+                    progress: host.Progress ?? Console.Error,
+                    cancellationToken: stopped).ConfigureAwait(false);
                 var inspected = await InspectAsync(InspectArguments(cache.Folder)).ConfigureAwait(false);
                 if (inspected.ExitCode != 0 || !File.Exists(sarif))
                 {
@@ -393,7 +393,7 @@ public static partial class WarningsInspector
         async Task<ProcessResult> InspectAsync(IReadOnlyList<string> arguments)
         {
             Task<ProcessResult> Jb(string executable, IReadOnlyList<string> line)
-                => host.Run(new(executable, line, root, TimeSpan.FromHours(1), jbEnvironment), stopped);
+                => host.Run(new(executable, line, root, RuleInputs.DefaultCacheLockTimeout, jbEnvironment), stopped);
             if (pin is not null) return await Jb("dotnet", ["tool", "run", "jb", "--", .. arguments]).ConfigureAwait(false);
             try { return await Jb("jb", arguments).ConfigureAwait(false); }
             catch (System.ComponentModel.Win32Exception)
@@ -473,7 +473,8 @@ public static partial class WarningsInspector
     // come from RefTrace's logger, which writes each warning and error as MSBuild raises it; the console text is
     // kept for a build that fails without one. Elapsed is the time the builds ran.
     private static async Task<Rebuild> BuildAsync(IReadOnlyList<string> targets,
-        string artifacts, string run, string? configuration, Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start,
+        string artifacts, string run, string root, string solutionTarget, string? configuration,
+        Func<string, IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start,
         TimeProvider clock, CancellationToken stopped)
     {
         var succeeded = true;
@@ -505,7 +506,11 @@ public static partial class WarningsInspector
             else if (log.Succeeded)
                 throw new InspectionException("build-failed", $"dotnet build succeeded without loading RefTrace's logger ({LoggerAssembly}), so its warnings are not known.", log.Target);
         }
-        return new(succeeded, console.ToString(), events.ToString(), elapsed);
+        var findings = BuildEvents.Parse(events.ToString(), root);
+        if (!succeeded && findings.All(finding => finding.Level != "error"))
+            throw new InspectionException("build-failed",
+                $"dotnet build failed without a diagnostic:\n{SolutionFolder.LastLines(console.ToString(), 15)}", solutionTarget);
+        return new(succeeded, findings, elapsed);
 
         static string PropertyValue(string text) => text.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C");
     }

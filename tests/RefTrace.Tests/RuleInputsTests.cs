@@ -236,7 +236,7 @@ public sealed class RuleInputsTests(TestContext context)
         using var secondStarted = new ManualResetEventSlim(false);
 
         Task<bool> secondTask;
-        using (var lease = RuleInputs.AcquireCacheFolder(cache, "2026.3.2", target, "first", TimeSpan.FromSeconds(5), context.CancellationToken))
+        using (var lease = await RuleInputs.AcquireCacheFolderAsync(cache, "2026.3.2", target, "first", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken))
         {
             var sentinel = Path.Combine(lease.Folder, "in-use");
             await File.WriteAllTextAsync(sentinel, "active", context.CancellationToken);
@@ -244,7 +244,7 @@ public sealed class RuleInputsTests(TestContext context)
             secondTask = Task.Run(() =>
             {
                 secondStarted.Set();
-                using var secondLease = RuleInputs.AcquireCacheFolder(cache, "2026.3.2", target, "second", TimeSpan.FromSeconds(5), context.CancellationToken);
+                using var secondLease = RuleInputs.AcquireCacheFolder(cache, "2026.3.2", target, "second", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken);
                 return File.Exists(sentinel);
             }, context.CancellationToken);
 
@@ -257,5 +257,21 @@ public sealed class RuleInputsTests(TestContext context)
 
         var sentinelSurvivedAfterSecondAcquired = await secondTask;
         Assert.IsFalse(sentinelSurvivedAfterSecondAcquired, "Once released, the second run acquires the lock and cleans the stale cache.");
+    }
+
+    [TestMethod]
+    public async Task AcquireCacheFolderAsync_AnnouncesWaitAndThrowsCacheLockTimeoutOnExpiry()
+    {
+        var cache = Path.Combine(context.TestTempDirectory!, "cache-timeout-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(cache, "repo", "App.slnx");
+        using var holder = await RuleInputs.AcquireCacheFolderAsync(cache, "2026.3.2", target, "first", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken);
+        await using var progress = new StringWriter();
+
+        var error = await Assert.ThrowsExactlyAsync<RefTrace.Core.InspectionException>(() =>
+            RuleInputs.AcquireCacheFolderAsync(cache, "2026.3.2", target, "second",
+                lockTimeout: TimeSpan.FromMilliseconds(120), progress: progress, cancellationToken: context.CancellationToken));
+
+        Assert.AreEqual("cache-lock-timeout", error.Code);
+        Assert.Contains("waiting for another run to release the inspection cache lock", progress.ToString());
     }
 }

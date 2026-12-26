@@ -19,6 +19,10 @@ public sealed record MachineHost
     public string CurrentDirectory { get; init; } = Directory.GetCurrentDirectory();
     // What `warnings` reads its wall times from.
     public TimeProvider Time { get; init; } = TimeProvider.System;
+    // Where progress lines (such as waiting on a shared cache lock) go; null uses the CLI error writer or stderr.
+    public TextWriter? Progress { get; init; }
+    // How long `warnings` waits for another run to release the shared jb cache lock; null uses RuleInputs.DefaultCacheLockTimeout.
+    public TimeSpan? CacheLockTimeout { get; init; }
     // The JSON document that lists the newest SDK of every .NET release channel.
     public Func<CancellationToken, Task<string>> SdkReleaseIndex { get; init; } = DotNetReleases.DownloadIndexAsync;
     // The answer of an issue tracker's API, for `suppressions --online`.

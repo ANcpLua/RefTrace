@@ -234,7 +234,10 @@ registered via `Add*`/`TryAdd*`); decorator and composite wrapper shapes (implem
 `T` or a collection of `T`, accepts it in a constructor, and delegates to `T` in IL); and string
 literals (`ldstr`) passed to built-in feature-flag/configuration/`AppContext`/environment gates
 or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-cycle`,
-`unreachable`) enforces an exit-1 policy.
+`unreachable`) enforces an exit-1 policy. Known limit: generic interface or base-class dispatch is
+matched by method name and parameter-shape arity without comparing closed type arguments, so a call
+through `IHandler<Order>` treats every `IHandler<T>` implementation's matching override (such as
+`IHandler<Invoice>`, even if never constructed) as reachable.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known

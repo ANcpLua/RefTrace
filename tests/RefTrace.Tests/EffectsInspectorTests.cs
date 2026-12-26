@@ -167,6 +167,13 @@ namespace RefTrace.Tests
             Assert.IsFalse(sigMethod.PureInScannedAssemblies);
             Assert.IsFalse(sigReport.Passed);
             Assert.IsTrue(sigMethod.Findings.Any(e => e.Category == "unsafe"));
+
+            using var localOnly = CreateFunctionPointerLocalOnlyPe();
+            var localReport = EffectsInspector.Read([(localOnly, "fnptrlocal.dll")], new() { Method = "LocalOnly", Pure = true });
+            var localMethod = localReport.Methods.Single();
+            Assert.IsFalse(localMethod.PureInScannedAssemblies);
+            Assert.IsFalse(localReport.Passed);
+            Assert.IsTrue(localMethod.Findings.Any(e => e.Category == "unsafe"));
         }
 
         [TestMethod]
@@ -194,6 +201,21 @@ namespace RefTrace.Tests
             var stringFormat = EffectsInspector.Read([TestAssemblyPath],
                 new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "FormatStringWithNullProvider", Pure = true });
             Assert.IsTrue(stringFormat.Passed);
+
+            // Five null-guarded/coalesced patterns that safely resolve a nullable CultureInfo before formatting must stay pure.
+            foreach (var pureMethod in new[]
+            {
+                "FormatNumberWithNullCoalesceAssign",
+                "DoubleToStringWithNullCoalesceAssign",
+                "FormatNumberWithTernaryThenNullCoalesce",
+                "FormatNumberWithEarlyReturnNullGuard",
+                "FormatNumberWithSearchLoopAndFallback"
+            })
+            {
+                var report = EffectsInspector.Read([TestAssemblyPath],
+                    new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = pureMethod, Pure = true });
+                Assert.IsTrue(report.Passed, $"Expected {pureMethod} to be pure, but found: {string.Join(", ", report.Methods.Single().Findings.Select(f => f.Category + ":" + f.Evidence.Reason))}");
+            }
         }
 
         // Takes a safe IntPtr (no function-pointer signature) so only ILOpCode.Calli triggers the unsafe finding.
@@ -254,6 +276,37 @@ namespace RefTrace.Tests
             var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code);
             metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
                 metadata.GetOrAddString("SignatureOnly"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return new(output.ToArray());
+        }
+
+        // Body is just `ret` with no parameters, only a function-pointer local variable triggers the unsafe finding.
+        private static MemoryStream CreateFunctionPointerLocalOnlyPe()
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("FnPtrLocal.dll"), metadata.GetOrAddGuid(new Guid("3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("FnPtrLocal"), new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0), default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("FnPointers"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var localSig = new BlobBuilder();
+            new BlobEncoder(localSig).LocalVariableSignature(1).AddVariable().Type().FunctionPointer().Parameters(0, fr => fr.Void(), _ => { });
+            var localSigHandle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(localSig));
+
+            var code = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            code.OpCode(ILOpCode.Ret);
+
+            var methodSig = new BlobBuilder();
+            new BlobEncoder(methodSig).MethodSignature().Parameters(0, r => r.Void(), _ => { });
+            var bodies = new BlobBuilder();
+            var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code, localVariablesSignature: localSigHandle);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("LocalOnly"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
             var output = new BlobBuilder();
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return new(output.ToArray());
@@ -395,5 +448,46 @@ namespace RefTrace.EffectFixtures
 
         public static string FormatStringWithNullProvider(string value)
             => string.Format((IFormatProvider?)null, "{0}", value);
+
+        public static string FormatNumberWithNullCoalesceAssign(bool useGerman, double value)
+        {
+            System.Globalization.CultureInfo? provider = null;
+            if (useGerman) provider = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            provider ??= System.Globalization.CultureInfo.InvariantCulture;
+            return string.Format(provider, "{0}", value);
+        }
+
+        public static string DoubleToStringWithNullCoalesceAssign(bool useGerman, double value)
+        {
+            System.Globalization.CultureInfo? provider = null;
+            if (useGerman) provider = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            provider ??= System.Globalization.CultureInfo.InvariantCulture;
+            return value.ToString(provider);
+        }
+
+        public static string FormatNumberWithTernaryThenNullCoalesce(bool useGerman, double value)
+            => string.Format((useGerman ? System.Globalization.CultureInfo.GetCultureInfo("de-DE") : null) ?? System.Globalization.CultureInfo.InvariantCulture, "{0}", value);
+
+        public static string FormatNumberWithEarlyReturnNullGuard(bool useGerman, double value)
+        {
+            System.Globalization.CultureInfo? provider = useGerman ? System.Globalization.CultureInfo.GetCultureInfo("de-DE") : null;
+            if (provider is null) return "";
+            return string.Format(provider, "{0}", value);
+        }
+
+        public static string FormatNumberWithSearchLoopAndFallback(string[] names, double value)
+        {
+            System.Globalization.CultureInfo? found = null;
+            foreach (var name in names)
+            {
+                if (string.Equals(name, "de-DE", StringComparison.Ordinal))
+                {
+                    found = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+                    break;
+                }
+            }
+            if (found is null) found = System.Globalization.CultureInfo.InvariantCulture;
+            return string.Format(found, "{0}", value);
+        }
     }
 }

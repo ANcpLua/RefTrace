@@ -164,15 +164,17 @@ public sealed class SuppressionReaderTests(TestContext context)
             #pragma warning restore CS0168 /* end */
             #pragma warning disable CS0219 /* unavoidable until https://example.org/x: tracked upstream */
             #pragma warning disable CS0414 /* a */ /* b */
+            #pragma warning disable /* a */ CS0618
+            #pragma warning disable /* a */
+            #pragma warning disable CS0649 /* a */, CS0169
             """);
 
-        Assert.HasCount(3, found);
-        Assert.AreEqual("CS0168", found[0].Id);
+        CollectionAssert.AreEqual(new[] { "CS0168", "CS0219", "CS0414", "CS0649" }, found.Select(s => s.Id).ToArray());
         Assert.AreEqual(3, found[0].EndLine);
         Assert.AreEqual("fixture: unused local is intentional", found[0].Annotation);
-        Assert.AreEqual("CS0219", found[1].Id);
         Assert.AreEqual("unavoidable until https://example.org/x: tracked upstream", found[1].Annotation);
-        Assert.AreEqual("CS0414", found[2].Id);
+        Assert.AreEqual("a b", found[2].Annotation);
+        Assert.AreEqual("a", found[3].Annotation);
     }
 
     [TestMethod]

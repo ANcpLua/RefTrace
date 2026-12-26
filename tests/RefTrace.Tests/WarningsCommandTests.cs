@@ -75,6 +75,8 @@ public sealed class WarningsCommandTests(TestContext context)
         public double InspectSeconds { get; set; }
         public string InspectOutput { get; set; } = "";
         public bool JbMissing { get; set; }
+        public TimeSpan? CacheLockTimeout { get; set; }
+        public int BuildDelayMs { get; set; }
         public ConcurrentQueue<ProcessRequest> Requests { get; } = [];
         public ConcurrentQueue<string> ArtifactFolders { get; } = [];
 
@@ -86,7 +88,7 @@ public sealed class WarningsCommandTests(TestContext context)
             return path;
         }
 
-        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root, Time = Clock };
+        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root, Time = Clock, CacheLockTimeout = CacheLockTimeout };
 
         // The command's own rebuild, which goes to a folder of its own; a build in place has no such folder.
         public static bool IsRebuild(ProcessRequest request) => request.Arguments[0] == "build" && request.Arguments.Contains("--no-incremental");
@@ -179,6 +181,7 @@ public sealed class WarningsCommandTests(TestContext context)
             }
             if (request.Executable == "dotnet" && arguments[0] == "build")
             {
+                if (BuildDelayMs > 0) await Task.Delay(BuildDelayMs, token);
                 var artifacts = arguments.Single(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal))["-p:ArtifactsPath=".Length..];
                 ArtifactFolders.Enqueue(artifacts);
                 Assert.IsTrue(Directory.Exists(artifacts), "the build's own folder exists while it runs");
@@ -1306,5 +1309,40 @@ public sealed class WarningsCommandTests(TestContext context)
         var overview = (await Fixtures.RunCliAsync(context, "help")).Output;
         Assert.Contains("warnings [<solution>]       List the warnings and errors of the build and of Rider, each with the engine that reports it.\n", overview.ReplaceLineEndings("\n"));
         Assert.DoesNotContain("REFTRACE_CACHE", overview);
+    }
+
+    [TestMethod]
+    public async Task CacheLock_RebuildFailureCancelsWaitImmediately_AndTimeoutReportsDedicatedCode()
+    {
+        var failing = new Engines(context)
+        {
+            BuildExit = 1,
+            BuildDelayMs = 150,
+            BuildConsole = "MSBUILD : error MSB1009: Project file does not exist.\n"
+        };
+        var target = Path.Combine(failing.Root, "App.slnx");
+        using (var holder = await RuleInputs.AcquireCacheFolderAsync(failing.Cache, "2026.3.2", target, "other", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken))
+        {
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            var result = await RunAsync(failing);
+            started.Stop();
+            Assert.AreEqual(2, result.Exit);
+            Assert.Contains("waiting for another run to release the inspection cache lock", result.Error);
+            Assert.Contains("error [build-failed]", result.Error);
+            Assert.Contains("MSB1009", result.Error);
+            Assert.IsLessThan(10_000, started.ElapsedMilliseconds, "Rebuild failure must cancel cache lock wait immediately instead of waiting for lock expiry.");
+            _ = holder.Folder;
+        }
+
+        var timedOut = new Engines(context) { CacheLockTimeout = TimeSpan.FromMilliseconds(150) };
+        var target2 = Path.Combine(timedOut.Root, "App.slnx");
+        using (var holder = await RuleInputs.AcquireCacheFolderAsync(timedOut.Cache, "2026.3.2", target2, "other", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken))
+        {
+            var result = await RunAsync(timedOut);
+            Assert.AreEqual(2, result.Exit);
+            Assert.Contains("waiting for another run to release the inspection cache lock", result.Error);
+            Assert.Contains("error [cache-lock-timeout]", result.Error);
+            _ = holder.Folder;
+        }
     }
 }

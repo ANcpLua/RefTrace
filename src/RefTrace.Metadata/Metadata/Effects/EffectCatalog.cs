@@ -23,8 +23,19 @@ internal enum EffectKind
     Unsafe
 }
 
+// A null comparison stored in a boolean value: whether a truthy (non-zero) result means Variable is null.
+internal readonly record struct NullCheck(int Variable, bool TrueWhenNull);
+
 // A value on the evaluation stack: which objects it can be, its declared type, and the constant or function it holds.
-internal readonly record struct EffectValue(int[] Nodes, EffectType? Type, string? Literal = null, EffectMethodReference? Function = null, bool MayBeNull = false)
+internal readonly record struct EffectValue(
+    int[] Nodes,
+    EffectType? Type,
+    string? Literal = null,
+    EffectMethodReference? Function = null,
+    bool MayBeNull = false,
+    bool IsNullLiteral = false,
+    int SourceVariable = -1,
+    NullCheck? NullTest = null)
 {
     public static EffectValue None { get; } = new([], null);
     public static EffectValue Of(EffectType? type) => new([], type);

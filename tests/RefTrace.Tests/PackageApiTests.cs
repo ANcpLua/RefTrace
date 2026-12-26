@@ -252,9 +252,50 @@ public sealed class PackageApiTests(TestContext context)
                 entryStream.Write(zeros, 0, zeros.Length);
         }
 
-        var error = Assert.ThrowsExactly<InspectionException>(() => PackageArchive.Read(stream.ToArray(), "huge.nupkg"));
-        Assert.AreEqual("invalid-artifact", error.Code);
-        Assert.Contains("256 MiB", error.Message);
+        var zipBytes = stream.ToArray();
+        var declaredError = Assert.ThrowsExactly<InspectionException>(() => PackageArchive.Read(zipBytes, "huge.nupkg"));
+        Assert.AreEqual("invalid-artifact", declaredError.Code);
+        Assert.Contains("oversized length", declaredError.Message);
+
+        // Spoof the ZIP uncompressed-size header fields ONLY in the local file header and central directory header
+        // for Huge.dll (never touching the deflate payload) from 257 MiB down to 1024 bytes so the header length
+        // check passes; .NET's CrcValidatingReadStream rejects the archive as invalid-artifact before reading 256 MiB.
+        var spoofed = (byte[])zipBytes.Clone();
+        const uint declaredBytes = 257u * 1024u * 1024u;
+        const uint claimedBytes = 1024u;
+        var patched = 0;
+        for (var i = 0; i + 46 <= spoofed.Length; i++)
+        {
+            var sig = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(spoofed.AsSpan(i, 4));
+            if (sig == 0x04034b50u && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(spoofed.AsSpan(i + 22, 4)) == declaredBytes)
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(spoofed.AsSpan(i + 22, 4), claimedBytes);
+                patched++;
+            }
+            else if (sig == 0x02014b50u && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(spoofed.AsSpan(i + 24, 4)) == declaredBytes)
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(spoofed.AsSpan(i + 24, 4), claimedBytes);
+                patched++;
+            }
+        }
+        Assert.AreEqual(2, patched, "Expected uncompressed size in both local and central directory headers.");
+
+        var spoofedError = Assert.ThrowsExactly<InspectionException>(() => PackageArchive.Read(spoofed, "spoofed.nupkg"));
+        Assert.AreEqual("invalid-artifact", spoofedError.Code);
+
+        // Directly exercise the streaming byte-cap and negative-length guards in ReadBounded
+        // (which the old stream.CopyTo(new MemoryStream((int)entry.Length)) failed to protect against).
+        using var oversizedStream = new MemoryStream(new byte[5000]);
+        var streamError = Assert.ThrowsExactly<InspectionException>(() =>
+            PackageArchive.ReadBounded(oversizedStream, declaredLength: 1024, maxBytes: 4096, "lib/net11.0/Bomb.dll", "bomb.nupkg"));
+        Assert.AreEqual("invalid-artifact", streamError.Code);
+        Assert.Contains("is larger than 256 MiB", streamError.Message);
+
+        using var emptyStream = new MemoryStream();
+        var negativeError = Assert.ThrowsExactly<InspectionException>(() =>
+            PackageArchive.ReadBounded(emptyStream, declaredLength: -1, maxBytes: 4096, "lib/net11.0/Neg.dll", "neg.nupkg"));
+        Assert.AreEqual("invalid-artifact", negativeError.Code);
+        Assert.Contains("invalid or oversized length", negativeError.Message);
     }
 
     [TestMethod]

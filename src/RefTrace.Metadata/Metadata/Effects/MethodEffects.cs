@@ -12,12 +12,13 @@ internal sealed partial class MethodEffects
     private const int MaxPasses = 12;
     private const int MaxReadDepth = 8;
 
-    private sealed class Frame(int[][] variables, List<EffectValue> stack, bool[]? variableMayBeNull = null)
+    private sealed class Frame(int[][] variables, List<EffectValue> stack, bool[]? variableMayBeNull = null, NullCheck?[]? variableNullTest = null)
     {
         public int[][] Variables { get; } = variables;
         public bool[] VariableMayBeNull { get; } = variableMayBeNull ?? new bool[variables.Length];
+        public NullCheck?[] VariableNullTest { get; } = variableNullTest ?? new NullCheck?[variables.Length];
         public List<EffectValue> Stack { get; } = stack;
-        public Frame Copy() => new((int[][])Variables.Clone(), [.. Stack], (bool[])VariableMayBeNull.Clone());
+        public Frame Copy() => new((int[][])Variables.Clone(), [.. Stack], (bool[])VariableMayBeNull.Clone(), (NullCheck?[])VariableNullTest.Clone());
     }
 
     private readonly EffectProgram _program;
@@ -177,6 +178,11 @@ internal sealed partial class MethodEffects
                 entry.VariableMayBeNull[i] = true;
                 changed = true;
             }
+            if (entry.VariableNullTest[i] is not null && entry.VariableNullTest[i] != from.VariableNullTest[i])
+            {
+                entry.VariableNullTest[i] = null;
+                changed = true;
+            }
         }
         for (var i = 0; i < Math.Min(entry.Stack.Count, from.Stack.Count); i++)
         {
@@ -185,8 +191,14 @@ internal sealed partial class MethodEffects
             // From unknown to one type to mixed, and never back: a loop has to settle.
             var type = left.Type is null ? right.Type : right.Type is null || string.Equals(left.Type.Display, right.Type.Display, StringComparison.Ordinal) ? left.Type : EffectType.Mixed;
             var mayBeNull = left.MayBeNull || right.MayBeNull;
-            if (ReferenceEquals(nodes, left.Nodes) && ReferenceEquals(type, left.Type) && mayBeNull == left.MayBeNull) continue;
-            entry.Stack[i] = new(nodes, type, null, left.Function ?? right.Function, mayBeNull);
+            var isNullLiteral = left.IsNullLiteral && right.IsNullLiteral;
+            var sourceVariable = left.SourceVariable == right.SourceVariable ? left.SourceVariable : -1;
+            var nullTest = left.NullTest == right.NullTest ? left.NullTest : null;
+            if (ReferenceEquals(nodes, left.Nodes) && ReferenceEquals(type, left.Type)
+                && mayBeNull == left.MayBeNull && isNullLiteral == left.IsNullLiteral
+                && sourceVariable == left.SourceVariable && nullTest == left.NullTest)
+                continue;
+            entry.Stack[i] = new(nodes, type, null, left.Function ?? right.Function, mayBeNull, isNullLiteral, sourceVariable, nullTest);
             changed = true;
         }
         if (changed) _pending.Add(target);
@@ -260,7 +272,10 @@ internal sealed partial class MethodEffects
     private void LoadVariable(int variable)
     {
         var type = _variableTypes[variable];
-        Push(new(type.IsImmutableLeaf ? [] : VariableValue(variable), type, MayBeNull: _frame.VariableMayBeNull[variable]));
+        Push(new(type.IsImmutableLeaf ? [] : VariableValue(variable), type,
+            MayBeNull: _frame.VariableMayBeNull[variable],
+            SourceVariable: variable,
+            NullTest: _frame.VariableNullTest[variable]));
     }
 
     private void StoreVariable(int variable)
@@ -268,7 +283,33 @@ internal sealed partial class MethodEffects
         var value = Pop();
         _frame.Variables[variable] = _variableTypes[variable].IsImmutableLeaf ? [] : value.Nodes;
         _frame.VariableMayBeNull[variable] = value.MayBeNull;
+        _frame.VariableNullTest[variable] = value.NullTest;
+        InvalidateNullTestsFor(variable);
         FlowToHandlers(_index);
+    }
+
+    private void InvalidateNullTestsFor(int variable)
+    {
+        for (var i = 0; i < _frame.VariableNullTest.Length; i++)
+            if (_frame.VariableNullTest[i]?.Variable == variable)
+                _frame.VariableNullTest[i] = null;
+    }
+
+    private static void RefineNonNull(Frame branch, EffectValue condition, bool prevWasDup, bool truthyBranch)
+    {
+        if (truthyBranch)
+        {
+            if (condition.SourceVariable >= 0)
+                branch.VariableMayBeNull[condition.SourceVariable] = false;
+            if (prevWasDup && branch.Stack.Count > 0)
+                branch.Stack[^1] = branch.Stack[^1] with { MayBeNull = false, IsNullLiteral = false };
+            if (condition.NullTest is { TrueWhenNull: false } nonNull)
+                branch.VariableMayBeNull[nonNull.Variable] = false;
+        }
+        else if (condition.NullTest is { TrueWhenNull: true } nonNull)
+        {
+            branch.VariableMayBeNull[nonNull.Variable] = false;
+        }
     }
 
     // Returns whether the next instruction follows.
@@ -290,9 +331,11 @@ internal sealed partial class MethodEffects
                 LoadVariable(_argumentCount + operation.Operand);
                 return true;
             case ILOpCode.Ldarga or ILOpCode.Ldarga_s:
+                InvalidateNullTestsFor(operation.Operand);
                 Push([Variable(operation.Operand).Id], EffectType.ReferenceTo(_variableTypes[operation.Operand]));
                 return true;
             case ILOpCode.Ldloca or ILOpCode.Ldloca_s:
+                InvalidateNullTestsFor(_argumentCount + operation.Operand);
                 Push([Variable(_argumentCount + operation.Operand).Id], EffectType.ReferenceTo(_variableTypes[_argumentCount + operation.Operand]));
                 return true;
             case ILOpCode.Starg or ILOpCode.Starg_s:
@@ -310,7 +353,7 @@ internal sealed partial class MethodEffects
                 Push(new([], EffectType.Primitive("System.Int32"), code == ILOpCode.Ldc_i4_0 ? "0" : code == ILOpCode.Ldc_i4_1 ? "1" : null));
                 return true;
             case ILOpCode.Ldnull:
-                Push(new([], null, MayBeNull: true));
+                Push(new([], null, MayBeNull: true, IsNullLiteral: true));
                 return true;
             case ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8 or ILOpCode.Ldtoken or ILOpCode.Sizeof or ILOpCode.Arglist:
                 Push(EffectValue.None);
@@ -341,9 +384,27 @@ internal sealed partial class MethodEffects
                         ResumeAfter(region);
                 return false;
             case ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
-                Pop();
-                return Jump(operation.Operand);
-            case >= ILOpCode.Beq_s and <= ILOpCode.Blt_un_s or >= ILOpCode.Beq and <= ILOpCode.Blt_un:
+                var condition = Pop();
+                var isTrueBranch = code is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
+                var prevWasDup = _index > 0 && _operations[_index - 1].Code == ILOpCode.Dup;
+                var taken = _frame.Copy();
+                RefineNonNull(isTrueBranch ? taken : _frame, condition, prevWasDup, truthyBranch: true);
+                RefineNonNull(isTrueBranch ? _frame : taken, condition, prevWasDup: false, truthyBranch: false);
+                Flow(IndexAt(operation.Operand), taken);
+                return true;
+            case ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bne_un or ILOpCode.Bne_un_s:
+                var cmpRight = Pop();
+                var cmpLeft = Pop();
+                var testedVar = cmpLeft.IsNullLiteral ? cmpRight.SourceVariable : cmpRight.IsNullLiteral ? cmpLeft.SourceVariable : -1;
+                var takenCmp = _frame.Copy();
+                if (testedVar >= 0)
+                {
+                    if (code is ILOpCode.Bne_un or ILOpCode.Bne_un_s) takenCmp.VariableMayBeNull[testedVar] = false;
+                    else _frame.VariableMayBeNull[testedVar] = false;
+                }
+                Flow(IndexAt(operation.Operand), takenCmp);
+                return true;
+            case >= ILOpCode.Bge_s and <= ILOpCode.Blt_un_s or >= ILOpCode.Bge and <= ILOpCode.Blt_un:
                 Pop();
                 Pop();
                 return Jump(operation.Operand);
@@ -486,9 +547,23 @@ internal sealed partial class MethodEffects
             case >= ILOpCode.Conv_ovf_i1 and <= ILOpCode.Conv_ovf_u8:
             case ILOpCode.Conv_ovf_i or ILOpCode.Conv_ovf_u:
                 return true;
+            case ILOpCode.Ceq or ILOpCode.Cgt_un:
+                var eqSecond = Pop();
+                var eqFirst = Pop();
+                NullCheck? nullCheck = null;
+                if (eqFirst.IsNullLiteral && eqSecond.SourceVariable >= 0)
+                    nullCheck = new(eqSecond.SourceVariable, TrueWhenNull: code == ILOpCode.Ceq);
+                else if (eqSecond.IsNullLiteral && eqFirst.SourceVariable >= 0)
+                    nullCheck = new(eqFirst.SourceVariable, TrueWhenNull: code == ILOpCode.Ceq);
+                else if (code == ILOpCode.Ceq && eqFirst.NullTest is { } firstTest && eqSecond.Literal == "0")
+                    nullCheck = firstTest with { TrueWhenNull = !firstTest.TrueWhenNull };
+                else if (code == ILOpCode.Ceq && eqSecond.NullTest is { } secondTest && eqFirst.Literal == "0")
+                    nullCheck = secondTest with { TrueWhenNull = !secondTest.TrueWhenNull };
+                Push(new(NodeSets.Union(eqFirst.Nodes, eqSecond.Nodes), eqFirst.Type, NullTest: nullCheck));
+                return true;
             case >= ILOpCode.Add and <= ILOpCode.Shr_un:
             case >= ILOpCode.Add_ovf and <= ILOpCode.Sub_ovf_un:
-            case ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un:
+            case ILOpCode.Cgt or ILOpCode.Clt or ILOpCode.Clt_un:
                 var second = Pop();
                 var first = Pop();
                 // Arithmetic on a reference or a pointer stays inside what it points at.
