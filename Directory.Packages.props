@@ -4,7 +4,7 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <GlobalPackageReference Include="Meziantou.Analyzer" Version="3.0.362" />
+    <GlobalPackageReference Include="Meziantou.Analyzer" Version="3.0.363" />
     <PackageVersion Include="ANcpLua.Fprog.Analyzers" Version="0.22.0" />
     <!-- The logger of `ref warnings` compiles against it and ships without it. -->
     <PackageVersion Include="Microsoft.Build.Framework" Version="18.13.1" />
