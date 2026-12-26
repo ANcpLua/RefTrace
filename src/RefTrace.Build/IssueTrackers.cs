@@ -30,8 +30,10 @@ public static partial class IssueTrackers
         {
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            if (api.Host == "api.github.com" && SolutionFolder.Text(root, "state") is { } state) return state == "closed";
-            if (api.Host == "youtrack.jetbrains.com" && root.ValueKind == JsonValueKind.Object && root.TryGetProperty("resolved", out var resolved))
+            if (api.Host == "api.github.com" && SolutionFolder.Text(root, "state") is ("closed" or "open") and var state)
+                return state == "closed";
+            if (api.Host == "youtrack.jetbrains.com" && root.ValueKind == JsonValueKind.Object && root.TryGetProperty("resolved", out var resolved)
+                && resolved.ValueKind is JsonValueKind.Number or JsonValueKind.Null)
                 return resolved.ValueKind == JsonValueKind.Number;
         }
         catch (JsonException) { }
@@ -48,9 +50,19 @@ public static partial class IssueTrackers
         client.DefaultRequestHeaders.UserAgent.ParseAdd("RefTrace");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         var secret = api.Host == "api.github.com"
-            ? new[] { "GITHUB_TOKEN", "GH_TOKEN" }.Select(Environment.GetEnvironmentVariable).FirstOrDefault(value => !string.IsNullOrEmpty(value))
+            ? new[] { "GITHUB_TOKEN", "GH_TOKEN" }
+                .Select(Environment.GetEnvironmentVariable)
+                .Select(static value => value?.Trim())
+                .FirstOrDefault(static value => !string.IsNullOrEmpty(value))
             : null;
-        if (secret is not null) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+        if (secret is not null)
+        {
+            try { client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret); }
+            catch (FormatException)
+            {
+                throw new InspectionException("invalid-argument", "GITHUB_TOKEN or GH_TOKEN contains invalid HTTP header characters.", api.ToString());
+            }
+        }
         try
         {
             using var response = await client.GetAsync(api, token).ConfigureAwait(false);

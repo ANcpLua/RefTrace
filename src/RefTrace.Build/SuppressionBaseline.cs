@@ -85,12 +85,20 @@ public static partial class SuppressionBaseline
             }
             index += 2;
         }
+        HashSet<string> untrackedShown = new(StringComparer.Ordinal);
         if (untracked.ExitCode == 0)
-            foreach (var fromTop in untracked.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries)) files[Shown(fromTop)] = (fromTop, null);
-        // A file moved without `git mv` is a deletion and an untracked file: a new file whose name exactly one deleted
-        // file had was moved from there.
-        foreach (var (shown, file) in files.Where(item => item.Value.Then is null).ToArray())
-            if (deleted.Where(gone => Path.GetFileName(gone) == Path.GetFileName(file.Now)).ToArray() is [var from]) files[shown] = (file.Now, from);
+            foreach (var fromTop in untracked.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var shownPath = Shown(fromTop);
+                files[shownPath] = (fromTop, null);
+                untrackedShown.Add(shownPath);
+            }
+        // A file moved without `git mv` is a deletion and an untracked file: an untracked file whose name exactly one
+        // deleted file had was moved from there (explicitly added or copied files had nothing at the merge base).
+        foreach (var shown in untrackedShown)
+            if (files.TryGetValue(shown, out var file) && file.Then is null
+                && deleted.Where(gone => Path.GetFileName(gone) == Path.GetFileName(file.Now)).ToArray() is [var from])
+                files[shown] = (file.Now, from);
         var touched = current.Where(suppression => files.ContainsKey(suppression.Path)).GroupBy(suppression => suppression.Path, StringComparer.Ordinal).ToArray();
         if (touched.Length == 0) return new(compared, null, found);
 
@@ -103,9 +111,15 @@ public static partial class SuppressionBaseline
             IEnumerable<string> paths = tracked.Length > 50 ? [] : ["--", .. tracked.SelectMany(file => (string[])[file.Now, file.Then!]).Distinct(StringComparer.Ordinal).Select(path => ":(top,literal)" + path)];
             var diff = await Git(["diff", "-U0", "--no-color", "--no-ext-diff", "-M", "--src-prefix=a/", "--dst-prefix=b/", commit, .. paths]).ConfigureAwait(false);
             HashSet<int>? lines = null;
+            var inHeader = false;
             foreach (var line in diff.Output.Split('\n'))
             {
-                if (line.StartsWith("+++ ", StringComparison.Ordinal))
+                if (line.StartsWith("diff --git ", StringComparison.Ordinal))
+                {
+                    inHeader = true;
+                    lines = null;
+                }
+                else if (inHeader && line.StartsWith("+++ ", StringComparison.Ordinal))
                 {
                     // Git ends the header of a path with a space with a tab.
                     var target = line[4..].TrimEnd('\r', '\t');
@@ -116,6 +130,7 @@ public static partial class SuppressionBaseline
                 }
                 else if (lines is not null && Hunk().Match(line) is { Success: true } hunk)
                 {
+                    inHeader = false;
                     var from = int.Parse(hunk.Groups["start"].Value, System.Globalization.CultureInfo.InvariantCulture);
                     var count = hunk.Groups["count"].Success ? int.Parse(hunk.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture) : 1;
                     for (var number = from; number < from + count; number++) lines.Add(number);
@@ -149,9 +164,10 @@ public static partial class SuppressionBaseline
     }
 
     // A suppression is the same one when its form, file and ID are, and for a rule key its section, for an accepted
-    // line its version; its line, the other IDs written with it and its annotation can change.
+    // line its package and version; its line, the other IDs written with it and its annotation can change.
     private static (string, string, string, string) Identity(Suppression suppression)
-        => (suppression.Form, suppression.Path, suppression.Id, suppression.Section ?? suppression.Version ?? "");
+        => (suppression.Form, suppression.Path, suppression.Id,
+            suppression.Section ?? (suppression.Package is null ? suppression.Version ?? "" : $"{suppression.Package}|{suppression.Version ?? ""}"));
 
     private static string Normalized(string? annotation) => annotation is null ? "" : string.Join(' ', annotation.Split((char[])[' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries));
 
@@ -161,14 +177,16 @@ public static partial class SuppressionBaseline
     {
         var name = Path.GetFileName(shown);
         var file = Path.GetFullPath(Path.Combine(root, shown));
-        switch (Path.GetExtension(shown).ToLowerInvariant())
+        var extension = Path.GetExtension(shown).ToLowerInvariant();
+        switch (extension)
         {
             case ".cs":
                 return SourceSuppressions.Read(shown, text).Suppressions;
             case ".props" or ".targets" or ".csproj":
                 return ProjectSuppressions.NoWarnEntries(file, root, text);
         }
-        if (name is ".editorconfig" or ".globalconfig")
+        if (name.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
+            || extension is ".globalconfig" or ".editorconfig")
         {
             var lines = text.ReplaceLineEndings("\n").Split('\n');
             return ProjectSuppressions.Keys(file, text).Select(key => new Suppression(ProjectSuppressions.EditorConfig, shown, key.Line, key.Id, lines[key.Line - 1].Trim())
