@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using System.IO.Enumeration;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -11,6 +11,9 @@ namespace RefTrace.Metadata;
 
 public static class ShapesInspector
 {
+    private const string FactoryImplementationMarker = "<factory>";
+    private const string InstanceImplementationMarker = "<instance>";
+
     public static IReadOnlyList<string> PolicyKinds { get; } =
     [
         "captive-dependency",
@@ -112,9 +115,15 @@ public static class ShapesInspector
         string Assembly,
         bool IsPubliclyVisible,
         bool IsAbstractOrInterface,
-        IReadOnlyList<string> BaseAndInterfaces,
-        IReadOnlyList<(string Name, string FieldType, string? ElementType)> InstanceFields,
-        IReadOnlyList<IReadOnlyList<(string ParamType, string? ElementType)>> Constructors);
+        IReadOnlyList<(string Assembly, string Type)> BaseAndInterfaces,
+        IReadOnlyList<(string Name, string FieldAssembly, string FieldType, string? ElementAssembly, string? ElementType)> InstanceFields,
+        IReadOnlyList<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType)>> Constructors);
+
+    private sealed record DiRegistrationEntry(
+        DiRegistration Report,
+        string ServiceAssembly,
+        string ImplementationAssembly,
+        bool IsConstructedByDi);
 
     private static ShapesReport ReadCore(
         IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
@@ -123,33 +132,39 @@ public static class ShapesInspector
         string[] failOnKinds,
         string? typeFilter)
     {
-        var graph = CallGraphBuilder.Build(inputs, captureUserStrings: false);
-        var typeInfos = new Dictionary<string, TypeShapeInfo>(StringComparer.Ordinal);
+        var graphBuilder = new CallGraphBuilder();
         var typeInfosByKey = new Dictionary<(string Assembly, string Type), TypeShapeInfo>();
         var explicitOverrides = new List<(MethodId Declared, MethodId Body)>();
         var attributeConstructors = new HashSet<MethodId>();
         var generatedTypes = new HashSet<(string Assembly, string Type)>();
         var generatedAccessors = new HashSet<MethodId>();
-        var registrations = new List<DiRegistration>();
+        var registrationEntries = new List<DiRegistrationEntry>();
         var gates = new List<GateCallSite>();
-        var delegatedCallsByType = new Dictionary<string, Dictionary<string, HashSet<string>>>(StringComparer.Ordinal);
+        var delegatedCallsByType = new Dictionary<(string Assembly, string Type), Dictionary<(string Assembly, string Type), HashSet<string>>>();
         var typesScanned = 0;
 
         string[] allGatePatterns = [.. BuiltInGatePatterns, .. gateCallPatterns];
 
-        foreach (var (stream, _) in inputs)
+        foreach (var (stream, sourcePath) in inputs)
         {
-            if (stream.CanSeek) stream.Position = 0;
-            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            using var pe = LayersInspector.OpenPeReader(stream);
+            if (!pe.HasMetadata)
+                throw new InspectionException("unsupported-artifact", $"IL analysis requires a managed PE with metadata: {sourcePath}");
             var reader = pe.GetMetadataReader();
+            if (!reader.IsAssembly)
+                throw new InspectionException("unsupported-artifact", $"Expected an assembly manifest: {sourcePath}");
+
             var names = new MetadataNames(reader);
+            var callGraphSig = new CallGraphBuilder.SignatureProvider(names);
             var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
             var sigTypes = new TypeArgSignatureProvider(names);
+
+            var handleToMethodId = graphBuilder.RegisterAssembly(sourcePath, pe, reader, names, callGraphSig, stateMachines);
 
             foreach (var caHandle in reader.CustomAttributes)
             {
                 var ca = reader.GetCustomAttribute(caHandle);
-                if (CallGraphBuilder.TryResolveMethodId(reader, names, ca.Constructor, out var ctorId))
+                if (CallGraphBuilder.TryResolveMethodId(reader, names, callGraphSig, ca.Constructor, out var ctorId))
                     attributeConstructors.Add(ctorId);
             }
 
@@ -163,7 +178,7 @@ public static class ShapesInspector
                 if (HasGeneratedCodeInTypeChain(reader, names, typeHandle))
                     generatedTypes.Add((names.AssemblyName, rawName));
 
-                CollectGeneratedAccessors(reader, names, typeDef, generatedAccessors);
+                CollectGeneratedAccessors(reader, names, callGraphSig, typeDef, generatedAccessors);
 
                 if (isDeclared)
                 {
@@ -172,60 +187,69 @@ public static class ShapesInspector
                     var isAbstractOrInterface = typeDef.Attributes.HasFlag(TypeAttributes.Interface)
                         || typeDef.Attributes.HasFlag(TypeAttributes.Abstract);
 
-                    var parents = new List<string>();
+                    var parents = new List<(string Assembly, string Type)>();
                     if (!typeDef.BaseType.IsNil)
                     {
                         var baseName = names.Type(typeDef.BaseType);
                         if (baseName is not ("System.Object" or "System.ValueType" or "System.Enum" or "System.MulticastDelegate" or "System.Delegate"))
-                            parents.Add(baseName);
+                            parents.Add((names.Scope(typeDef.BaseType), baseName));
                     }
                     foreach (var ifaceHandle in typeDef.GetInterfaceImplementations())
-                        parents.Add(names.Type(reader.GetInterfaceImplementation(ifaceHandle).Interface));
+                    {
+                        var iface = reader.GetInterfaceImplementation(ifaceHandle).Interface;
+                        parents.Add((names.Scope(iface), names.Type(iface)));
+                    }
 
-                    var fields = new List<(string Name, string FieldType, string? ElementType)>();
+                    var fields = new List<(string Name, string FieldAssembly, string FieldType, string? ElementAssembly, string? ElementType)>();
                     foreach (var fieldHandle in typeDef.GetFields())
                     {
                         var field = reader.GetFieldDefinition(fieldHandle);
                         if (field.Attributes.HasFlag(FieldAttributes.Static)) continue;
                         var decoded = field.DecodeSignature(sigTypes, null);
-                        fields.Add((reader.GetString(field.Name), decoded.Name, decoded.ElementName));
+                        fields.Add((reader.GetString(field.Name), decoded.Assembly, decoded.Name, decoded.ElementAssembly, decoded.ElementName));
                     }
 
-                    var ctors = new List<IReadOnlyList<(string ParamType, string? ElementType)>>();
-                    var publicCtors = new List<IReadOnlyList<(string ParamType, string? ElementType)>>();
+                    var publicCtors = new List<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType)>>();
+                    var internalCtors = new List<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType)>>();
                     foreach (var methodHandle in typeDef.GetMethods())
                     {
                         var method = reader.GetMethodDefinition(methodHandle);
                         if (reader.GetString(method.Name) != ".ctor" || method.Attributes.HasFlag(MethodAttributes.Static))
                             continue;
+                        var access = method.Attributes & MethodAttributes.MemberAccessMask;
+                        if (access is not (MethodAttributes.Public or MethodAttributes.Assembly or MethodAttributes.FamORAssem))
+                            continue;
                         var sig = method.DecodeSignature(sigTypes, null);
-                        var paramList = sig.ParameterTypes.Select(p => (p.Name, p.ElementName)).ToArray();
-                        ctors.Add(paramList);
-                        if ((method.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public)
+                        var paramList = sig.ParameterTypes.Select(p => (p.Assembly, p.Name, p.ElementAssembly, p.ElementName)).ToArray();
+                        if (access == MethodAttributes.Public)
                             publicCtors.Add(paramList);
+                        else
+                            internalCtors.Add(paramList);
                     }
 
                     var shapeInfo = new TypeShapeInfo(names.AssemblyName, isPublic, isAbstractOrInterface,
-                        parents, fields, publicCtors.Count > 0 ? publicCtors : ctors);
-                    typeInfos[rawName] = shapeInfo;
+                        parents, fields, publicCtors.Count > 0 ? publicCtors : internalCtors);
                     typeInfosByKey[(names.AssemblyName, rawName)] = shapeInfo;
 
                     foreach (var implHandle in typeDef.GetMethodImplementations())
                     {
                         var impl = reader.GetMethodImplementation(implHandle);
-                        if (CallGraphBuilder.TryResolveMethodId(reader, names, impl.MethodDeclaration, out var declaredId)
-                            && CallGraphBuilder.TryResolveMethodId(reader, names, impl.MethodBody, out var bodyId))
+                        if (CallGraphBuilder.TryResolveMethodId(reader, names, callGraphSig, impl.MethodDeclaration, out var declaredId)
+                            && CallGraphBuilder.TryResolveMethodId(reader, names, callGraphSig, impl.MethodBody, out var bodyId))
                         {
                             explicitOverrides.Add((declaredId, bodyId));
                         }
                     }
                 }
 
-                // Scan IL bodies for DI registrations, gate calls, and decorator delegations.
+                // Scan IL bodies once for call graph, DI registrations, gate calls, and decorator delegations.
                 foreach (var methodHandle in typeDef.GetMethods())
                 {
                     var method = reader.GetMethodDefinition(methodHandle);
-                    if (method.RelativeVirtualAddress == 0) continue;
+                    if (method.RelativeVirtualAddress == 0
+                        || (method.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL)
+                        continue;
+
                     var rawMethodName = reader.GetString(method.Name);
                     var ownerType = logical ?? rawName;
                     var callerLocation = rawMethodName == "MoveNext" && stateMachines.TryGetValue(rawName, out var sm)
@@ -234,103 +258,30 @@ public static class ShapesInspector
                     var callerToken = "0x" + MetadataTokens.GetToken(methodHandle).ToString("x8", CultureInfo.InvariantCulture);
 
                     var body = pe.GetMethodBody(method.RelativeVirtualAddress);
-                    var instructions = IlReader.Read(body.GetILContent().AsSpan());
+                    var operations = IlReader.Decode(body.GetILContent().AsSpan());
 
-                    var recentTypes = new List<(int Index, string TypeName)>();
-                    var recentStrings = new List<(int Index, string Literal)>();
+                    graphBuilder.RecordMethodBody(reader, names, callGraphSig, stateMachines, handleToMethodId,
+                        rawName, methodHandle, rawMethodName, operations);
 
-                    for (var i = 0; i < instructions.Count; i++)
-                    {
-                        var ins = instructions[i];
-                        if (ins.Kind == IlOperandKind.String)
-                        {
-                            var strHandle = MetadataTokens.UserStringHandle(ins.Token);
-                            if (!strHandle.IsNil)
-                                recentStrings.Add((i, reader.GetUserString(strHandle)));
-                            continue;
-                        }
-                        if (ins.Kind == IlOperandKind.Token)
-                        {
-                            var th = MetadataTokens.EntityHandle(ins.Token);
-                            if (th.Kind == HandleKind.TypeSpecification)
-                                recentTypes.Add((i, reader.GetTypeSpecification((TypeSpecificationHandle)th).DecodeSignature(sigTypes, null).Name));
-                            else if (th.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference)
-                                recentTypes.Add((i, names.Type(th)));
-                            continue;
-                        }
-                        if (ins.Kind != IlOperandKind.Method) continue;
-
-                        var targetHandle = MetadataTokens.EntityHandle(ins.Token);
-                        var target = names.Method(targetHandle);
-
-                        // Decorator delegation tracking (non-.ctor methods calling a method on an implemented parent/interface).
-                        if (rawMethodName != ".ctor" && rawMethodName != ".cctor" && target.Member != ".ctor")
-                        {
-                            if (!delegatedCallsByType.TryGetValue(ownerType, out var byTarget))
-                            {
-                                byTarget = new(StringComparer.Ordinal);
-                                delegatedCallsByType[ownerType] = byTarget;
-                            }
-                            if (!byTarget.TryGetValue(target.Type, out var members))
-                            {
-                                members = new(StringComparer.Ordinal);
-                                byTarget[target.Type] = members;
-                            }
-                            members.Add(target.Member);
-                        }
-
-                        // DI registration detection.
-                        if (TryParseDiLifetime(target.Member) is { } lifetime)
-                        {
-                            if (targetHandle.Kind == HandleKind.MethodSpecification)
-                            {
-                                var spec = reader.GetMethodSpecification((MethodSpecificationHandle)targetHandle);
-                                var typeArgs = spec.DecodeSignature(sigTypes, null);
-                                if (typeArgs.Length == 1)
-                                    registrations.Add(new(callerLocation, ins.Offset, lifetime, typeArgs[0].Name, typeArgs[0].Name));
-                                else if (typeArgs.Length >= 2)
-                                    registrations.Add(new(callerLocation, ins.Offset, lifetime, typeArgs[0].Name, typeArgs[1].Name));
-                            }
-                            else
-                            {
-                                var nearby = recentTypes.Where(t => i - t.Index <= 8).Select(t => t.TypeName).ToArray();
-                                if (nearby.Length >= 2)
-                                    registrations.Add(new(callerLocation, ins.Offset, lifetime, nearby[^2], nearby[^1]));
-                                else if (nearby.Length == 1)
-                                    registrations.Add(new(callerLocation, ins.Offset, lifetime, nearby[0], nearby[0]));
-                            }
-                            recentTypes.Clear();
-                        }
-
-                        // Gate / feature-flag call detection.
-                        var fullTarget = target.Type + "." + target.Member;
-                        if (MatchesAny(fullTarget, allGatePatterns))
-                        {
-                            var literal = recentStrings.LastOrDefault(s => i - s.Index <= 4).Literal;
-                            if (literal is not null)
-                                gates.Add(new(callerLocation, callerToken, ins.Offset, target.Type, target.Member, literal));
-                            recentStrings.Clear();
-                        }
-                        else if (target.Type != "System.Type" || target.Member != "GetTypeFromHandle")
-                        {
-                            // Clear stale ldtoken/ldstr windows after unrelated calls so earlier literals do not bleed across calls.
-                            recentTypes.RemoveAll(t => i - t.Index > 8);
-                            recentStrings.Clear();
-                        }
-                    }
+                    var isDeclaredInstanceMethod = isDeclared && !method.Attributes.HasFlag(MethodAttributes.Static);
+                    ScanMethodBody(reader, names, sigTypes, body, operations, names.AssemblyName, ownerType,
+                        rawMethodName, isDeclaredInstanceMethod, callerLocation, callerToken,
+                        allGatePatterns, delegatedCallsByType, registrationEntries, gates);
                 }
             }
         }
 
+        var graph = graphBuilder.Build();
+
         // 1. Reachability & Unreachable private/internal methods.
-        var unreachable = ComputeUnreachable(graph, typeInfos, typeInfosByKey, explicitOverrides,
-            attributeConstructors, generatedTypes, generatedAccessors, registrations, entryPatterns, typeFilter);
+        var unreachable = ComputeUnreachable(graph, typeInfosByKey, explicitOverrides,
+            attributeConstructors, generatedTypes, generatedAccessors, registrationEntries, entryPatterns, typeFilter);
 
         // 2. DI Captive Dependencies & Constructor Cycles.
-        var (captive, ctorCycles) = AnalyzeDiWiring(typeInfos, registrations, typeFilter);
+        var (captive, ctorCycles) = AnalyzeDiWiring(typeInfosByKey, registrationEntries, typeFilter);
 
         // 3. Decorators / Composites.
-        var decorators = DetectDecorators(typeInfos, delegatedCallsByType, typeFilter);
+        var decorators = DetectDecorators(typeInfosByKey, delegatedCallsByType, typeFilter);
 
         // 4. Filter and deterministically order gates & registrations.
         var filteredGates = gates
@@ -341,7 +292,8 @@ public static class ShapesInspector
             .ThenBy(g => g.Key, StringComparer.Ordinal)
             .ToArray();
 
-        var orderedRegistrations = registrations
+        var orderedRegistrations = registrationEntries
+            .Select(e => e.Report)
             .Distinct()
             .OrderBy(r => r.ServiceType, StringComparer.Ordinal)
             .ThenBy(r => r.ImplementationType, StringComparer.Ordinal)
@@ -359,25 +311,674 @@ public static class ShapesInspector
             passed, failOnKinds, unreachable, orderedRegistrations, captive, ctorCycles, decorators, filteredGates,
             ["Reachability traces static IL calls, delegate targets, static constructors, custom attribute constructors, and virtual/interface overrides from entry points and externally accessible APIs; reflection or dynamic invocation is not proven absent.",
              "DI lifetime analysis inspects static constructor parameters and Add*/TryAdd* registrations present in the scanned assemblies; factory delegates and external registration assemblies are not resolved.",
-             "Gate detection reports string literals (ldstr) loaded directly ahead of matching gate calls; dynamically computed keys are not evaluated."]);
+             "Gate detection reports string literals (ldstr) passed into matching gate calls; dynamically computed keys are not evaluated."]);
     }
+
+    private enum StackValueKind : byte
+    {
+        Unknown,
+        This,
+        StringLiteral,
+        TypeToken,
+        TypeOf
+    }
+
+    private readonly record struct StackValue(StackValueKind Kind, string? StringValue, DecodedType TypeValue)
+    {
+        public static readonly StackValue Unknown = default;
+        public static readonly StackValue This = new(StackValueKind.This, null, default);
+        public static StackValue StringLiteral(string value) => new(StackValueKind.StringLiteral, value, default);
+        public static StackValue TypeToken(DecodedType type) => new(StackValueKind.TypeToken, null, type);
+        public static StackValue TypeOf(DecodedType type) => new(StackValueKind.TypeOf, null, type);
+    }
+
+    private static void ScanMethodBody(
+        MetadataReader reader,
+        MetadataNames names,
+        TypeArgSignatureProvider sigTypes,
+        MethodBodyBlock body,
+        IReadOnlyList<IlOperation> operations,
+        string ownerAssembly,
+        string ownerType,
+        string rawMethodName,
+        bool isDeclaredInstanceMethod,
+        string callerLocation,
+        string callerToken,
+        string[] allGatePatterns,
+        Dictionary<(string Assembly, string Type), Dictionary<(string Assembly, string Type), HashSet<string>>> delegatedCallsByType,
+        List<DiRegistrationEntry> registrations,
+        List<GateCallSite> gates)
+    {
+        var savedStacks = new Dictionary<int, StackValue[]>();
+        var savedLocals = new Dictionary<int, Dictionary<int, StackValue>>();
+        var backwardBranchTargets = new HashSet<int>();
+        var addressTakenLocals = new HashSet<int>();
+
+        foreach (var region in body.ExceptionRegions)
+        {
+            if (region.Kind is ExceptionRegionKind.Catch or ExceptionRegionKind.Filter)
+            {
+                savedStacks[region.HandlerOffset] = [StackValue.Unknown];
+                savedLocals[region.HandlerOffset] = [];
+                if (region.Kind == ExceptionRegionKind.Filter)
+                {
+                    savedStacks[region.FilterOffset] = [StackValue.Unknown];
+                    savedLocals[region.FilterOffset] = [];
+                }
+            }
+            else
+            {
+                savedStacks[region.HandlerOffset] = [];
+                savedLocals[region.HandlerOffset] = [];
+            }
+        }
+
+        for (var i = 0; i < operations.Count; i++)
+        {
+            var op = operations[i];
+            if (op.Code is ILOpCode.Ldloca or ILOpCode.Ldloca_s)
+            {
+                addressTakenLocals.Add(op.Operand);
+            }
+            else if (op.Code == ILOpCode.Switch && op.Targets is { } targets)
+            {
+                foreach (var target in targets)
+                    if (target <= op.Offset) backwardBranchTargets.Add(target);
+            }
+            else if (IsBranchOpCode(op.Code) && op.Operand <= op.Offset)
+            {
+                backwardBranchTargets.Add(op.Operand);
+            }
+        }
+
+        var stack = new List<StackValue>(8);
+        var locals = new Dictionary<int, StackValue>();
+        var flowUnreachable = false;
+
+        void MergeBranchTarget(int targetOffset, IReadOnlyList<StackValue> currentStack, Dictionary<int, StackValue> currentLocals)
+        {
+            if (savedStacks.TryGetValue(targetOffset, out var existingStack))
+            {
+                var merged = new StackValue[Math.Min(existingStack.Length, currentStack.Count)];
+                for (var idx = 0; idx < merged.Length; idx++)
+                    merged[idx] = existingStack[idx] == currentStack[idx] ? existingStack[idx] : StackValue.Unknown;
+                savedStacks[targetOffset] = merged;
+            }
+            else
+            {
+                savedStacks[targetOffset] = [.. currentStack];
+            }
+
+            if (savedLocals.TryGetValue(targetOffset, out var existingLocals))
+            {
+                IntersectLocals(existingLocals, currentLocals);
+            }
+            else
+            {
+                savedLocals[targetOffset] = new(currentLocals);
+            }
+        }
+
+        StackValue Pop()
+        {
+            if (stack.Count == 0) return StackValue.Unknown;
+            var value = stack[^1];
+            stack.RemoveAt(stack.Count - 1);
+            return value;
+        }
+
+        void PopMany(int count)
+        {
+            if (count <= 0) return;
+            if (count >= stack.Count) stack.Clear();
+            else stack.RemoveRange(stack.Count - count, count);
+        }
+
+        for (var i = 0; i < operations.Count; i++)
+        {
+            var op = operations[i];
+
+            if (savedStacks.TryGetValue(op.Offset, out var incomingStack))
+            {
+                if (flowUnreachable)
+                {
+                    stack.Clear();
+                    stack.AddRange(incomingStack);
+                    locals.Clear();
+                    if (savedLocals.TryGetValue(op.Offset, out var incomingLocals))
+                    {
+                        foreach (var kv in incomingLocals) locals[kv.Key] = kv.Value;
+                    }
+                }
+                else
+                {
+                    var minLen = Math.Min(stack.Count, incomingStack.Length);
+                    if (stack.Count > minLen)
+                        stack.RemoveRange(minLen, stack.Count - minLen);
+                    for (var idx = 0; idx < minLen; idx++)
+                    {
+                        if (stack[idx] != incomingStack[idx])
+                            stack[idx] = StackValue.Unknown;
+                    }
+                    if (savedLocals.TryGetValue(op.Offset, out var incomingLocals))
+                        IntersectLocals(locals, incomingLocals);
+                    else
+                        locals.Clear();
+                }
+            }
+            if (backwardBranchTargets.Contains(op.Offset))
+                locals.Clear();
+
+            flowUnreachable = false;
+
+            switch (op.Code)
+            {
+                case ILOpCode.Nop:
+                case ILOpCode.Break:
+                case ILOpCode.Tail:
+                case ILOpCode.Constrained:
+                case ILOpCode.Readonly:
+                case ILOpCode.Unaligned:
+                case ILOpCode.Volatile:
+                    break;
+
+                case ILOpCode.Ldarg_0:
+                    stack.Add(isDeclaredInstanceMethod ? StackValue.This : StackValue.Unknown);
+                    break;
+                case ILOpCode.Ldarg_s:
+                case ILOpCode.Ldarg:
+                    stack.Add(isDeclaredInstanceMethod && op.Operand == 0 ? StackValue.This : StackValue.Unknown);
+                    break;
+
+                case ILOpCode.Ldstr:
+                {
+                    var strHandle = MetadataTokens.UserStringHandle(op.Operand);
+                    stack.Add(!strHandle.IsNil
+                        ? StackValue.StringLiteral(reader.GetUserString(strHandle))
+                        : StackValue.Unknown);
+                    break;
+                }
+
+                case ILOpCode.Ldtoken:
+                {
+                    var th = MetadataTokens.EntityHandle(op.Operand);
+                    if (th.Kind == HandleKind.TypeSpecification)
+                    {
+                        var decoded = reader.GetTypeSpecification((TypeSpecificationHandle)th).DecodeSignature(sigTypes, null);
+                        stack.Add(StackValue.TypeToken(decoded));
+                    }
+                    else if (th.Kind is HandleKind.TypeDefinition or HandleKind.TypeReference)
+                    {
+                        stack.Add(StackValue.TypeToken(new(names.Scope(th), names.Type(th), null, null, false)));
+                    }
+                    else
+                    {
+                        stack.Add(StackValue.Unknown);
+                    }
+                    break;
+                }
+
+                case ILOpCode.Ldloc_0:
+                case ILOpCode.Ldloc_1:
+                case ILOpCode.Ldloc_2:
+                case ILOpCode.Ldloc_3:
+                case ILOpCode.Ldloc_s:
+                case ILOpCode.Ldloc:
+                {
+                    var slot = op.Code switch
+                    {
+                        ILOpCode.Ldloc_0 => 0,
+                        ILOpCode.Ldloc_1 => 1,
+                        ILOpCode.Ldloc_2 => 2,
+                        ILOpCode.Ldloc_3 => 3,
+                        _ => op.Operand
+                    };
+                    stack.Add(!addressTakenLocals.Contains(slot) && locals.TryGetValue(slot, out var localVal)
+                        ? localVal
+                        : StackValue.Unknown);
+                    break;
+                }
+
+                case ILOpCode.Stloc_0:
+                case ILOpCode.Stloc_1:
+                case ILOpCode.Stloc_2:
+                case ILOpCode.Stloc_3:
+                case ILOpCode.Stloc_s:
+                case ILOpCode.Stloc:
+                {
+                    var slot = op.Code switch
+                    {
+                        ILOpCode.Stloc_0 => 0,
+                        ILOpCode.Stloc_1 => 1,
+                        ILOpCode.Stloc_2 => 2,
+                        ILOpCode.Stloc_3 => 3,
+                        _ => op.Operand
+                    };
+                    var value = Pop();
+                    if (!addressTakenLocals.Contains(slot) && value.Kind is StackValueKind.StringLiteral or StackValueKind.TypeOf)
+                        locals[slot] = value;
+                    else
+                        locals.Remove(slot);
+                    break;
+                }
+
+                case ILOpCode.Dup:
+                    stack.Add(stack.Count > 0 ? stack[^1] : StackValue.Unknown);
+                    break;
+
+                case ILOpCode.Call:
+                case ILOpCode.Callvirt:
+                case ILOpCode.Newobj:
+                {
+                    var targetHandle = MetadataTokens.EntityHandle(op.Operand);
+                    var target = names.Method(targetHandle);
+                    var hasSig = TryDecodeMethodSignature(reader, sigTypes, targetHandle, out var callSig);
+                    var paramCount = hasSig ? callSig.ParameterTypes.Length : 0;
+                    var hasThis = hasSig && callSig.Header.IsInstance && op.Code != ILOpCode.Newobj;
+                    var popCount = paramCount + (hasThis ? 1 : 0);
+                    var popped = new StackValue[popCount];
+                    for (var p = popCount - 1; p >= 0; p--)
+                        popped[p] = Pop();
+                    var argOffset = hasThis ? 1 : 0;
+
+                    // Decorator delegation tracking: instance calls on non-this receiver (excludes base.Foo(), this.Foo(), and static calls).
+                    if (rawMethodName is not (".ctor" or ".cctor")
+                        && target.Member != ".ctor"
+                        && op.Code != ILOpCode.Newobj
+                        && hasThis
+                        && popped[0].Kind != StackValueKind.This)
+                    {
+                        var ownerKey = (ownerAssembly, ownerType);
+                        if (!delegatedCallsByType.TryGetValue(ownerKey, out var byTarget))
+                        {
+                            byTarget = [];
+                            delegatedCallsByType[ownerKey] = byTarget;
+                        }
+                        var targetKey = (target.Assembly, target.Type);
+                        if (!byTarget.TryGetValue(targetKey, out var members))
+                        {
+                            members = new(StringComparer.Ordinal);
+                            byTarget[targetKey] = members;
+                        }
+                        members.Add(target.Member);
+                    }
+
+                    // DI registration detection.
+                    if (hasSig && TryParseDiLifetime(target.Type, target.Member) is { } lifetime)
+                    {
+                        RecordDiRegistration(reader, sigTypes, targetHandle, target.Member, callSig,
+                            popped, argOffset, callerLocation, op.Offset, lifetime, registrations);
+                    }
+
+                    // Gate / feature-flag call detection.
+                    var fullTarget = target.Type + "." + target.Member;
+                    if (hasSig && MatchesAny(fullTarget, allGatePatterns))
+                    {
+                        var literal = ExtractGateStringKey(callSig, popped, argOffset);
+                        if (literal is not null)
+                            gates.Add(new(callerLocation, callerToken, op.Offset, target.Type, target.Member, literal));
+                    }
+
+                    // Push return value.
+                    if (target.Type == "System.Type" && target.Member == "GetTypeFromHandle"
+                        && paramCount == 1 && popped[argOffset].Kind == StackValueKind.TypeToken)
+                    {
+                        stack.Add(StackValue.TypeOf(popped[argOffset].TypeValue));
+                    }
+                    else if (op.Code == ILOpCode.Newobj || (hasSig && !callSig.ReturnType.IsVoid))
+                    {
+                        stack.Add(StackValue.Unknown);
+                    }
+                    break;
+                }
+
+                case ILOpCode.Calli:
+                {
+                    var sigHandle = MetadataTokens.StandaloneSignatureHandle(op.Operand);
+                    if (!sigHandle.IsNil)
+                    {
+                        var sig = reader.GetStandaloneSignature(sigHandle).DecodeMethodSignature(sigTypes, null);
+                        PopMany(1 + sig.ParameterTypes.Length + (sig.Header.IsInstance ? 1 : 0));
+                        if (!sig.ReturnType.IsVoid) stack.Add(StackValue.Unknown);
+                    }
+                    else
+                    {
+                        stack.Clear();
+                    }
+                    break;
+                }
+
+                case ILOpCode.Br:
+                case ILOpCode.Br_s:
+                    if (op.Operand > op.Offset)
+                        MergeBranchTarget(op.Operand, stack, locals);
+                    stack.Clear();
+                    flowUnreachable = true;
+                    break;
+
+                case ILOpCode.Leave:
+                case ILOpCode.Leave_s:
+                    stack.Clear();
+                    if (op.Operand > op.Offset)
+                        MergeBranchTarget(op.Operand, stack, locals);
+                    flowUnreachable = true;
+                    break;
+
+                case ILOpCode.Brtrue:
+                case ILOpCode.Brtrue_s:
+                case ILOpCode.Brfalse:
+                case ILOpCode.Brfalse_s:
+                    Pop();
+                    if (op.Operand > op.Offset)
+                        MergeBranchTarget(op.Operand, stack, locals);
+                    break;
+
+                case ILOpCode.Switch:
+                    Pop();
+                    if (op.Targets is { } switchTargets)
+                    {
+                        foreach (var target in switchTargets)
+                            if (target > op.Offset)
+                                MergeBranchTarget(target, stack, locals);
+                    }
+                    break;
+
+                case ILOpCode.Beq:
+                case ILOpCode.Beq_s:
+                case ILOpCode.Bge:
+                case ILOpCode.Bge_s:
+                case ILOpCode.Bge_un:
+                case ILOpCode.Bge_un_s:
+                case ILOpCode.Bgt:
+                case ILOpCode.Bgt_s:
+                case ILOpCode.Bgt_un:
+                case ILOpCode.Bgt_un_s:
+                case ILOpCode.Ble:
+                case ILOpCode.Ble_s:
+                case ILOpCode.Ble_un:
+                case ILOpCode.Ble_un_s:
+                case ILOpCode.Blt:
+                case ILOpCode.Blt_s:
+                case ILOpCode.Blt_un:
+                case ILOpCode.Blt_un_s:
+                case ILOpCode.Bne_un:
+                case ILOpCode.Bne_un_s:
+                    PopMany(2);
+                    if (op.Operand > op.Offset)
+                        MergeBranchTarget(op.Operand, stack, locals);
+                    break;
+
+                case ILOpCode.Ret:
+                case ILOpCode.Throw:
+                case ILOpCode.Rethrow:
+                case ILOpCode.Endfinally:
+                case ILOpCode.Endfilter:
+                case ILOpCode.Jmp:
+                    stack.Clear();
+                    flowUnreachable = true;
+                    break;
+
+                default:
+                {
+                    var (pops, pushes) = GetStackEffect(op.Code);
+                    PopMany(pops);
+                    for (var k = 0; k < pushes; k++)
+                        stack.Add(StackValue.Unknown);
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void RecordDiRegistration(
+        MetadataReader reader,
+        TypeArgSignatureProvider sigTypes,
+        EntityHandle targetHandle,
+        string methodName,
+        MethodSignature<DecodedType> callSig,
+        StackValue[] popped,
+        int argOffset,
+        string callerLocation,
+        int ilOffset,
+        string lifetime,
+        List<DiRegistrationEntry> registrations)
+    {
+        var hasFactoryParam = callSig.ParameterTypes.Any(p => IsFactoryDelegateType(p.Name));
+
+        if (targetHandle.Kind == HandleKind.MethodSpecification)
+        {
+            var spec = reader.GetMethodSpecification((MethodSpecificationHandle)targetHandle);
+            var typeArgs = spec.DecodeSignature(sigTypes, null);
+            if (typeArgs.Length >= 2)
+            {
+                registrations.Add(new(
+                    new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, typeArgs[1].Name),
+                    typeArgs[0].Assembly, typeArgs[1].Assembly, IsConstructedByDi: !hasFactoryParam));
+            }
+            else if (typeArgs.Length == 1)
+            {
+                if (hasFactoryParam)
+                {
+                    registrations.Add(new(
+                        new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, FactoryImplementationMarker),
+                        typeArgs[0].Assembly, "", IsConstructedByDi: false));
+                }
+                else if (callSig.ParameterTypes.Any(p => p.Name == "!!0"))
+                {
+                    registrations.Add(new(
+                        new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, InstanceImplementationMarker),
+                        typeArgs[0].Assembly, "", IsConstructedByDi: false));
+                }
+                else
+                {
+                    registrations.Add(new(
+                        new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, typeArgs[0].Name),
+                        typeArgs[0].Assembly, typeArgs[0].Assembly, IsConstructedByDi: true));
+                }
+            }
+            return;
+        }
+
+        // Non-generic overload: match System.Type parameter positions on the evaluation stack.
+        var typeParamIndices = new List<int>(2);
+        for (var p = 0; p < callSig.ParameterTypes.Length; p++)
+        {
+            if (callSig.ParameterTypes[p].Name == "System.Type")
+                typeParamIndices.Add(p);
+        }
+
+        if (typeParamIndices.Count >= 2)
+        {
+            var svcVal = popped[argOffset + typeParamIndices[0]];
+            var implVal = popped[argOffset + typeParamIndices[1]];
+            if (svcVal.Kind == StackValueKind.TypeOf && implVal.Kind == StackValueKind.TypeOf)
+            {
+                registrations.Add(new(
+                    new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, implVal.TypeValue.Name),
+                    svcVal.TypeValue.Assembly, implVal.TypeValue.Assembly, IsConstructedByDi: !hasFactoryParam));
+            }
+            return;
+        }
+
+        if (typeParamIndices.Count == 1)
+        {
+            var svcVal = popped[argOffset + typeParamIndices[0]];
+            if (svcVal.Kind != StackValueKind.TypeOf) return;
+
+            if (hasFactoryParam)
+            {
+                registrations.Add(new(
+                    new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, FactoryImplementationMarker),
+                    svcVal.TypeValue.Assembly, "", IsConstructedByDi: false));
+                return;
+            }
+
+            var isKeyed = methodName.Contains("Keyed", StringComparison.Ordinal);
+            var objectParamCount = callSig.ParameterTypes.Count(p => p.Name == "Object");
+            var isInstanceOverload = (!isKeyed && objectParamCount >= 1) || (isKeyed && objectParamCount >= 2);
+            if (isInstanceOverload)
+            {
+                registrations.Add(new(
+                    new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, InstanceImplementationMarker),
+                    svcVal.TypeValue.Assembly, "", IsConstructedByDi: false));
+                return;
+            }
+
+            registrations.Add(new(
+                new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, svcVal.TypeValue.Name),
+                svcVal.TypeValue.Assembly, svcVal.TypeValue.Assembly, IsConstructedByDi: true));
+        }
+    }
+
+    private static string? ExtractGateStringKey(MethodSignature<DecodedType> callSig, StackValue[] popped, int argOffset)
+    {
+        for (var p = 0; p < callSig.ParameterTypes.Length; p++)
+        {
+            if (callSig.ParameterTypes[p].Name == "String"
+                && popped[argOffset + p].Kind == StackValueKind.StringLiteral)
+            {
+                return popped[argOffset + p].StringValue;
+            }
+        }
+        for (var p = 0; p < callSig.ParameterTypes.Length; p++)
+        {
+            if (popped[argOffset + p].Kind == StackValueKind.StringLiteral)
+                return popped[argOffset + p].StringValue;
+        }
+        return null;
+    }
+
+    private static bool TryDecodeMethodSignature(
+        MetadataReader reader,
+        TypeArgSignatureProvider sigTypes,
+        EntityHandle handle,
+        out MethodSignature<DecodedType> signature)
+    {
+        if (handle.Kind == HandleKind.MethodSpecification)
+            handle = reader.GetMethodSpecification((MethodSpecificationHandle)handle).Method;
+
+        if (handle.Kind == HandleKind.MethodDefinition)
+        {
+            signature = reader.GetMethodDefinition((MethodDefinitionHandle)handle).DecodeSignature(sigTypes, null);
+            return true;
+        }
+        if (handle.Kind == HandleKind.MemberReference)
+        {
+            var member = reader.GetMemberReference((MemberReferenceHandle)handle);
+            if (member.GetKind() == MemberReferenceKind.Method)
+            {
+                signature = member.DecodeMethodSignature(sigTypes, null);
+                return true;
+            }
+        }
+        signature = default;
+        return false;
+    }
+
+    private static void IntersectLocals(Dictionary<int, StackValue> target, Dictionary<int, StackValue> other)
+    {
+        if (target.Count == 0) return;
+        List<int>? toRemove = null;
+        foreach (var (slot, value) in target)
+        {
+            if (!other.TryGetValue(slot, out var otherValue) || value != otherValue)
+                (toRemove ??= []).Add(slot);
+        }
+        if (toRemove is not null)
+        {
+            foreach (var slot in toRemove)
+                target.Remove(slot);
+        }
+    }
+
+    private static bool IsBranchOpCode(ILOpCode code) => code is
+        ILOpCode.Br or ILOpCode.Br_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s or ILOpCode.Brtrue or ILOpCode.Brtrue_s
+        or ILOpCode.Beq or ILOpCode.Beq_s or ILOpCode.Bge or ILOpCode.Bge_s or ILOpCode.Bge_un or ILOpCode.Bge_un_s
+        or ILOpCode.Bgt or ILOpCode.Bgt_s or ILOpCode.Bgt_un or ILOpCode.Bgt_un_s
+        or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s
+        or ILOpCode.Blt or ILOpCode.Blt_s or ILOpCode.Blt_un or ILOpCode.Blt_un_s
+        or ILOpCode.Bne_un or ILOpCode.Bne_un_s
+        or ILOpCode.Leave or ILOpCode.Leave_s;
+
+    private static (int Pops, int Pushes) GetStackEffect(ILOpCode code) => code switch
+    {
+        // Push 1, Pop 0
+        ILOpCode.Ldarg_1 or ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3
+        or ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s
+        or ILOpCode.Ldnull
+        or ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2
+        or ILOpCode.Ldc_i4_3 or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6
+        or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8 or ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4
+        or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8
+        or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Ldftn or ILOpCode.Sizeof or ILOpCode.Arglist => (0, 1),
+
+        // Pop 1, Push 0
+        ILOpCode.Pop or ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Stsfld or ILOpCode.Initobj => (1, 0),
+
+        // Pop 1, Push 1
+        ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Ldlen or ILOpCode.Ldvirtftn
+        or ILOpCode.Ldind_i1 or ILOpCode.Ldind_u1 or ILOpCode.Ldind_i2 or ILOpCode.Ldind_u2
+        or ILOpCode.Ldind_i4 or ILOpCode.Ldind_u4 or ILOpCode.Ldind_i8 or ILOpCode.Ldind_i
+        or ILOpCode.Ldind_r4 or ILOpCode.Ldind_r8 or ILOpCode.Ldind_ref or ILOpCode.Ldobj
+        or ILOpCode.Conv_i1 or ILOpCode.Conv_i2 or ILOpCode.Conv_i4 or ILOpCode.Conv_i8
+        or ILOpCode.Conv_r4 or ILOpCode.Conv_r8 or ILOpCode.Conv_u4 or ILOpCode.Conv_u8
+        or ILOpCode.Conv_r_un or ILOpCode.Conv_i or ILOpCode.Conv_u or ILOpCode.Conv_u2 or ILOpCode.Conv_u1
+        or ILOpCode.Conv_ovf_i1 or ILOpCode.Conv_ovf_u1 or ILOpCode.Conv_ovf_i2 or ILOpCode.Conv_ovf_u2
+        or ILOpCode.Conv_ovf_i4 or ILOpCode.Conv_ovf_u4 or ILOpCode.Conv_ovf_i8 or ILOpCode.Conv_ovf_u8
+        or ILOpCode.Conv_ovf_i or ILOpCode.Conv_ovf_u
+        or ILOpCode.Conv_ovf_i1_un or ILOpCode.Conv_ovf_i2_un or ILOpCode.Conv_ovf_i4_un or ILOpCode.Conv_ovf_i8_un
+        or ILOpCode.Conv_ovf_u1_un or ILOpCode.Conv_ovf_u2_un or ILOpCode.Conv_ovf_u4_un or ILOpCode.Conv_ovf_u8_un
+        or ILOpCode.Conv_ovf_i_un or ILOpCode.Conv_ovf_u_un
+        or ILOpCode.Neg or ILOpCode.Not or ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any
+        or ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Ckfinite or ILOpCode.Localloc
+        or ILOpCode.Mkrefany or ILOpCode.Refanytype or ILOpCode.Refanyval or ILOpCode.Newarr => (1, 1),
+
+        // Pop 2, Push 0
+        ILOpCode.Stfld or ILOpCode.Stobj or ILOpCode.Cpobj
+        or ILOpCode.Stind_ref or ILOpCode.Stind_i1 or ILOpCode.Stind_i2 or ILOpCode.Stind_i4
+        or ILOpCode.Stind_i8 or ILOpCode.Stind_r4 or ILOpCode.Stind_r8 or ILOpCode.Stind_i => (2, 0),
+
+        // Pop 2, Push 1
+        ILOpCode.Add or ILOpCode.Add_ovf or ILOpCode.Add_ovf_un
+        or ILOpCode.Sub or ILOpCode.Sub_ovf or ILOpCode.Sub_ovf_un
+        or ILOpCode.Mul or ILOpCode.Mul_ovf or ILOpCode.Mul_ovf_un
+        or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
+        or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un
+        or ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un
+        or ILOpCode.Ldelem or ILOpCode.Ldelema
+        or ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or ILOpCode.Ldelem_i2 or ILOpCode.Ldelem_u2
+        or ILOpCode.Ldelem_i4 or ILOpCode.Ldelem_u4 or ILOpCode.Ldelem_i8 or ILOpCode.Ldelem_i
+        or ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8 or ILOpCode.Ldelem_ref => (2, 1),
+
+        // Pop 3, Push 0
+        ILOpCode.Stelem or ILOpCode.Stelem_i or ILOpCode.Stelem_i1 or ILOpCode.Stelem_i2
+        or ILOpCode.Stelem_i4 or ILOpCode.Stelem_i8 or ILOpCode.Stelem_r4 or ILOpCode.Stelem_r8
+        or ILOpCode.Stelem_ref or ILOpCode.Cpblk or ILOpCode.Initblk => (3, 0),
+
+        _ => (0, 0)
+    };
+
+    private static bool IsFactoryDelegateType(string typeName)
+        => typeName.StartsWith("System.Func`", StringComparison.Ordinal);
 
     private static IReadOnlyList<UnreachableMethod> ComputeUnreachable(
         StaticCallGraph graph,
-        Dictionary<string, TypeShapeInfo> typeInfos,
         Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,
         IReadOnlyList<(MethodId Declared, MethodId Body)> explicitOverrides,
         HashSet<MethodId> attributeConstructors,
         HashSet<(string Assembly, string Type)> generatedTypes,
         HashSet<MethodId> generatedAccessors,
-        IReadOnlyList<DiRegistration> registrations,
+        IReadOnlyList<DiRegistrationEntry> registrations,
         IReadOnlyList<string> entryPatterns,
         string? typeFilter)
     {
         var reachable = new HashSet<MethodId>();
         var reachableTypes = new HashSet<(string Assembly, string Type)>();
         var queue = new Queue<MethodId>();
-        var registeredImpls = registrations.Select(r => StripGenericArgs(r.ImplementationType)).ToHashSet(StringComparer.Ordinal);
+        var registeredImplKeys = registrations
+            .Where(r => r.IsConstructedByDi)
+            .Select(r => (r.ImplementationAssembly, StripGenericArgs(r.Report.ImplementationType)))
+            .ToHashSet();
 
         var methodsByType = graph.Methods.Values.GroupBy(m => (m.Id.Assembly, m.Id.Type))
             .ToDictionary(g => g.Key, g => g.ToArray());
@@ -410,7 +1011,7 @@ public static class ShapesInspector
                 Enqueue(node.Id);
                 continue;
             }
-            if (node.Id.Name == ".ctor" && registeredImpls.Contains(node.Id.Type))
+            if (node.Id.Name == ".ctor" && registeredImplKeys.Contains((node.Id.Assembly, node.Id.Type)))
             {
                 Enqueue(node.Id);
                 continue;
@@ -433,15 +1034,15 @@ public static class ShapesInspector
             }
         }
 
-        // Index virtual/interface implementations by (BaseOrInterface, Name, ParamSig) across transitive ancestors
+        // Index virtual/interface implementations by (ParentAssembly, ParentType, Name, ParamSig) across transitive ancestors
         // and explicit MethodImpl declarations so calling a base/interface method reaches concrete overrides.
-        // Also index by (BaseOrInterface, Name) so generic interface/base signatures containing `!n` match
+        // Also index by (ParentAssembly, ParentType, Name) so generic interface/base signatures containing `!n` match
         // concrete closed-type implementations (e.g. IHandler<T>.Handle(Envelope<T>) -> OrderHandler.Handle(Envelope<Order>)).
-        var overridesByBaseMethod = new Dictionary<(string ParentType, string Name, string ParamSig), List<MethodId>>();
-        var overridesByBaseName = new Dictionary<(string ParentType, string Name), List<MethodId>>();
-        void AddOverride(string parentType, string name, string paramSig, MethodId implId)
+        var overridesByBaseMethod = new Dictionary<(string ParentAssembly, string ParentType, string Name, string ParamSig), List<MethodId>>();
+        var overridesByBaseName = new Dictionary<(string ParentAssembly, string ParentType, string Name), List<MethodId>>();
+        void AddOverride(string parentAssembly, string parentType, string name, string paramSig, MethodId implId)
         {
-            var key = (parentType, name, paramSig);
+            var key = (parentAssembly, parentType, name, paramSig);
             if (!overridesByBaseMethod.TryGetValue(key, out var list))
             {
                 list = [];
@@ -449,7 +1050,7 @@ public static class ShapesInspector
             }
             list.Add(implId);
 
-            var nameKey = (parentType, name);
+            var nameKey = (parentAssembly, parentType, name);
             if (!overridesByBaseName.TryGetValue(nameKey, out var byName))
             {
                 byName = [];
@@ -461,28 +1062,28 @@ public static class ShapesInspector
         foreach (var (key, info) in typeInfosByKey)
         {
             if (!methodsByType.TryGetValue(key, out var implMethods)) continue;
-            var ancestors = new HashSet<string>(StringComparer.Ordinal);
-            var walk = new Queue<string>();
+            var ancestors = new HashSet<(string Assembly, string Type)>();
+            var walk = new Queue<(string Assembly, string Type)>();
             foreach (var p in info.BaseAndInterfaces)
                 if (ancestors.Add(p)) walk.Enqueue(p);
             while (walk.Count > 0)
             {
                 var current = walk.Dequeue();
-                if (!typeInfos.TryGetValue(current, out var parentInfo)) continue;
+                if (!typeInfosByKey.TryGetValue(current, out var parentInfo)) continue;
                 foreach (var next in parentInfo.BaseAndInterfaces)
                     if (ancestors.Add(next)) walk.Enqueue(next);
             }
-            foreach (var parent in ancestors)
+            foreach (var (parentAsm, parentType) in ancestors)
             {
                 foreach (var method in implMethods)
                 {
                     if (!method.Attributes.HasFlag(MethodAttributes.Virtual)) continue;
-                    AddOverride(parent, method.Id.Name, method.Id.ParameterSignature, method.Id);
+                    AddOverride(parentAsm, parentType, method.Id.Name, method.Id.ParameterSignature, method.Id);
                 }
             }
         }
         foreach (var (declared, body) in explicitOverrides)
-            AddOverride(declared.Type, declared.Name, declared.ParameterSignature, body);
+            AddOverride(declared.Assembly, declared.Type, declared.Name, declared.ParameterSignature, body);
 
         while (queue.Count > 0)
         {
@@ -492,14 +1093,14 @@ public static class ShapesInspector
             foreach (var callee in node.Callees)
                 Enqueue(callee);
 
-            if (overridesByBaseMethod.TryGetValue((currentId.Type, currentId.Name, currentId.ParameterSignature), out var impls))
+            if (overridesByBaseMethod.TryGetValue((currentId.Assembly, currentId.Type, currentId.Name, currentId.ParameterSignature), out var impls))
             {
                 foreach (var impl in impls)
                     Enqueue(impl);
             }
 
             if (currentId.ParameterSignature.Contains('!', StringComparison.Ordinal)
-                && overridesByBaseName.TryGetValue((currentId.Type, currentId.Name), out var genericImpls))
+                && overridesByBaseName.TryGetValue((currentId.Assembly, currentId.Type, currentId.Name), out var genericImpls))
             {
                 foreach (var impl in genericImpls)
                     if (GenericSignatureMatches(currentId.ParameterSignature, impl.ParameterSignature))
@@ -520,7 +1121,8 @@ public static class ShapesInspector
             .OrderBy(m => m.Id.Assembly, StringComparer.Ordinal)
             .ThenBy(m => m.Id.Type, StringComparer.Ordinal)
             .ThenBy(m => m.Id.Name, StringComparer.Ordinal)
-            .ThenBy(m => m.Id.ParameterSignature, StringComparer.Ordinal))
+            .ThenBy(m => m.Id.ParameterSignature, StringComparer.Ordinal)
+            .ThenBy(m => m.Id.ReturnType, StringComparer.Ordinal))
         {
             var access = node.Attributes & MethodAttributes.MemberAccessMask;
             var visibility = access switch
@@ -546,8 +1148,8 @@ public static class ShapesInspector
         var (concretePrefix, concreteArgs) = SplitGenericArityPrefix(concreteSig);
         if (!string.Equals(templatePrefix, concretePrefix, StringComparison.Ordinal)) return false;
 
-        var tParams = SplitTopLevel(templateArgs);
-        var cParams = SplitTopLevel(concreteArgs);
+        var tParams = SplitTopLevel(templateArgs, ',');
+        var cParams = SplitTopLevel(concreteArgs, ',');
         if (tParams.Count != cParams.Count) return false;
 
         var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -564,7 +1166,7 @@ public static class ShapesInspector
         return ("", sig);
     }
 
-    private static List<string> SplitTopLevel(string text)
+    private static List<string> SplitTopLevel(string text, char separator)
     {
         if (text.Length == 0) return [];
         List<string> parts = [];
@@ -572,18 +1174,44 @@ public static class ShapesInspector
         var start = 0;
         for (var i = 0; i < text.Length; i++)
         {
-            switch (text[i])
+            var ch = text[i];
+            if (ch is '<' or '[') depth++;
+            else if (ch is '>' or ']') depth--;
+            else if (ch == separator && depth == 0)
             {
-                case '<': depth++; break;
-                case '>': depth--; break;
-                case ',' when depth == 0:
-                    parts.Add(text[start..i]);
-                    start = i + 1;
-                    break;
+                parts.Add(text[start..i]);
+                start = i + 1;
             }
         }
         parts.Add(text[start..]);
         return parts;
+    }
+
+    private static bool TryStripArraySuffix(string type, out string elementType, out int rank)
+    {
+        if (type.EndsWith(']'))
+        {
+            var open = type.LastIndexOf('[');
+            if (open > 0)
+            {
+                var commas = 0;
+                var valid = true;
+                for (var i = open + 1; i < type.Length - 1; i++)
+                {
+                    if (type[i] == ',') commas++;
+                    else { valid = false; break; }
+                }
+                if (valid)
+                {
+                    elementType = type[..open];
+                    rank = commas + 1;
+                    return true;
+                }
+            }
+        }
+        elementType = "";
+        rank = 0;
+        return false;
     }
 
     private static bool TypeMatches(string template, string concrete, Dictionary<string, string> bindings)
@@ -596,12 +1224,30 @@ public static class ShapesInspector
             bindings[template] = concrete;
             return true;
         }
-        foreach (var suffix in (ReadOnlySpan<string>)["[]", "&", "*"])
+        foreach (var suffix in (ReadOnlySpan<string>)["&", "*"])
         {
             if (template.EndsWith(suffix, StringComparison.Ordinal))
                 return concrete.EndsWith(suffix, StringComparison.Ordinal)
                     && TypeMatches(template[..^suffix.Length], concrete[..^suffix.Length], bindings);
         }
+        if (TryStripArraySuffix(template, out var tElem, out var tRank))
+        {
+            return TryStripArraySuffix(concrete, out var cElem, out var cRank)
+                && tRank == cRank
+                && TypeMatches(tElem, cElem, bindings);
+        }
+
+        var tSegments = SplitTopLevel(template, '+');
+        var cSegments = SplitTopLevel(concrete, '+');
+        if (tSegments.Count > 1 || cSegments.Count > 1)
+        {
+            if (tSegments.Count != cSegments.Count) return false;
+            for (var i = 0; i < tSegments.Count; i++)
+                if (!TypeMatches(tSegments[i], cSegments[i], bindings))
+                    return false;
+            return true;
+        }
+
         var tOpen = template.IndexOf('<');
         if (tOpen > 0 && template.EndsWith('>'))
         {
@@ -609,8 +1255,8 @@ public static class ShapesInspector
             if (cOpen != tOpen || !concrete.EndsWith('>')
                 || !template.AsSpan(0, tOpen).SequenceEqual(concrete.AsSpan(0, cOpen)))
                 return false;
-            var tArgs = SplitTopLevel(template[(tOpen + 1)..^1]);
-            var cArgs = SplitTopLevel(concrete[(cOpen + 1)..^1]);
+            var tArgs = SplitTopLevel(template[(tOpen + 1)..^1], ',');
+            var cArgs = SplitTopLevel(concrete[(cOpen + 1)..^1], ',');
             if (tArgs.Count != cArgs.Count) return false;
             for (var i = 0; i < tArgs.Count; i++)
                 if (!TypeMatches(tArgs[i], cArgs[i], bindings))
@@ -621,108 +1267,138 @@ public static class ShapesInspector
     }
 
     private static (IReadOnlyList<CaptiveDependency> Captive, IReadOnlyList<DependencyCycle> Cycles) AnalyzeDiWiring(
-        Dictionary<string, TypeShapeInfo> typeInfos,
-        IReadOnlyList<DiRegistration> registrations,
+        Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,
+        IReadOnlyList<DiRegistrationEntry> registrations,
         string? typeFilter)
     {
-        // Map service type -> registered implementations & lifetimes.
-        var regsByService = new Dictionary<string, List<DiRegistration>>(StringComparer.Ordinal);
-        foreach (var reg in registrations)
+        // Map (ServiceAssembly, ServiceType) -> registered implementations & lifetimes.
+        var regsByService = new Dictionary<(string Assembly, string Type), List<DiRegistrationEntry>>();
+        foreach (var entry in registrations)
         {
-            if (!regsByService.TryGetValue(reg.ServiceType, out var list))
+            var key = (entry.ServiceAssembly, entry.Report.ServiceType);
+            if (!regsByService.TryGetValue(key, out var list))
             {
                 list = [];
-                regsByService[reg.ServiceType] = list;
+                regsByService[key] = list;
             }
-            if (!list.Any(r => r.ImplementationType == reg.ImplementationType && r.Lifetime == reg.Lifetime))
-                list.Add(reg);
+            if (!list.Any(r => r.ImplementationAssembly == entry.ImplementationAssembly
+                && r.Report.ImplementationType == entry.Report.ImplementationType
+                && r.Report.Lifetime == entry.Report.Lifetime
+                && r.IsConstructedByDi == entry.IsConstructedByDi))
+            {
+                list.Add(entry);
+            }
+        }
+
+        var collidingTypeNames = typeInfosByKey.Keys
+            .GroupBy(k => k.Type, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.Ordinal);
+
+        string FormatCtorNode((string Assembly, string Type) key)
+            => collidingTypeNames.Contains(key.Type) ? $"{key.Type} ({key.Assembly})" : key.Type;
+
+        static string ExtractTypeFromNode(string formatted)
+        {
+            var suffix = formatted.LastIndexOf(" (", StringComparison.Ordinal);
+            return suffix > 0 && formatted.EndsWith(')') ? formatted[..suffix] : formatted;
         }
 
         // Constructor graph over concrete types (resolving service parameters via DI registrations when known).
         var ctorEdges = new List<(string From, string To)>();
         var ctorNodes = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var (typeName, info) in typeInfos)
+        foreach (var (key, info) in typeInfosByKey)
         {
             if (info.IsAbstractOrInterface || info.Constructors.Count == 0) continue;
-            ctorNodes.Add(typeName);
+            var fromNode = FormatCtorNode(key);
+            ctorNodes.Add(fromNode);
             // Select the constructor with the most parameters (standard DI greedy constructor selection).
             var selectedCtor = info.Constructors.OrderByDescending(c => c.Count).First();
-            foreach (var (paramType, elementType) in selectedCtor)
+            foreach (var (paramAsm, paramType, elemAsm, elemType) in selectedCtor)
             {
-                var dep = elementType ?? paramType;
-                if (regsByService.TryGetValue(dep, out var impls)
-                    || regsByService.TryGetValue(StripGenericArgs(dep), out impls))
+                var depAsm = elemType is not null ? elemAsm! : paramAsm;
+                var depType = elemType ?? paramType;
+                if (regsByService.TryGetValue((depAsm, depType), out var impls)
+                    || regsByService.TryGetValue((depAsm, StripGenericArgs(depType)), out impls))
                 {
                     foreach (var impl in impls)
                     {
-                        var implNode = ResolveTypeNode(typeInfos, impl.ImplementationType);
+                        if (!impl.IsConstructedByDi) continue;
+                        var implKey = ResolveTypeKey(typeInfosByKey, impl.ImplementationAssembly, impl.Report.ImplementationType);
+                        var implNode = FormatCtorNode(implKey);
                         ctorNodes.Add(implNode);
-                        ctorEdges.Add((typeName, implNode));
+                        ctorEdges.Add((fromNode, implNode));
                     }
                 }
-                else if (TryGetTypeInfo(typeInfos, dep, out _))
+                else if (TryGetTypeInfo(typeInfosByKey, depAsm, depType, out _))
                 {
-                    var depNode = ResolveTypeNode(typeInfos, dep);
+                    var depKey = ResolveTypeKey(typeInfosByKey, depAsm, depType);
+                    var depNode = FormatCtorNode(depKey);
                     ctorNodes.Add(depNode);
-                    ctorEdges.Add((typeName, depNode));
+                    ctorEdges.Add((fromNode, depNode));
                 }
             }
         }
 
-        var cycles = LayersInspector.FindCycles("constructor", ctorNodes, ctorEdges)
-            .Where(c => c.Nodes.Any(n => MatchesTypeFilter(n, typeFilter)))
+        var cycles = LayersInspector.FindCycles("constructor", ctorNodes, ctorEdges, includeSelfLoops: true)
+            .Where(c => c.Nodes.Any(n => MatchesTypeFilter(ExtractTypeFromNode(n), typeFilter)))
             .ToArray();
 
-        // Captive dependency BFS from each registered Singleton.
+        // Captive dependency BFS from each DI-constructed registered Singleton.
         var captives = new List<CaptiveDependency>();
-        var seenCaptives = new HashSet<(string SingletonImpl, string CapturedService, string CapturedLifetime)>();
+        var seenCaptives = new HashSet<(string SingletonAsm, string SingletonImpl, string CapturedAsm, string CapturedService, string CapturedLifetime)>();
 
         foreach (var singleton in registrations
-            .Where(r => r.Lifetime == "singleton")
-            .Where(r => MatchesTypeFilter(r.ImplementationType, typeFilter) || MatchesTypeFilter(r.ServiceType, typeFilter))
-            .OrderBy(r => r.ServiceType, StringComparer.Ordinal)
-            .ThenBy(r => r.ImplementationType, StringComparer.Ordinal))
+            .Where(r => r.Report.Lifetime == "singleton" && r.IsConstructedByDi)
+            .Where(r => MatchesTypeFilter(r.Report.ImplementationType, typeFilter) || MatchesTypeFilter(r.Report.ServiceType, typeFilter))
+            .OrderBy(r => r.Report.ServiceType, StringComparer.Ordinal)
+            .ThenBy(r => r.Report.ImplementationType, StringComparer.Ordinal))
         {
-            var visited = new HashSet<string>(StringComparer.Ordinal) { singleton.ImplementationType };
-            var queue = new Queue<(string ImplType, IReadOnlyList<string> Chain)>();
-            queue.Enqueue((singleton.ImplementationType, [singleton.ImplementationType]));
+            var rootKey = (singleton.ImplementationAssembly, singleton.Report.ImplementationType);
+            var visited = new HashSet<(string Assembly, string Type)> { rootKey };
+            var queue = new Queue<((string Assembly, string Type) ImplKey, IReadOnlyList<string> Chain)>();
+            queue.Enqueue((rootKey, [singleton.Report.ImplementationType]));
 
             while (queue.Count > 0)
             {
                 var (currentImpl, chain) = queue.Dequeue();
-                if (!TryGetTypeInfo(typeInfos, currentImpl, out var info) || info.Constructors.Count == 0) continue;
+                if (!TryGetTypeInfo(typeInfosByKey, currentImpl.Assembly, currentImpl.Type, out var info) || info.Constructors.Count == 0) continue;
                 var selectedCtor = info.Constructors.OrderByDescending(c => c.Count).First();
 
-                foreach (var (paramType, elementType) in selectedCtor)
+                foreach (var (paramAsm, paramType, elemAsm, elemType) in selectedCtor)
                 {
-                    var depService = elementType ?? paramType;
-                    if (regsByService.TryGetValue(depService, out var depRegs)
-                        || regsByService.TryGetValue(StripGenericArgs(depService), out depRegs))
+                    var depAsm = elemType is not null ? elemAsm! : paramAsm;
+                    var depService = elemType ?? paramType;
+                    if (regsByService.TryGetValue((depAsm, depService), out var depRegs)
+                        || regsByService.TryGetValue((depAsm, StripGenericArgs(depService)), out depRegs))
                     {
-                        foreach (var depReg in depRegs)
+                        foreach (var depEntry in depRegs)
                         {
+                            var depReg = depEntry.Report;
                             string[] nextChain = [.. chain, depReg.ServiceType == depReg.ImplementationType
                                 ? depReg.ImplementationType
                                 : $"{depReg.ServiceType} ({depReg.ImplementationType})"];
 
                             if (depReg.Lifetime is "scoped" or "transient")
                             {
-                                if (seenCaptives.Add((singleton.ImplementationType, depReg.ServiceType, depReg.Lifetime)))
+                                if (seenCaptives.Add((singleton.ImplementationAssembly, singleton.Report.ImplementationType,
+                                    depEntry.ServiceAssembly, depReg.ServiceType, depReg.Lifetime)))
                                 {
-                                    captives.Add(new(singleton.ServiceType, singleton.ImplementationType,
+                                    captives.Add(new(singleton.Report.ServiceType, singleton.Report.ImplementationType,
                                         depReg.ServiceType, depReg.Lifetime, nextChain));
                                 }
                             }
-                            else if (visited.Add(depReg.ImplementationType))
+                            else if (depEntry.IsConstructedByDi && visited.Add((depEntry.ImplementationAssembly, depReg.ImplementationType)))
                             {
-                                queue.Enqueue((depReg.ImplementationType, nextChain));
+                                queue.Enqueue(((depEntry.ImplementationAssembly, depReg.ImplementationType), nextChain));
                             }
                         }
                     }
-                    else if (TryGetTypeInfo(typeInfos, depService, out _) && visited.Add(depService))
+                    else if (TryGetTypeInfo(typeInfosByKey, depAsm, depService, out _) && visited.Add((depAsm, depService)))
                     {
-                        queue.Enqueue((depService, [.. chain, depService]));
+                        queue.Enqueue(((depAsm, depService), [.. chain, depService]));
                     }
                 }
             }
@@ -733,24 +1409,30 @@ public static class ShapesInspector
     }
 
     private static IReadOnlyList<DecoratorShape> DetectDecorators(
-        Dictionary<string, TypeShapeInfo> typeInfos,
-        Dictionary<string, Dictionary<string, HashSet<string>>> delegatedCallsByType,
+        Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,
+        Dictionary<(string Assembly, string Type), Dictionary<(string Assembly, string Type), HashSet<string>>> delegatedCallsByType,
         string? typeFilter)
     {
         var decorators = new List<DecoratorShape>();
-        foreach (var (typeName, info) in typeInfos.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        foreach (var (key, info) in typeInfosByKey
+            .OrderBy(kv => kv.Key.Assembly, StringComparer.Ordinal)
+            .ThenBy(kv => kv.Key.Type, StringComparer.Ordinal))
         {
-            if (info.IsAbstractOrInterface || !MatchesTypeFilter(typeName, typeFilter)) continue;
-            if (!delegatedCallsByType.TryGetValue(typeName, out var callsByTarget)) continue;
+            if (info.IsAbstractOrInterface || !MatchesTypeFilter(key.Type, typeFilter)) continue;
+            if (!delegatedCallsByType.TryGetValue(key, out var callsByTarget)) continue;
 
-            foreach (var parent in info.BaseAndInterfaces.Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal))
+            foreach (var parent in info.BaseAndInterfaces.Distinct()
+                .OrderBy(p => p.Type, StringComparer.Ordinal)
+                .ThenBy(p => p.Assembly, StringComparer.Ordinal))
             {
                 if (!callsByTarget.TryGetValue(parent, out var delegated) || delegated.Count == 0) continue;
 
                 // Match direct field (decorator) or collection field (composite) of the same parent/interface type.
-                var directField = info.InstanceFields.FirstOrDefault(f => StripGenericArgs(f.FieldType) == parent);
+                var directField = info.InstanceFields.FirstOrDefault(f =>
+                    f.FieldAssembly == parent.Assembly && StripGenericArgs(f.FieldType) == parent.Type);
                 var compositeField = directField.Name is null
-                    ? info.InstanceFields.FirstOrDefault(f => f.ElementType is not null && StripGenericArgs(f.ElementType) == parent)
+                    ? info.InstanceFields.FirstOrDefault(f =>
+                        f.ElementType is not null && f.ElementAssembly == parent.Assembly && StripGenericArgs(f.ElementType) == parent.Type)
                     : default;
 
                 var matchedField = directField.Name is not null ? directField : compositeField;
@@ -759,26 +1441,37 @@ public static class ShapesInspector
                 var kind = directField.Name is not null ? "decorator" : "composite";
                 var acceptedInCtor = info.Constructors.Any(ctor => ctor.Any(p =>
                     kind == "decorator"
-                        ? StripGenericArgs(p.ParamType) == parent
-                        : p.ElementType is not null && StripGenericArgs(p.ElementType) == parent));
+                        ? p.ParamAssembly == parent.Assembly && StripGenericArgs(p.ParamType) == parent.Type
+                        : p.ElementType is not null && p.ElementAssembly == parent.Assembly && StripGenericArgs(p.ElementType) == parent.Type));
                 if (!acceptedInCtor) continue;
 
-                decorators.Add(new(info.Assembly, typeName, parent, kind, matchedField.Name,
+                decorators.Add(new(info.Assembly, key.Type, parent.Type, kind, matchedField.Name,
                     delegated.OrderBy(m => m, StringComparer.Ordinal).ToArray()));
             }
         }
         return decorators;
     }
 
-    private static string? TryParseDiLifetime(string methodName)
+    private static string? TryParseDiLifetime(string declaringType, string methodName)
     {
-        if (methodName.StartsWith("AddSingleton", StringComparison.Ordinal) || methodName.StartsWith("TryAddSingleton", StringComparison.Ordinal))
-            return "singleton";
-        if (methodName.StartsWith("AddScoped", StringComparison.Ordinal) || methodName.StartsWith("TryAddScoped", StringComparison.Ordinal))
-            return "scoped";
-        if (methodName.StartsWith("AddTransient", StringComparison.Ordinal) || methodName.StartsWith("TryAddTransient", StringComparison.Ordinal))
-            return "transient";
-        return null;
+        if (declaringType == "Microsoft.Extensions.DependencyInjection.ServiceDescriptor")
+        {
+            return methodName switch
+            {
+                "Singleton" or "KeyedSingleton" => "singleton",
+                "Scoped" or "KeyedScoped" => "scoped",
+                "Transient" or "KeyedTransient" => "transient",
+                _ => null
+            };
+        }
+
+        return methodName switch
+        {
+            "AddSingleton" or "TryAddSingleton" or "AddKeyedSingleton" or "TryAddKeyedSingleton" => "singleton",
+            "AddScoped" or "TryAddScoped" or "AddKeyedScoped" or "TryAddKeyedScoped" => "scoped",
+            "AddTransient" or "TryAddTransient" or "AddKeyedTransient" or "TryAddKeyedTransient" => "transient",
+            _ => null
+        };
     }
 
     private static bool IsExternallyAccessible(MetadataReader reader, TypeDefinitionHandle handle)
@@ -796,22 +1489,27 @@ public static class ShapesInspector
     }
 
     private static bool MatchesTypeFilter(string typeName, string? filter)
-        => filter is null || FileSystemName.MatchesSimpleExpression(filter, typeName, ignoreCase: false);
+        => filter is null || LayersInspector.MatchesGlob(filter, typeName);
 
     private static bool MatchesAny(string value, IReadOnlyList<string> patterns)
-        => patterns.Any(p => FileSystemName.MatchesSimpleExpression(p, value, ignoreCase: false));
+        => patterns.Any(p => LayersInspector.MatchesGlob(p, value));
 
     private static bool TryGetTypeInfo(
-        Dictionary<string, TypeShapeInfo> typeInfos,
+        Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,
+        string assembly,
         string typeName,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TypeShapeInfo? info)
-        => typeInfos.TryGetValue(typeName, out info) || typeInfos.TryGetValue(StripGenericArgs(typeName), out info);
+        [NotNullWhen(true)] out TypeShapeInfo? info)
+        => typeInfosByKey.TryGetValue((assembly, typeName), out info)
+            || typeInfosByKey.TryGetValue((assembly, StripGenericArgs(typeName)), out info);
 
-    private static string ResolveTypeNode(Dictionary<string, TypeShapeInfo> typeInfos, string typeName)
+    private static (string Assembly, string Type) ResolveTypeKey(
+        Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,
+        string assembly,
+        string typeName)
     {
-        if (typeInfos.ContainsKey(typeName)) return typeName;
+        if (typeInfosByKey.ContainsKey((assembly, typeName))) return (assembly, typeName);
         var bare = StripGenericArgs(typeName);
-        return typeInfos.ContainsKey(bare) ? bare : typeName;
+        return typeInfosByKey.ContainsKey((assembly, bare)) ? (assembly, bare) : (assembly, typeName);
     }
 
     private static string StripGenericArgs(string name)
@@ -848,6 +1546,7 @@ public static class ShapesInspector
     private static void CollectGeneratedAccessors(
         MetadataReader reader,
         MetadataNames names,
+        CallGraphBuilder.SignatureProvider sigNames,
         TypeDefinition typeDef,
         HashSet<MethodId> generatedAccessors)
     {
@@ -856,9 +1555,9 @@ public static class ShapesInspector
             var prop = reader.GetPropertyDefinition(propHandle);
             if (!HasGeneratedAttribute(reader, names, prop.GetCustomAttributes())) continue;
             var accessors = prop.GetAccessors();
-            if (!accessors.Getter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Getter, out var getterId))
+            if (!accessors.Getter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Getter, out var getterId))
                 generatedAccessors.Add(getterId);
-            if (!accessors.Setter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Setter, out var setterId))
+            if (!accessors.Setter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Setter, out var setterId))
                 generatedAccessors.Add(setterId);
         }
 
@@ -867,11 +1566,11 @@ public static class ShapesInspector
             var ev = reader.GetEventDefinition(eventHandle);
             if (!HasGeneratedAttribute(reader, names, ev.GetCustomAttributes())) continue;
             var accessors = ev.GetAccessors();
-            if (!accessors.Adder.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Adder, out var adderId))
+            if (!accessors.Adder.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Adder, out var adderId))
                 generatedAccessors.Add(adderId);
-            if (!accessors.Remover.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Remover, out var removerId))
+            if (!accessors.Remover.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Remover, out var removerId))
                 generatedAccessors.Add(removerId);
-            if (!accessors.Raiser.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, accessors.Raiser, out var raiserId))
+            if (!accessors.Raiser.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Raiser, out var raiserId))
                 generatedAccessors.Add(raiserId);
         }
     }
@@ -890,7 +1589,12 @@ public static class ShapesInspector
         return false;
     }
 
-    private readonly record struct DecodedType(string Name, string? ElementName);
+    private readonly record struct DecodedType(
+        string Assembly,
+        string Name,
+        string? ElementAssembly,
+        string? ElementName,
+        bool IsVoid);
 
     private sealed class TypeArgSignatureProvider(MetadataNames names) : ISignatureTypeProvider<DecodedType, object?>
     {
@@ -906,10 +1610,10 @@ public static class ShapesInspector
         };
 
         public DecodedType GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind)
-            => new(names.GetTypeFromDefinition(reader, handle, rawTypeKind), null);
+            => new(names.AssemblyName, names.GetTypeFromDefinition(reader, handle, rawTypeKind), null, null, false);
 
         public DecodedType GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
-            => new(names.GetTypeFromReference(reader, handle, rawTypeKind), null);
+            => new(names.Scope(handle), names.GetTypeFromReference(reader, handle, rawTypeKind), null, null, false);
 
         public DecodedType GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
             => reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
@@ -918,20 +1622,27 @@ public static class ShapesInspector
         {
             var formatted = $"{genericType.Name}<{string.Join(",", typeArguments.Select(a => a.Name))}>";
             return CollectionWrappers.Contains(genericType.Name) && typeArguments.Length == 1
-                ? new(formatted, typeArguments[0].Name)
-                : new(formatted, null);
+                ? new(genericType.Assembly, formatted, typeArguments[0].Assembly, typeArguments[0].Name, false)
+                : new(genericType.Assembly, formatted, null, null, false);
         }
 
-        public DecodedType GetSZArrayType(DecodedType elementType) => new(elementType.Name + "[]", elementType.Name);
+        public DecodedType GetSZArrayType(DecodedType elementType)
+            => new(elementType.Assembly, elementType.Name + "[]", elementType.Assembly, elementType.Name, false);
         public DecodedType GetArrayType(DecodedType elementType, ArrayShape shape)
-            => new($"{elementType.Name}[{new string(',', Math.Max(0, shape.Rank - 1))}]", elementType.Name);
-        public DecodedType GetByReferenceType(DecodedType elementType) => new(elementType.Name + "&", elementType.ElementName);
-        public DecodedType GetFunctionPointerType(MethodSignature<DecodedType> signature) => new("method-pointer", null);
-        public DecodedType GetGenericMethodParameter(object? genericContext, int index) => new("!!" + index, null);
-        public DecodedType GetGenericTypeParameter(object? genericContext, int index) => new("!" + index, null);
+            => new(elementType.Assembly, $"{elementType.Name}[{new string(',', Math.Max(0, shape.Rank - 1))}]", elementType.Assembly, elementType.Name, false);
+        public DecodedType GetByReferenceType(DecodedType elementType)
+            => new(elementType.Assembly, elementType.Name + "&", elementType.ElementAssembly, elementType.ElementName, false);
+        public DecodedType GetFunctionPointerType(MethodSignature<DecodedType> signature)
+            => new("", "method-pointer", null, null, false);
+        public DecodedType GetGenericMethodParameter(object? genericContext, int index)
+            => new("", "!!" + index, null, null, false);
+        public DecodedType GetGenericTypeParameter(object? genericContext, int index)
+            => new("", "!" + index, null, null, false);
         public DecodedType GetModifiedType(DecodedType modifier, DecodedType unmodifiedType, bool isRequired) => unmodifiedType;
         public DecodedType GetPinnedType(DecodedType elementType) => elementType;
-        public DecodedType GetPointerType(DecodedType elementType) => new(elementType.Name + "*", null);
-        public DecodedType GetPrimitiveType(PrimitiveTypeCode typeCode) => new(typeCode.ToString(), null);
+        public DecodedType GetPointerType(DecodedType elementType)
+            => new(elementType.Assembly, elementType.Name + "*", null, null, false);
+        public DecodedType GetPrimitiveType(PrimitiveTypeCode typeCode)
+            => new("", typeCode.ToString(), null, null, typeCode == PrimitiveTypeCode.Void);
     }
 }

@@ -35,7 +35,7 @@ public static class AssemblyUsageInspector
 
     public static AssemblyUsageInfo ReadAssembly(Stream stream, string sourcePath)
     {
-        using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+        using var pe = LayersInspector.OpenPeReader(stream);
         if (!pe.HasMetadata)
             throw new InspectionException("unsupported-artifact", $"Expected a managed assembly with metadata: {sourcePath}");
         var reader = pe.GetMetadataReader();
@@ -101,26 +101,51 @@ public static class AssemblyUsageInspector
 
     private static PackageAssemblyMetadata? TryReadPackageAssembly(Stream stream, out string? error)
     {
-        using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
-        if (!pe.HasMetadata)
+        try
         {
-            error = "Expected a managed package assembly with metadata.";
+            using var pe = LayersInspector.OpenPeReader(stream);
+            if (!pe.HasMetadata)
+            {
+                error = "Expected a managed package assembly with metadata.";
+                return null;
+            }
+            var reader = pe.GetMetadataReader();
+            if (!reader.IsAssembly)
+            {
+                error = "Expected an assembly manifest.";
+                return null;
+            }
+            error = null;
+            var names = new MetadataNames(reader);
+            return new(names.AssemblyName, ReadConditionalAttributes(reader, names));
+        }
+        catch (BadImageFormatException)
+        {
+            error = "Expected a valid managed package assembly.";
             return null;
         }
-        var reader = pe.GetMetadataReader();
-        if (!reader.IsAssembly)
+    }
+
+    private static EntityHandle UnwrapBaseType(MetadataReader reader, EntityHandle handle)
+    {
+        if (handle.Kind != HandleKind.TypeSpecification) return handle;
+        try
         {
-            error = "Expected an assembly manifest.";
-            return null;
+            var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)handle).Signature);
+            var code = blob.ReadSignatureTypeCode();
+            if (code == SignatureTypeCode.GenericTypeInstance)
+                code = blob.ReadSignatureTypeCode();
+            return code == SignatureTypeCode.TypeHandle ? blob.ReadTypeHandle() : default;
         }
-        error = null;
-        var names = new MetadataNames(reader);
-        return new(names.AssemblyName, ReadConditionalAttributes(reader, names));
+        catch (BadImageFormatException)
+        {
+            return default;
+        }
     }
 
     private static IReadOnlyList<ConditionalAttributeType> ReadConditionalAttributes(MetadataReader reader, MetadataNames names)
     {
-        // Map every TypeDefinition in this assembly so we can walk intra-assembly base chains (e.g. CustomAttr : BaseAttr : System.Attribute).
+        // Map every TypeDefinition in this assembly so we can walk intra-assembly base chains (e.g. CustomAttr : BaseAttr<T> : System.Attribute).
         var typesByHandle = new Dictionary<TypeDefinitionHandle, TypeDefinition>();
         foreach (var handle in reader.TypeDefinitions)
             typesByHandle[handle] = reader.GetTypeDefinition(handle);
@@ -136,10 +161,12 @@ public static class AssemblyUsageInspector
             var result = false;
             if (!def.BaseType.IsNil)
             {
-                result = def.BaseType.Kind switch
+                var baseHandle = UnwrapBaseType(reader, def.BaseType);
+                result = baseHandle.Kind switch
                 {
-                    HandleKind.TypeReference => names.Type(def.BaseType) == "System.Attribute",
-                    HandleKind.TypeDefinition => DerivesFromAttribute((TypeDefinitionHandle)def.BaseType, depth + 1),
+                    HandleKind.TypeReference => names.Type(baseHandle) == "System.Attribute",
+                    HandleKind.TypeDefinition => names.Type(baseHandle) == "System.Attribute"
+                        || DerivesFromAttribute((TypeDefinitionHandle)baseHandle, depth + 1),
                     _ => false
                 };
             }
@@ -165,8 +192,12 @@ public static class AssemblyUsageInspector
                 }
                 catch (BadImageFormatException) { }
             }
-            if (def.BaseType.Kind == HandleKind.TypeDefinition)
-                conditions.AddRange(ConditionsOf((TypeDefinitionHandle)def.BaseType, depth + 1));
+            if (!def.BaseType.IsNil)
+            {
+                var baseHandle = UnwrapBaseType(reader, def.BaseType);
+                if (baseHandle.Kind == HandleKind.TypeDefinition)
+                    conditions.AddRange(ConditionsOf((TypeDefinitionHandle)baseHandle, depth + 1));
+            }
             var unique = conditions.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             conditionsCache[handle] = unique;
             return unique;
