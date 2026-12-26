@@ -76,7 +76,8 @@ public sealed class WarningsCommandTests(TestContext context)
         public string InspectOutput { get; set; } = "";
         public bool JbMissing { get; set; }
         public TimeSpan? CacheLockTimeout { get; set; }
-        public int BuildDelayMs { get; set; }
+        public Func<CancellationToken, Task>? BeforeRebuild { get; set; }
+        public TextWriter? Progress { get; set; }
         public ConcurrentQueue<ProcessRequest> Requests { get; } = [];
         public ConcurrentQueue<string> ArtifactFolders { get; } = [];
 
@@ -88,7 +89,7 @@ public sealed class WarningsCommandTests(TestContext context)
             return path;
         }
 
-        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root, Time = Clock, CacheLockTimeout = CacheLockTimeout };
+        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root, Time = Clock, CacheLockTimeout = CacheLockTimeout, Progress = Progress };
 
         // The command's own rebuild, which goes to a folder of its own; a build in place has no such folder.
         public static bool IsRebuild(ProcessRequest request) => request.Arguments[0] == "build" && request.Arguments.Contains("--no-incremental");
@@ -181,7 +182,7 @@ public sealed class WarningsCommandTests(TestContext context)
             }
             if (request.Executable == "dotnet" && arguments[0] == "build")
             {
-                if (BuildDelayMs > 0) await Task.Delay(BuildDelayMs, token);
+                if (BeforeRebuild is not null) await BeforeRebuild(token);
                 var artifacts = arguments.Single(argument => argument.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal))["-p:ArtifactsPath=".Length..];
                 ArtifactFolders.Enqueue(artifacts);
                 Assert.IsTrue(Directory.Exists(artifacts), "the build's own folder exists while it runs");
@@ -1311,13 +1312,37 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.DoesNotContain("REFTRACE_CACHE", overview);
     }
 
+    private sealed class SignalingWriter(Action<string> onLine) : StringWriter
+    {
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (value is not null) onLine(value);
+        }
+
+        public override Task WriteLineAsync(ReadOnlyMemory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            var text = buffer.ToString();
+            var task = base.WriteLineAsync(buffer, cancellationToken);
+            onLine(text);
+            return task;
+        }
+    }
+
     [TestMethod]
     public async Task CacheLock_RebuildFailureCancelsWaitImmediately_AndTimeoutReportsDedicatedCode()
     {
+        var waitingObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var progress = new SignalingWriter(line =>
+        {
+            if (line.Contains("waiting for another run to release the inspection cache lock", StringComparison.Ordinal))
+                waitingObserved.TrySetResult();
+        });
         var failing = new Engines(context)
         {
             BuildExit = 1,
-            BuildDelayMs = 150,
+            Progress = progress,
+            BeforeRebuild = token => waitingObserved.Task.WaitAsync(TimeSpan.FromSeconds(5), token),
             BuildConsole = "MSBUILD : error MSB1009: Project file does not exist.\n"
         };
         var target = Path.Combine(failing.Root, "App.slnx");
@@ -1327,7 +1352,7 @@ public sealed class WarningsCommandTests(TestContext context)
             var result = await RunAsync(failing);
             started.Stop();
             Assert.AreEqual(2, result.Exit);
-            Assert.Contains("waiting for another run to release the inspection cache lock", result.Error);
+            Assert.Contains("waiting for another run to release the inspection cache lock", progress.ToString());
             Assert.Contains("error [build-failed]", result.Error);
             Assert.Contains("MSB1009", result.Error);
             Assert.IsLessThan(10_000, started.ElapsedMilliseconds, "Rebuild failure must cancel cache lock wait immediately instead of waiting for lock expiry.");

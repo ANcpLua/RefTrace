@@ -274,4 +274,19 @@ public sealed class RuleInputsTests(TestContext context)
         Assert.AreEqual("cache-lock-timeout", error.Code);
         Assert.Contains("waiting for another run to release the inspection cache lock", progress.ToString());
     }
+
+    [TestMethod]
+    public async Task AcquireCacheLockAsync_NonLockIOExceptionFailsImmediatelyWithoutWaiting()
+    {
+        var missing = Path.Combine(context.TestTempDirectory!, "nonexistent-" + Guid.NewGuid().ToString("N"), "app.lock");
+        await using var progress = new StringWriter();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        await Assert.ThrowsExactlyAsync<DirectoryNotFoundException>(() =>
+            RuleInputs.AcquireCacheLockAsync(missing, TimeSpan.FromHours(1), progress, context.CancellationToken));
+
+        started.Stop();
+        Assert.IsLessThan(5_000, started.ElapsedMilliseconds, "Non-lock IO failures must propagate immediately.");
+        Assert.AreEqual("", progress.ToString());
+    }
 }

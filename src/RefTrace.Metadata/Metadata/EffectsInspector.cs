@@ -98,7 +98,8 @@ public static class EffectsInspector
                 .. methods.Select(m => m.Summary).GroupBy(m => m.Assembly, StringComparer.Ordinal)
                     .Select(g => new AssemblyPurity(g.Key, g.Count(), g.Count(m => m.PureInScannedAssemblies)))
             ],
-            Changes = changes
+            Changes = changes,
+            DebugAssemblies = [.. program.Assemblies.Where(a => a.IsDebugBuild).Select(a => a.Name)]
         };
     }
 

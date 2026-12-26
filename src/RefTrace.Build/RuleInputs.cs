@@ -150,7 +150,16 @@ public static partial class RuleInputs
         }
     }
 
-    private static FileStream AcquireCacheLock(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
+    internal static bool IsLockContention(IOException error)
+    {
+        if (error.GetType() != typeof(IOException)) return false;
+        if (OperatingSystem.IsWindows())
+            return error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
+        // POSIX EWOULDBLOCK / EAGAIN: 35 on macOS/BSD, 11 on Linux.
+        return OperatingSystem.IsMacOS() ? error.HResult == 35 : error.HResult == 11;
+    }
+
+    internal static FileStream AcquireCacheLock(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
     {
         var deadline = Environment.TickCount64 + (long)Math.Max(1, timeout.TotalMilliseconds);
         var announced = false;
@@ -161,7 +170,7 @@ public static partial class RuleInputs
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (Environment.TickCount64 < deadline)
+            catch (IOException error) when (IsLockContention(error) && Environment.TickCount64 < deadline)
             {
                 if (!announced)
                 {
@@ -170,7 +179,7 @@ public static partial class RuleInputs
                 }
                 Thread.Sleep(25);
             }
-            catch (IOException)
+            catch (IOException error) when (IsLockContention(error))
             {
                 throw new InspectionException("cache-lock-timeout",
                     $"Timed out after {timeout.TotalSeconds:g}s waiting for the inspection cache lock held by another `ref warnings` run.",
@@ -179,7 +188,7 @@ public static partial class RuleInputs
         }
     }
 
-    private static async Task<FileStream> AcquireCacheLockAsync(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
+    internal static async Task<FileStream> AcquireCacheLockAsync(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
     {
         var deadline = Environment.TickCount64 + (long)Math.Max(1, timeout.TotalMilliseconds);
         var announced = false;
@@ -190,7 +199,7 @@ public static partial class RuleInputs
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (Environment.TickCount64 < deadline)
+            catch (IOException error) when (IsLockContention(error) && Environment.TickCount64 < deadline)
             {
                 if (!announced)
                 {
@@ -200,7 +209,7 @@ public static partial class RuleInputs
                 }
                 await Task.Delay(25, cancellationToken).ConfigureAwait(false);
             }
-            catch (IOException)
+            catch (IOException error) when (IsLockContention(error))
             {
                 throw new InspectionException("cache-lock-timeout",
                     $"Timed out after {timeout.TotalSeconds:g}s waiting for the inspection cache lock held by another `ref warnings` run.",

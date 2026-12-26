@@ -208,7 +208,7 @@ internal sealed partial class MethodEffects
     {
         if (index >= _handlersAt.Length || _handlersAt[index] is not { } handlers) return;
         foreach (var handler in handlers)
-            Flow(handler, new(_frame.Variables, [new([Unknown.Id], _caught[handler])]));
+            Flow(handler, new(_frame.Variables, [new([Unknown.Id], _caught[handler])], (bool[])_frame.VariableMayBeNull.Clone()));
     }
 
     private EffectNode Unknown => _nodes[0];
@@ -256,9 +256,14 @@ internal sealed partial class MethodEffects
         if (!_afterFinally.TryGetValue(start, out var targets)) return;
         var assigned = new int[_frame.Variables.Length][];
         Array.Fill(assigned, []);
+        var assignedMayBeNull = new bool[_frame.Variables.Length];
         for (var i = start; i < _operations.Count && _operations[i].Offset < region.HandlerOffset + region.HandlerLength; i++)
-            if (AssignedVariable(_operations[i]) is >= 0 and var variable) assigned[variable] = _frame.Variables[variable];
-        foreach (var target in targets) Flow(target, new(assigned, []));
+            if (AssignedVariable(_operations[i]) is >= 0 and var variable)
+            {
+                assigned[variable] = _frame.Variables[variable];
+                assignedMayBeNull[variable] = _frame.VariableMayBeNull[variable];
+            }
+        foreach (var target in targets) Flow(target, new(assigned, [], assignedMayBeNull));
     }
 
     private int AssignedVariable(IlOperation operation) => operation.Code switch
@@ -293,6 +298,18 @@ internal sealed partial class MethodEffects
         for (var i = 0; i < _frame.VariableNullTest.Length; i++)
             if (_frame.VariableNullTest[i]?.Variable == variable)
                 _frame.VariableNullTest[i] = null;
+        for (var i = 0; i < _frame.Stack.Count; i++)
+        {
+            var item = _frame.Stack[i];
+            var clearNullTest = item.NullTest?.Variable == variable;
+            var clearSource = item.SourceVariable == variable;
+            if (clearNullTest || clearSource)
+                _frame.Stack[i] = item with
+                {
+                    NullTest = clearNullTest ? null : item.NullTest,
+                    SourceVariable = clearSource ? -1 : item.SourceVariable
+                };
+        }
     }
 
     private static void RefineNonNull(Frame branch, EffectValue condition, bool prevWasDup, bool truthyBranch)

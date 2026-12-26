@@ -90,6 +90,9 @@ public sealed record EffectsReport(
     public IReadOnlyList<AssemblyPurity> Purity { get; init; } = [];
     // Set by --since; Methods then holds the changed methods alone.
     public EffectChanges? Changes { get; init; }
+    // Scanned assemblies carrying DebuggableAttribute with DisableOptimizations; used for CLI stderr notices.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> DebugAssemblies { get; init; } = [];
 }
 
 public sealed record EffectsQuery

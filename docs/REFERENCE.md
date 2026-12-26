@@ -180,7 +180,10 @@ Writing to what the method made is no effect, so filling a local list and return
   reader more than a miss.
 
 `--pure` forbids every category and `--forbid <category>` (repeatable) one, for the methods that `--type` (repeatable)
-and `--method` select; a glob that selects nothing is exit 2, so that a misspelled gate can't pass. Each violation is one line in the
+and `--method` select; a glob that selects nothing is exit 2, so that a misspelled gate can't pass. Run `--pure` and
+`--forbid` against a Release build: Debug builds keep compiler temporaries that can make null-guard analysis stricter,
+and `ref effects` prints a note on `stderr` (without changing the exit code) whenever a scanned assembly carries
+`DebuggableAttribute` with `DisableOptimizations`. Each violation is one line in the
 format MSBuild reads as an error, with file and line from the PDB beside or inside the DLL, or the DLL's path without one:
 
 ```text

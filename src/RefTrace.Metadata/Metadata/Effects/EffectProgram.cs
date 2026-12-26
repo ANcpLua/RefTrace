@@ -16,11 +16,46 @@ internal sealed class EffectAssembly(PEReader pe, MetadataReader reader, Metadat
     public MetadataNames Names { get; } = names;
     public string Name => Names.AssemblyName;
     public string SourcePath { get; } = sourcePath;
+    public bool IsDebugBuild { get; } = HasDisableOptimizations(reader, names);
     public EffectTypeProvider Types { get; } = new(names);
     public Dictionary<MethodDefinitionHandle, EffectMethod> Methods { get; } = [];
     public Dictionary<int, EffectMethodReference> MethodReferences { get; } = [];
     public Dictionary<int, EffectFieldReference> FieldReferences { get; } = [];
     private readonly Dictionary<int, EffectType> _types = [];
+
+    private static bool HasDisableOptimizations(MetadataReader reader, MetadataNames names)
+    {
+        foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
+        {
+            var attribute = reader.GetCustomAttribute(handle);
+            if (!string.Equals(names.Method(attribute.Constructor).Type, "System.Diagnostics.DebuggableAttribute", StringComparison.Ordinal))
+                continue;
+            var value = reader.GetBlobReader(attribute.Value);
+            if (value.RemainingBytes < 4 || value.ReadUInt16() != 1) continue;
+            var paramCount = CtorParameterCount(reader, attribute.Constructor);
+            if (paramCount == 1 && value.RemainingBytes >= 4)
+                return (value.ReadInt32() & (int)System.Diagnostics.DebuggableAttribute.DebuggingModes.DisableOptimizations) != 0;
+            if (paramCount == 2 && value.RemainingBytes >= 2)
+            {
+                _ = value.ReadByte();
+                return value.ReadByte() != 0;
+            }
+        }
+        return false;
+    }
+
+    private static int CtorParameterCount(MetadataReader reader, EntityHandle constructor)
+    {
+        var signature = constructor.Kind switch
+        {
+            HandleKind.MemberReference => reader.GetBlobReader(reader.GetMemberReference((MemberReferenceHandle)constructor).Signature),
+            HandleKind.MethodDefinition => reader.GetBlobReader(reader.GetMethodDefinition((MethodDefinitionHandle)constructor).Signature),
+            _ => default
+        };
+        if (signature.RemainingBytes < 2) return -1;
+        _ = signature.ReadSignatureHeader();
+        return signature.ReadCompressedInteger();
+    }
 
     public EffectType TypeOf(EntityHandle handle)
     {
