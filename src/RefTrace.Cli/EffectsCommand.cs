@@ -69,6 +69,8 @@ public static partial class CliApplication
                 Since = parse.GetValue(since) ?? [],
                 DirectOnly = parse.GetValue(directOnly)
             });
+            if (report.ForbiddenCategories.Count > 0 && report.DebugAssemblies.Count > 0)
+                error.WriteLine($"note: {string.Join(", ", report.DebugAssemblies)} built in Debug (JIT optimizations disabled); run `ref effects` against a Release build for accurate results.");
             return (report, report.Passed ? 0 : 1, EffectsText.Render(report));
         }, output, error, plain: true));
         root.Subcommands.Add(command);

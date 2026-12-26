@@ -5,6 +5,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="RefTrace.Tests" />
     <ProjectReference Include="../RefTrace.Model/RefTrace.Model.csproj" />
     <PackageReference Include="NuGet.ProjectModel" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />

@@ -44,7 +44,9 @@ public static partial class CliApplication
             {
                 var options = new WarningsOptions(parse.GetValue(solution)!, parse.GetValue(files) ?? [],
                     parse.GetValue(gate), parse.GetValue(all), parse.GetValue(configuration), parse.GetValue(riderOnly));
-                var report = await WarningsInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
+                var resolvedHost = host is null ? new MachineHost { Progress = error }
+                    : host.Progress is null ? host with { Progress = error } : host;
+                var report = await WarningsInspector.RunAsync(options, resolvedHost, token).ConfigureAwait(false);
                 if (asJson) WriteJson(output, "warnings", report);
                 else await output.WriteAsync((WarningsText.Render(report) + "\n").AsMemory(), token).ConfigureAwait(false);
                 return report.Verdict == "pass" ? 0 : 1;

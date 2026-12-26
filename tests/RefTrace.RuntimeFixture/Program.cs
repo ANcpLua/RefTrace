@@ -10,8 +10,13 @@ if (args is ["--version"])
     return;
 }
 
-if (args is ["msbuild", ..])
+if (args is ["msbuild", var evalProject, ..])
 {
+    if (Path.GetFileName(evalProject) == "slow-eval.csproj")
+    {
+        await Task.Delay(Timeout.InfiniteTimeSpan);
+        return;
+    }
     Console.WriteLine("""{"Properties":{"TargetFramework":"net11.0","PublishAot":"true"}}""");
     return;
 }

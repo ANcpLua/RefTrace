@@ -205,4 +205,16 @@ public sealed class AotPublishInspectorTests(TestContext context)
         Assert.IsFalse(failed.Succeeded);
         Assert.AreEqual("SDK unavailable", failed.Message);
     }
+
+    [TestMethod]
+    [Timeout(15000, CooperativeCancellation = true)]
+    public async Task Run_TimeoutDuringEvaluation_ReportsConfiguredDeadline()
+    {
+        var project = CreateFixtureProject("slow-eval");
+        var error = await Assert.ThrowsExactlyAsync<InspectionException>(() => AotPublishInspector.RunAsync(
+            project, "osx-arm64", Path.Combine(context.TestTempDirectory!, "reports"), TimeSpan.FromSeconds(1),
+            FixtureExecutable(), context.CancellationToken));
+        Assert.AreEqual("timeout", error.Code);
+        Assert.Contains("1 second deadline", error.Message);
+    }
 }

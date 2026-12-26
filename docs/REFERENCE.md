@@ -180,7 +180,10 @@ Writing to what the method made is no effect, so filling a local list and return
   reader more than a miss.
 
 `--pure` forbids every category and `--forbid <category>` (repeatable) one, for the methods that `--type` (repeatable)
-and `--method` select; a glob that selects nothing is exit 2, so that a misspelled gate can't pass. Each violation is one line in the
+and `--method` select; a glob that selects nothing is exit 2, so that a misspelled gate can't pass. Run `--pure` and
+`--forbid` against a Release build: Debug builds keep compiler temporaries that can make null-guard analysis stricter,
+and `ref effects` prints a note on `stderr` (without changing the exit code) whenever a scanned assembly carries
+`DebuggableAttribute` with `DisableOptimizations`. Each violation is one line in the
 format MSBuild reads as an error, with file and line from the PDB beside or inside the DLL, or the DLL's path without one:
 
 ```text
@@ -234,7 +237,10 @@ registered via `Add*`/`TryAdd*`); decorator and composite wrapper shapes (implem
 `T` or a collection of `T`, accepts it in a constructor, and delegates to `T` in IL); and string
 literals (`ldstr`) passed to built-in feature-flag/configuration/`AppContext`/environment gates
 or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-cycle`,
-`unreachable`) enforces an exit-1 policy.
+`unreachable`) enforces an exit-1 policy. Known limit: generic interface or base-class dispatch is
+matched by method name and parameter-shape arity without comparing closed type arguments, so a call
+through `IHandler<Order>` treats every `IHandler<T>` implementation's matching override (such as
+`IHandler<Invoice>`, even if never constructed) as reachable.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
@@ -886,8 +892,8 @@ configuration, and `-f` restricts inspection to one target framework.
      `0 < K < N` use it (`GlobalPackageReference` is treated as repo-wide when active).
   3. `fan-out-bloat`: non-`PrivateAssets="all"` `<PackageReference>` in a non-packable library (`K >= 2` direct
      downstream projects with `ReferenceOutputAssembly != false`) whose referencing library types and callers in
-     `LayersInspector` are reached by only 1 of `K` downstream projects, with exact leaked transitive packages and
-     `GraphQueries.Explain` `why` paths.
+     `LayersInspector` are reached by only 1 of `K` downstream projects (and by no other assembly on a path that
+     bypasses that sole consumer), with exact leaked transitive packages and `GraphQueries.Explain` `why` paths.
   4. `sdk-profile-bloat` and `transitive-bloat`: separates `sdkInjected` packages, flags
      `<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`, telemetry (`Microsoft.ApplicationInsights*`,
      `Microsoft.Testing.Extensions.Telemetry`), Fakes (`Microsoft.QualityTools.Testing.Fakes`,

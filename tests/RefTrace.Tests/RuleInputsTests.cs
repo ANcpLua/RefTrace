@@ -227,4 +227,66 @@ public sealed class RuleInputsTests(TestContext context)
         RuleInputs.CacheFolder(cache, "2026.3.1", target, "second");
         Assert.IsEmpty(Directory.EnumerateFileSystemEntries(folder));
     }
+
+    [TestMethod]
+    public async Task AcquireCacheFolder_HoldsExclusiveLockUntilLeaseDisposed()
+    {
+        var cache = Path.Combine(context.TestTempDirectory!, "cache-lock-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(cache, "repo", "App.slnx");
+        using var secondStarted = new ManualResetEventSlim(false);
+
+        Task<bool> secondTask;
+        using (var lease = await RuleInputs.AcquireCacheFolderAsync(cache, "2026.3.2", target, "first", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken))
+        {
+            var sentinel = Path.Combine(lease.Folder, "in-use");
+            await File.WriteAllTextAsync(sentinel, "active", context.CancellationToken);
+
+            secondTask = Task.Run(() =>
+            {
+                secondStarted.Set();
+                using var secondLease = RuleInputs.AcquireCacheFolder(cache, "2026.3.2", target, "second", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken);
+                return File.Exists(sentinel);
+            }, context.CancellationToken);
+
+            Assert.IsTrue(secondStarted.Wait(TimeSpan.FromSeconds(2), context.CancellationToken));
+            await Task.Delay(120, context.CancellationToken);
+            // While the first lease is held, the second run must still be waiting and the sentinel must remain intact.
+            Assert.IsFalse(secondTask.IsCompleted);
+            Assert.IsTrue(File.Exists(sentinel));
+        }
+
+        var sentinelSurvivedAfterSecondAcquired = await secondTask;
+        Assert.IsFalse(sentinelSurvivedAfterSecondAcquired, "Once released, the second run acquires the lock and cleans the stale cache.");
+    }
+
+    [TestMethod]
+    public async Task AcquireCacheFolderAsync_AnnouncesWaitAndThrowsCacheLockTimeoutOnExpiry()
+    {
+        var cache = Path.Combine(context.TestTempDirectory!, "cache-timeout-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(cache, "repo", "App.slnx");
+        using var holder = await RuleInputs.AcquireCacheFolderAsync(cache, "2026.3.2", target, "first", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken);
+        await using var progress = new StringWriter();
+
+        var error = await Assert.ThrowsExactlyAsync<RefTrace.Core.InspectionException>(() =>
+            RuleInputs.AcquireCacheFolderAsync(cache, "2026.3.2", target, "second",
+                lockTimeout: TimeSpan.FromMilliseconds(120), progress: progress, cancellationToken: context.CancellationToken));
+
+        Assert.AreEqual("cache-lock-timeout", error.Code);
+        Assert.Contains("waiting for another run to release the inspection cache lock", progress.ToString());
+    }
+
+    [TestMethod]
+    public async Task AcquireCacheLockAsync_NonLockIOExceptionFailsImmediatelyWithoutWaiting()
+    {
+        var missing = Path.Combine(context.TestTempDirectory!, "nonexistent-" + Guid.NewGuid().ToString("N"), "app.lock");
+        await using var progress = new StringWriter();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        await Assert.ThrowsExactlyAsync<DirectoryNotFoundException>(() =>
+            RuleInputs.AcquireCacheLockAsync(missing, TimeSpan.FromHours(1), progress, context.CancellationToken));
+
+        started.Stop();
+        Assert.IsLessThan(5_000, started.ElapsedMilliseconds, "Non-lock IO failures must propagate immediately.");
+        Assert.AreEqual("", progress.ToString());
+    }
 }

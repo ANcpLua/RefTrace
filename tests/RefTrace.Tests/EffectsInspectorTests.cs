@@ -152,23 +152,46 @@ namespace RefTrace.Tests
         }
 
         [TestMethod]
-        public void Read_FlagsFunctionPointerSignatureAndCalliAsUnsafe()
+        public void Read_FlagsFunctionPointerSignatureAndCalliIndependentlyAsUnsafe()
         {
-            using var pe = CreateFunctionPointerPe();
-            var report = EffectsInspector.Read([(pe, "fnptr.dll")], new() { Method = "InvokeIndirect", Pure = true });
-            var method = report.Methods.Single();
-            Assert.IsFalse(method.PureInScannedAssemblies);
-            Assert.IsFalse(report.Passed);
-            Assert.IsTrue(method.Findings.Any(e => e.Category == "unsafe"));
+            using var calliOnly = CreateCalliOnlyPe();
+            var calliReport = EffectsInspector.Read([(calliOnly, "calli.dll")], new() { Method = "InvokeCalliOnly", Pure = true });
+            var calliMethod = calliReport.Methods.Single();
+            Assert.IsFalse(calliMethod.PureInScannedAssemblies);
+            Assert.IsFalse(calliReport.Passed);
+            Assert.IsTrue(calliMethod.Findings.Any(e => e.Category == "unsafe"));
+
+            using var sigOnly = CreateFunctionPointerSignatureOnlyPe();
+            var sigReport = EffectsInspector.Read([(sigOnly, "fnptrsig.dll")], new() { Method = "SignatureOnly", Pure = true });
+            var sigMethod = sigReport.Methods.Single();
+            Assert.IsFalse(sigMethod.PureInScannedAssemblies);
+            Assert.IsFalse(sigReport.Passed);
+            Assert.IsTrue(sigMethod.Findings.Any(e => e.Category == "unsafe"));
+
+            using var localOnly = CreateFunctionPointerLocalOnlyPe();
+            var localReport = EffectsInspector.Read([(localOnly, "fnptrlocal.dll")], new() { Method = "LocalOnly", Pure = true });
+            var localMethod = localReport.Methods.Single();
+            Assert.IsFalse(localMethod.PureInScannedAssemblies);
+            Assert.IsFalse(localReport.Passed);
+            Assert.IsTrue(localMethod.Findings.Any(e => e.Category == "unsafe"));
         }
 
         [TestMethod]
-        public void Read_FlagsNullFormatProviderOnStringFormatAndAppendFormat()
+        public void Read_FlagsNullAndConditionalNullFormatProviderOnStringFormatAndAppendFormat()
         {
             var numberFormat = EffectsInspector.Read([TestAssemblyPath],
                 new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "FormatNumberWithNullProvider", Pure = true });
             Assert.IsFalse(numberFormat.Passed);
             Assert.IsTrue(numberFormat.Methods.Single().Findings.Any(e => e.Category == "environment"));
+
+            var conditionalNull = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "FormatNumberWithConditionalNullProvider", Pure = true });
+            Assert.IsFalse(conditionalNull.Passed);
+            Assert.IsTrue(conditionalNull.Methods.Single().Findings.Any(e => e.Category == "environment"));
+
+            var invariantFormat = EffectsInspector.Read([TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "FormatNumberWithInvariantProvider", Pure = true });
+            Assert.IsTrue(invariantFormat.Passed);
 
             var builderFormat = EffectsInspector.Read([TestAssemblyPath],
                 new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "AppendFormatNumberWithNullProvider", Pure = true });
@@ -178,13 +201,44 @@ namespace RefTrace.Tests
             var stringFormat = EffectsInspector.Read([TestAssemblyPath],
                 new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = "FormatStringWithNullProvider", Pure = true });
             Assert.IsTrue(stringFormat.Passed);
+
+            // Five null-guarded/coalesced patterns that safely resolve a nullable CultureInfo before formatting must stay pure.
+            foreach (var pureMethod in new[]
+            {
+                "FormatNumberWithNullCoalesceAssign",
+                "DoubleToStringWithNullCoalesceAssign",
+                "FormatNumberWithTernaryThenNullCoalesce",
+                "FormatNumberWithEarlyReturnNullGuard",
+                "FormatNumberWithSearchLoopAndFallback"
+            })
+            {
+                var report = EffectsInspector.Read([TestAssemblyPath],
+                    new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = pureMethod, Pure = true });
+                Assert.IsTrue(report.Passed, $"Expected {pureMethod} to be pure, but found: {string.Join(", ", report.Methods.Single().Findings.Select(f => f.Category + ":" + f.Evidence.Reason))}");
+            }
+
+            // Reassigning after a null check (with the check result on the stack) and catch/finally paths must stay environment.
+            foreach (var nullableMethod in new[]
+            {
+                "FormatNumberWithReassignedAfterNullCheck",
+                "FormatNumberInCatchAfterNullInit",
+                "FormatNumberInFinallyAfterNullInit"
+            })
+            {
+                var report = EffectsInspector.Read([TestAssemblyPath],
+                    new() { Types = ["RefTrace.EffectFixtures.Hazards"], Method = nullableMethod, Pure = true });
+                Assert.IsFalse(report.Passed, $"Expected {nullableMethod} to report environment, but it passed as pure.");
+                Assert.IsTrue(report.Methods.Single().Findings.Any(e => e.Category == "environment"),
+                    $"Expected environment finding for {nullableMethod}.");
+            }
         }
 
-        private static MemoryStream CreateFunctionPointerPe()
+        // Takes a safe IntPtr (no function-pointer signature) so only ILOpCode.Calli triggers the unsafe finding.
+        private static MemoryStream CreateCalliOnlyPe()
         {
             var metadata = new MetadataBuilder();
-            metadata.AddModule(0, metadata.GetOrAddString("FnPtr.dll"), metadata.GetOrAddGuid(new Guid("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d")), default, default);
-            metadata.AddAssembly(metadata.GetOrAddString("FnPtr"), new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+            metadata.AddModule(0, metadata.GetOrAddString("Calli.dll"), metadata.GetOrAddGuid(new Guid("1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("Calli"), new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
             var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0), default, default, 0, default);
             metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
                 MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
@@ -204,11 +258,70 @@ namespace RefTrace.Tests
 
             var methodSig = new BlobBuilder();
             new BlobEncoder(methodSig).MethodSignature().Parameters(1, r => r.Void(), p =>
+                p.AddParameter().Type().IntPtr());
+            var bodies = new BlobBuilder();
+            var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("InvokeCalliOnly"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return new(output.ToArray());
+        }
+
+        // Body is just `ret` (no calli) so only the function-pointer parameter signature triggers the unsafe finding.
+        private static MemoryStream CreateFunctionPointerSignatureOnlyPe()
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("FnPtrSig.dll"), metadata.GetOrAddGuid(new Guid("2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("FnPtrSig"), new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0), default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("FnPointers"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var code = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            code.OpCode(ILOpCode.Ret);
+
+            var methodSig = new BlobBuilder();
+            new BlobEncoder(methodSig).MethodSignature().Parameters(1, r => r.Void(), p =>
                 p.AddParameter().Type().FunctionPointer().Parameters(0, fr => fr.Void(), _ => { }));
             var bodies = new BlobBuilder();
             var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code);
             metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
-                metadata.GetOrAddString("InvokeIndirect"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
+                metadata.GetOrAddString("SignatureOnly"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return new(output.ToArray());
+        }
+
+        // Body is just `ret` with no parameters, only a function-pointer local variable triggers the unsafe finding.
+        private static MemoryStream CreateFunctionPointerLocalOnlyPe()
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("FnPtrLocal.dll"), metadata.GetOrAddGuid(new Guid("3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("FnPtrLocal"), new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0), default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("FnPointers"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var localSig = new BlobBuilder();
+            new BlobEncoder(localSig).LocalVariableSignature(1).AddVariable().Type().FunctionPointer().Parameters(0, fr => fr.Void(), _ => { });
+            var localSigHandle = metadata.AddStandaloneSignature(metadata.GetOrAddBlob(localSig));
+
+            var code = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            code.OpCode(ILOpCode.Ret);
+
+            var methodSig = new BlobBuilder();
+            new BlobEncoder(methodSig).MethodSignature().Parameters(0, r => r.Void(), _ => { });
+            var bodies = new BlobBuilder();
+            var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code, localVariablesSignature: localSigHandle);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("LocalOnly"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
             var output = new BlobBuilder();
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return new(output.ToArray());
@@ -296,6 +409,77 @@ namespace RefTrace.Tests
             Assert.AreEqual(2, badCat.Exit);
             Assert.Contains("invalid-argument", badCat.Output);
         }
+
+        [TestMethod]
+        public async Task Cli_Effects_NotesDebugBuildOnStderrForPureAndForbidAndStaysSilentForRelease()
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "debuggable-" + Guid.NewGuid().ToString("N"))).FullName;
+            var debugPath = Path.Combine(dir, "DebugSample.dll");
+            var releasePath = Path.Combine(dir, "ReleaseSample.dll");
+            await File.WriteAllBytesAsync(debugPath, CreateDebuggablePe("DebugSample", isDebug: true), context.CancellationToken);
+            await File.WriteAllBytesAsync(releasePath, CreateDebuggablePe("ReleaseSample", isDebug: false), context.CancellationToken);
+
+            var debugPure = await Fixtures.RunCliAsync(context, "effects", debugPath, "--pure");
+            Assert.AreEqual(0, debugPure.Exit, debugPure.Output);
+            Assert.Contains("DebugSample", debugPure.Error);
+            Assert.Contains("Release", debugPure.Error);
+
+            var debugForbid = await Fixtures.RunCliAsync(context, "effects", debugPath, "--forbid", "filesystem");
+            Assert.AreEqual(0, debugForbid.Exit, debugForbid.Output);
+            Assert.Contains("DebugSample", debugForbid.Error);
+
+            var debugInfoOnly = await Fixtures.RunCliAsync(context, "effects", debugPath);
+            Assert.AreEqual(0, debugInfoOnly.Exit, debugInfoOnly.Output);
+            Assert.AreEqual("", debugInfoOnly.Error);
+
+            var releasePure = await Fixtures.RunCliAsync(context, "effects", releasePath, "--pure");
+            Assert.AreEqual(0, releasePure.Exit, releasePure.Output);
+            Assert.AreEqual("", releasePure.Error);
+        }
+
+        private static byte[] CreateDebuggablePe(string assemblyName, bool isDebug)
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString(assemblyName + ".dll"),
+                metadata.GetOrAddGuid(isDebug ? new Guid("4a5b6c7d-8e9f-4012-a345-6789abcdef01") : new Guid("5b6c7d8e-9f01-4123-b456-789abcdef012")),
+                default, default);
+            var asm = metadata.AddAssembly(metadata.GetOrAddString(assemblyName), new Version(1, 0, 0, 0),
+                default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0),
+                default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("Sample"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var dbgAttr = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System.Diagnostics"), metadata.GetOrAddString("DebuggableAttribute"));
+            var modesType = metadata.AddTypeReference(dbgAttr, default, metadata.GetOrAddString("DebuggingModes"));
+            var ctorSig = new BlobBuilder();
+            new BlobEncoder(ctorSig).MethodSignature(isInstanceMethod: true).Parameters(1, r => r.Void(), p =>
+                p.AddParameter().Type().Type(modesType, isValueType: true));
+            var dbgCtor = metadata.AddMemberReference(dbgAttr, metadata.GetOrAddString(".ctor"), metadata.GetOrAddBlob(ctorSig));
+            var attrBlob = new BlobBuilder();
+            attrBlob.WriteUInt16(1);
+            var modes = isDebug
+                ? System.Diagnostics.DebuggableAttribute.DebuggingModes.Default | System.Diagnostics.DebuggableAttribute.DebuggingModes.DisableOptimizations
+                : System.Diagnostics.DebuggableAttribute.DebuggingModes.IgnoreSymbolStoreSequencePoints;
+            attrBlob.WriteInt32((int)modes);
+            attrBlob.WriteUInt16(0);
+            metadata.AddCustomAttribute(asm, dbgCtor, metadata.GetOrAddBlob(attrBlob));
+
+            var code = new InstructionEncoder(new BlobBuilder(), new ControlFlowBuilder());
+            code.OpCode(ILOpCode.Ret);
+            var methodSig = new BlobBuilder();
+            new BlobEncoder(methodSig).MethodSignature().Parameters(0, r => r.Void(), _ => { });
+            var bodies = new BlobBuilder();
+            var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(code);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("NoOp"), metadata.GetOrAddBlob(methodSig), offset, MetadataTokens.ParameterHandle(1));
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return output.ToArray();
+        }
     }
 }
 
@@ -339,10 +523,95 @@ namespace RefTrace.EffectFixtures
         public static string FormatNumberWithNullProvider(double value)
             => string.Format((IFormatProvider?)null, "{0}", value);
 
+        public static string FormatNumberWithConditionalNullProvider(bool useNull, double value)
+            => string.Format(useNull ? null : System.Globalization.CultureInfo.InvariantCulture, "{0}", value);
+
+        public static string FormatNumberWithInvariantProvider(double value)
+            => string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}", value);
+
         public static string AppendFormatNumberWithNullProvider(double value)
             => new System.Text.StringBuilder().AppendFormat((IFormatProvider?)null, "{0}", value).ToString();
 
         public static string FormatStringWithNullProvider(string value)
             => string.Format((IFormatProvider?)null, "{0}", value);
+
+        public static string FormatNumberWithNullCoalesceAssign(bool useGerman, double value)
+        {
+            System.Globalization.CultureInfo? provider = null;
+            if (useGerman) provider = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            provider ??= System.Globalization.CultureInfo.InvariantCulture;
+            return string.Format(provider, "{0}", value);
+        }
+
+        public static string DoubleToStringWithNullCoalesceAssign(bool useGerman, double value)
+        {
+            System.Globalization.CultureInfo? provider = null;
+            if (useGerman) provider = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+            provider ??= System.Globalization.CultureInfo.InvariantCulture;
+            return value.ToString(provider);
+        }
+
+        public static string FormatNumberWithTernaryThenNullCoalesce(bool useGerman, double value)
+            => string.Format((useGerman ? System.Globalization.CultureInfo.GetCultureInfo("de-DE") : null) ?? System.Globalization.CultureInfo.InvariantCulture, "{0}", value);
+
+        public static string FormatNumberWithEarlyReturnNullGuard(bool useGerman, double value)
+        {
+            System.Globalization.CultureInfo? provider = useGerman ? System.Globalization.CultureInfo.GetCultureInfo("de-DE") : null;
+            if (provider is null) return "";
+            return string.Format(provider, "{0}", value);
+        }
+
+        public static string FormatNumberWithSearchLoopAndFallback(string[] names, double value)
+        {
+            System.Globalization.CultureInfo? found = null;
+            foreach (var name in names)
+            {
+                if (string.Equals(name, "de-DE", StringComparison.Ordinal))
+                {
+                    found = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+                    break;
+                }
+            }
+            if (found is null) found = System.Globalization.CultureInfo.InvariantCulture;
+            return string.Format(found, "{0}", value);
+        }
+
+        public static string FormatNumberWithReassignedAfterNullCheck(bool first, bool second, double value)
+        {
+            System.Globalization.CultureInfo? provider = first ? System.Globalization.CultureInfo.InvariantCulture : null;
+            var has = provider != null;
+            provider = second ? null : System.Globalization.CultureInfo.InvariantCulture;
+            if (has) return string.Format(provider, "{0}", value);
+            return "";
+        }
+
+        public static string FormatNumberInCatchAfterNullInit(System.Globalization.CultureInfo[] all, double value)
+        {
+            System.Globalization.CultureInfo? provider = null;
+            try
+            {
+                provider = all[3];
+            }
+            catch (IndexOutOfRangeException)
+            {
+                return string.Format(provider, "{0}", value);
+            }
+            return "";
+        }
+
+        public static string FormatNumberInFinallyAfterNullInit(System.Globalization.CultureInfo[] all, double value)
+        {
+            System.Globalization.CultureInfo? provider = null;
+            string formatted;
+            try
+            {
+                provider = all[3];
+            }
+            finally
+            {
+                formatted = string.Format(provider, "{0}", value);
+            }
+            return formatted;
+        }
     }
 }

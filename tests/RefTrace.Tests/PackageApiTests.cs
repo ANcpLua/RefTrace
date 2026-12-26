@@ -236,6 +236,69 @@ public sealed class PackageApiTests(TestContext context)
     }
 
     [TestMethod]
+    public void PackageArchive_RejectsEntryLargerThan256MiB()
+    {
+        using var stream = new MemoryStream();
+        using (var archive = new System.IO.Compression.ZipArchive(stream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var nuspec = archive.CreateEntry("Demo.nuspec");
+            using (var w = new StreamWriter(nuspec.Open()))
+                w.Write("<package><metadata><id>Demo</id><version>1.0.0</version></metadata></package>");
+
+            var huge = archive.CreateEntry("lib/net11.0/Huge.dll", System.IO.Compression.CompressionLevel.Fastest);
+            using var entryStream = huge.Open();
+            var zeros = new byte[1024 * 1024];
+            for (var i = 0; i < 257; i++)
+                entryStream.Write(zeros, 0, zeros.Length);
+        }
+
+        var zipBytes = stream.ToArray();
+        var declaredError = Assert.ThrowsExactly<InspectionException>(() => PackageArchive.Read(zipBytes, "huge.nupkg"));
+        Assert.AreEqual("invalid-artifact", declaredError.Code);
+        Assert.Contains("oversized length", declaredError.Message);
+
+        // Spoof the ZIP uncompressed-size header fields ONLY in the local file header and central directory header
+        // for Huge.dll (never touching the deflate payload) from 257 MiB down to 1024 bytes so the header length
+        // check passes; .NET's CrcValidatingReadStream rejects the archive as invalid-artifact before reading 256 MiB.
+        var spoofed = (byte[])zipBytes.Clone();
+        const uint declaredBytes = 257u * 1024u * 1024u;
+        const uint claimedBytes = 1024u;
+        var patched = 0;
+        for (var i = 0; i + 46 <= spoofed.Length; i++)
+        {
+            var sig = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(spoofed.AsSpan(i, 4));
+            if (sig == 0x04034b50u && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(spoofed.AsSpan(i + 22, 4)) == declaredBytes)
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(spoofed.AsSpan(i + 22, 4), claimedBytes);
+                patched++;
+            }
+            else if (sig == 0x02014b50u && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(spoofed.AsSpan(i + 24, 4)) == declaredBytes)
+            {
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(spoofed.AsSpan(i + 24, 4), claimedBytes);
+                patched++;
+            }
+        }
+        Assert.AreEqual(2, patched, "Expected uncompressed size in both local and central directory headers.");
+
+        var spoofedError = Assert.ThrowsExactly<InspectionException>(() => PackageArchive.Read(spoofed, "spoofed.nupkg"));
+        Assert.AreEqual("invalid-artifact", spoofedError.Code);
+
+        // Directly exercise the streaming byte-cap and negative-length guards in ReadBounded
+        // (which the old stream.CopyTo(new MemoryStream((int)entry.Length)) failed to protect against).
+        using var oversizedStream = new MemoryStream(new byte[5000]);
+        var streamError = Assert.ThrowsExactly<InspectionException>(() =>
+            PackageArchive.ReadBounded(oversizedStream, declaredLength: 1024, maxBytes: 4096, "lib/net11.0/Bomb.dll", "bomb.nupkg"));
+        Assert.AreEqual("invalid-artifact", streamError.Code);
+        Assert.Contains("is larger than 256 MiB", streamError.Message);
+
+        using var emptyStream = new MemoryStream();
+        var negativeError = Assert.ThrowsExactly<InspectionException>(() =>
+            PackageArchive.ReadBounded(emptyStream, declaredLength: -1, maxBytes: 4096, "lib/net11.0/Neg.dll", "neg.nupkg"));
+        Assert.AreEqual("invalid-artifact", negativeError.Code);
+        Assert.Contains("invalid or oversized length", negativeError.Message);
+    }
+
+    [TestMethod]
     public async Task Api_Markdown_IsOneDeclarationPerLineAndTheSameOnEveryRun()
     {
         var path = Save("Demo.1.0.0.nupkg", Package("Demo", "1.0.0", ("lib/net11.0/RefTrace.LanguageFixture.dll", Fixture), ("lib/net11.0/native.dll", [1, 2, 3])));

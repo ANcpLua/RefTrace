@@ -207,7 +207,7 @@ namespace RefTrace.Tests
         }
 
         [TestMethod]
-        public void Read_PropagatesReachabilityThroughExplicitInterfaceAndTransitiveOverrides_AndSeparatesGenericOverloads()
+        public void Read_PropagatesReachabilityThroughExplicitInterfaceGenericAndTransitiveOverrides_AndSeparatesGenericOverloads()
         {
             var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.ShapeFixtures.Override*");
             var names = report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}").ToArray();
@@ -215,11 +215,58 @@ namespace RefTrace.Tests
             Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "ExplicitHelper"),
                 "Private helper invoked from an explicit interface implementation must be reachable.");
             Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "GrandChildHelper"),
-                "Private helper invoked from a multi-hop inherited override must be reachable.");
+                "Private helper invoked from a multi-hop inherited override (with an intermediate non-overriding class) must be reachable.");
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "OrderEnvelopeHelper"),
+                "Generic interface method IOverrideGenericHandler<T>.Handle(OverrideEnvelope<T>) must reach OrderHandler.Handle(OverrideEnvelope<OverrideOrder>).");
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "OrderRawHelper"),
+                "Generic interface method IOverrideGenericHandler<T>.HandleRaw(T) must reach OrderHandler.HandleRaw(OverrideOrder).");
             Assert.IsFalse(report.UnreachableMethods.Any(m => m.Method == "UsedListIntHelper"),
                 "Overload Parse(List<int>) is called and its helper must be reachable.");
             Assert.IsTrue(report.UnreachableMethods.Any(m => m.Method == "UnusedListStringHelper"),
                 $"Overload Parse(List<string>) is uncalled and must not collide with Parse(List<int>). Found: {string.Join(", ", names)}");
+        }
+
+        [TestMethod]
+        public void Read_DistinguishesSameNamedTypesAcrossTwoAssemblies()
+        {
+            using var publicAsm = CreateSameNamedTypePe("SameNamePublic", TypeAttributes.Public, "PublicWork");
+            using var internalAsm = CreateSameNamedTypePe("SameNameInternal", TypeAttributes.NotPublic, "InternalOrphan");
+
+            var report = ShapesInspector.Read([(publicAsm, "SameNamePublic.dll"), (internalAsm, "SameNameInternal.dll")]);
+
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Assembly == "SameNamePublic" && m.Method == "PublicWork"));
+            Assert.IsTrue(report.UnreachableMethods.Any(m => m.Assembly == "SameNameInternal" && m.Method == "InternalOrphan"));
+        }
+
+        private static MemoryStream CreateSameNamedTypePe(string assemblyName, TypeAttributes visibility, string methodName)
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString(assemblyName + ".dll"),
+                metadata.GetOrAddGuid(Guid.NewGuid()), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString(assemblyName), new Version(1, 0, 0, 0),
+                default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(10, 0, 0, 0),
+                default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objectType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            metadata.AddTypeDefinition(visibility, metadata.GetOrAddString("Shared"), metadata.GetOrAddString("DupWorker"),
+                objectType, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var bodies = new BlobBuilder();
+            var streamEncoder = new MethodBodyStreamEncoder(bodies);
+            var retIl = new InstructionEncoder(new BlobBuilder());
+            retIl.CodeBuilder.WriteByte((byte)ILOpCode.Ret);
+            var bodyOffset = streamEncoder.AddMethodBody(retIl);
+            var sig = metadata.GetOrAddBlob(new byte[] { 0, 0, 1 });
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString(methodName), sig, bodyOffset, MetadataTokens.ParameterHandle(1));
+
+            var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll),
+                new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly);
+            var output = new BlobBuilder();
+            pe.Serialize(output);
+            return new(output.ToArray());
         }
     }
 }
@@ -332,15 +379,42 @@ namespace RefTrace.ShapeFixtures
         public virtual int Execute() => 0;
     }
 
-    internal sealed class OverrideGrandChild : OverrideMidBase
+    // Intermediate class with no override: forces transitive ancestor walk across a non-overriding hop.
+    internal abstract class OverridePassthrough : OverrideMidBase
+    {
+    }
+
+    internal sealed class OverrideGrandChild : OverridePassthrough
     {
         public override int Execute() => GrandChildHelper();
         private static int GrandChildHelper() => 2;
     }
 
+    public sealed class OverrideEnvelope<T>(T value)
+    {
+        public T Value { get; } = value;
+    }
+
+    public sealed record OverrideOrder(int Id);
+
+    public interface IOverrideGenericHandler<T>
+    {
+        int Handle(OverrideEnvelope<T> envelope);
+        int HandleRaw(T value);
+    }
+
+    internal sealed class OverrideOrderHandler : IOverrideGenericHandler<OverrideOrder>
+    {
+        public int Handle(OverrideEnvelope<OverrideOrder> envelope) => OrderEnvelopeHelper(envelope.Value.Id);
+        public int HandleRaw(OverrideOrder value) => OrderRawHelper(value.Id);
+        private static int OrderEnvelopeHelper(int id) => id + 10;
+        private static int OrderRawHelper(int id) => id + 20;
+    }
+
     public static class OverrideCaller
     {
-        public static int Run(IOverrideContract contract) => contract.Execute() + OverrideGenericHost.Entry();
+        public static int Run(IOverrideContract contract, IOverrideGenericHandler<OverrideOrder> handler, OverrideOrder order)
+            => contract.Execute() + handler.Handle(new(order)) + handler.HandleRaw(order) + OverrideGenericHost.Entry();
     }
 
     internal static class OverrideGenericHost

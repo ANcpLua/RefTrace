@@ -87,38 +87,133 @@ public static partial class RuleInputs
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return []; }
     }
 
+    // Matches jb's one-hour inspection timeout so a second `ref warnings` on the same solution waits instead of failing early.
+    public static readonly TimeSpan DefaultCacheLockTimeout = TimeSpan.FromHours(1);
+
+    // Holds the exclusive lock for one jb cache folder until jb finishes inspecting.
+    public sealed class CacheLease(string folder, FileStream lockFile) : IDisposable
+    {
+        public string Folder { get; } = folder;
+        public void Dispose() => lockFile.Dispose();
+    }
+
     // jb's cache folder for one solution and one jb. The folder is emptied when the key beside it names another
-    // state of the rule inputs, or none. A per-folder lock file serializes concurrent runs against the same cache.
+    // state of the rule inputs, or none. Callers running jb hold the returned lease until jb exits so concurrent
+    // runs on the same solution with different rule states do not delete each other's cache mid-run.
+    public static CacheLease AcquireCacheFolder(string cacheDirectory, string jb, string target, string key,
+        TimeSpan? lockTimeout = null, TextWriter? progress = null, CancellationToken cancellationToken = default)
+    {
+        var (folder, stamp, lockPath) = CachePaths(cacheDirectory, jb, target);
+        var lockFile = AcquireCacheLock(lockPath, lockTimeout ?? DefaultCacheLockTimeout, progress, cancellationToken);
+        return InitializeCacheFolder(folder, stamp, key, lockFile);
+    }
+
+    public static async Task<CacheLease> AcquireCacheFolderAsync(string cacheDirectory, string jb, string target, string key,
+        TimeSpan? lockTimeout = null, TextWriter? progress = null, CancellationToken cancellationToken = default)
+    {
+        var (folder, stamp, lockPath) = CachePaths(cacheDirectory, jb, target);
+        var lockFile = await AcquireCacheLockAsync(lockPath, lockTimeout ?? DefaultCacheLockTimeout, progress, cancellationToken).ConfigureAwait(false);
+        return InitializeCacheFolder(folder, stamp, key, lockFile);
+    }
+
     public static string CacheFolder(string cacheDirectory, string jb, string target, string key)
+    {
+        using var lease = AcquireCacheFolder(cacheDirectory, jb, target, key);
+        return lease.Folder;
+    }
+
+    private static (string Folder, string Stamp, string LockPath) CachePaths(string cacheDirectory, string jb, string target)
     {
         var name = $"{Path.GetFileNameWithoutExtension(target)}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(target)))[..16]}";
         var parent = Path.Combine(cacheDirectory, "inspectcode", jb);
         Directory.CreateDirectory(parent);
         var folder = Path.Combine(parent, name);
-        var stamp = folder + ".rules";
-        var lockPath = folder + ".lock";
-        using var lockFile = AcquireCacheLock(lockPath);
-        string? known = null;
-        try { known = File.ReadAllText(stamp).Trim(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        if (known != key && Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
-        Directory.CreateDirectory(folder);
-        File.WriteAllText(stamp, key + "\n");
-        return folder;
+        return (folder, folder + ".rules", folder + ".lock");
     }
 
-    private static FileStream AcquireCacheLock(string lockPath)
+    private static CacheLease InitializeCacheFolder(string folder, string stamp, string key, FileStream lockFile)
     {
-        var deadline = Environment.TickCount64 + 30_000;
+        try
+        {
+            string? known = null;
+            try { known = File.ReadAllText(stamp).Trim(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            if (known != key && Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(stamp, key + "\n");
+            return new(folder, lockFile);
+        }
+        catch
+        {
+            lockFile.Dispose();
+            throw;
+        }
+    }
+
+    internal static bool IsLockContention(IOException error)
+    {
+        if (error.GetType() != typeof(IOException)) return false;
+        if (OperatingSystem.IsWindows())
+            return error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
+        // POSIX EWOULDBLOCK / EAGAIN: 35 on macOS/BSD, 11 on Linux.
+        return OperatingSystem.IsMacOS() ? error.HResult == 35 : error.HResult == 11;
+    }
+
+    internal static FileStream AcquireCacheLock(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
+    {
+        var deadline = Environment.TickCount64 + (long)Math.Max(1, timeout.TotalMilliseconds);
+        var announced = false;
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException) when (Environment.TickCount64 < deadline)
+            catch (IOException error) when (IsLockContention(error) && Environment.TickCount64 < deadline)
             {
+                if (!announced)
+                {
+                    announced = true;
+                    progress?.WriteLine($"ref warnings: waiting for another run to release the inspection cache lock ({lockPath}).");
+                }
                 Thread.Sleep(25);
+            }
+            catch (IOException error) when (IsLockContention(error))
+            {
+                throw new InspectionException("cache-lock-timeout",
+                    $"Timed out after {timeout.TotalSeconds:g}s waiting for the inspection cache lock held by another `ref warnings` run.",
+                    lockPath);
+            }
+        }
+    }
+
+    internal static async Task<FileStream> AcquireCacheLockAsync(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
+    {
+        var deadline = Environment.TickCount64 + (long)Math.Max(1, timeout.TotalMilliseconds);
+        var announced = false;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException error) when (IsLockContention(error) && Environment.TickCount64 < deadline)
+            {
+                if (!announced)
+                {
+                    announced = true;
+                    if (progress is not null)
+                        await progress.WriteLineAsync($"ref warnings: waiting for another run to release the inspection cache lock ({lockPath}).".AsMemory(), cancellationToken).ConfigureAwait(false);
+                }
+                await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+            }
+            catch (IOException error) when (IsLockContention(error))
+            {
+                throw new InspectionException("cache-lock-timeout",
+                    $"Timed out after {timeout.TotalSeconds:g}s waiting for the inspection cache lock held by another `ref warnings` run.",
+                    lockPath);
             }
         }
     }

@@ -409,7 +409,10 @@ public static class ShapesInspector
 
         // Index virtual/interface implementations by (BaseOrInterface, Name, ParamSig) across transitive ancestors
         // and explicit MethodImpl declarations so calling a base/interface method reaches concrete overrides.
+        // Also index by (BaseOrInterface, Name) so generic interface/base signatures containing `!n` match
+        // concrete closed-type implementations (e.g. IHandler<T>.Handle(Envelope<T>) -> OrderHandler.Handle(Envelope<Order>)).
         var overridesByBaseMethod = new Dictionary<(string ParentType, string Name, string ParamSig), List<MethodId>>();
+        var overridesByBaseName = new Dictionary<(string ParentType, string Name), List<MethodId>>();
         void AddOverride(string parentType, string name, string paramSig, MethodId implId)
         {
             var key = (parentType, name, paramSig);
@@ -419,6 +422,14 @@ public static class ShapesInspector
                 overridesByBaseMethod[key] = list;
             }
             list.Add(implId);
+
+            var nameKey = (parentType, name);
+            if (!overridesByBaseName.TryGetValue(nameKey, out var byName))
+            {
+                byName = [];
+                overridesByBaseName[nameKey] = byName;
+            }
+            byName.Add(implId);
         }
 
         foreach (var (key, info) in typeInfosByKey)
@@ -460,6 +471,14 @@ public static class ShapesInspector
                 foreach (var impl in impls)
                     Enqueue(impl);
             }
+
+            if (currentId.ParameterSignature.Contains('!', StringComparison.Ordinal)
+                && overridesByBaseName.TryGetValue((currentId.Type, currentId.Name), out var genericImpls))
+            {
+                foreach (var impl in genericImpls)
+                    if (GenericSignatureMatches(currentId.ParameterSignature, impl.ParameterSignature))
+                        Enqueue(impl);
+            }
         }
 
         var results = new List<UnreachableMethod>();
@@ -490,6 +509,87 @@ public static class ShapesInspector
         }
 
         return results;
+    }
+
+    internal static bool GenericSignatureMatches(string templateSig, string concreteSig)
+    {
+        if (string.Equals(templateSig, concreteSig, StringComparison.Ordinal)) return true;
+        var (templatePrefix, templateArgs) = SplitGenericArityPrefix(templateSig);
+        var (concretePrefix, concreteArgs) = SplitGenericArityPrefix(concreteSig);
+        if (!string.Equals(templatePrefix, concretePrefix, StringComparison.Ordinal)) return false;
+
+        var tParams = SplitTopLevel(templateArgs);
+        var cParams = SplitTopLevel(concreteArgs);
+        if (tParams.Count != cParams.Count) return false;
+
+        var bindings = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = 0; i < tParams.Count; i++)
+            if (!TypeMatches(tParams[i], cParams[i], bindings))
+                return false;
+        return true;
+    }
+
+    private static (string Prefix, string Args) SplitGenericArityPrefix(string sig)
+    {
+        if (sig.StartsWith('<') && sig.IndexOf(">:", StringComparison.Ordinal) is var end and > 0)
+            return (sig[..(end + 2)], sig[(end + 2)..]);
+        return ("", sig);
+    }
+
+    private static List<string> SplitTopLevel(string text)
+    {
+        if (text.Length == 0) return [];
+        List<string> parts = [];
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            switch (text[i])
+            {
+                case '<': depth++; break;
+                case '>': depth--; break;
+                case ',' when depth == 0:
+                    parts.Add(text[start..i]);
+                    start = i + 1;
+                    break;
+            }
+        }
+        parts.Add(text[start..]);
+        return parts;
+    }
+
+    private static bool TypeMatches(string template, string concrete, Dictionary<string, string> bindings)
+    {
+        if (string.Equals(template, concrete, StringComparison.Ordinal)) return true;
+        if (template.Length >= 2 && template[0] == '!' && template[1] != '!')
+        {
+            if (bindings.TryGetValue(template, out var bound))
+                return string.Equals(bound, concrete, StringComparison.Ordinal);
+            bindings[template] = concrete;
+            return true;
+        }
+        foreach (var suffix in (ReadOnlySpan<string>)["[]", "&", "*"])
+        {
+            if (template.EndsWith(suffix, StringComparison.Ordinal))
+                return concrete.EndsWith(suffix, StringComparison.Ordinal)
+                    && TypeMatches(template[..^suffix.Length], concrete[..^suffix.Length], bindings);
+        }
+        var tOpen = template.IndexOf('<');
+        if (tOpen > 0 && template.EndsWith('>'))
+        {
+            var cOpen = concrete.IndexOf('<');
+            if (cOpen != tOpen || !concrete.EndsWith('>')
+                || !template.AsSpan(0, tOpen).SequenceEqual(concrete.AsSpan(0, cOpen)))
+                return false;
+            var tArgs = SplitTopLevel(template[(tOpen + 1)..^1]);
+            var cArgs = SplitTopLevel(concrete[(cOpen + 1)..^1]);
+            if (tArgs.Count != cArgs.Count) return false;
+            for (var i = 0; i < tArgs.Count; i++)
+                if (!TypeMatches(tArgs[i], cArgs[i], bindings))
+                    return false;
+            return true;
+        }
+        return false;
     }
 
     private static (IReadOnlyList<CaptiveDependency> Captive, IReadOnlyList<DependencyCycle> Cycles) AnalyzeDiWiring(

@@ -747,16 +747,18 @@ public static partial class UnusedInspector
             // Flag when ONLY 1 of K direct downstream projects reaches L's callers of Pkg, leaking Pkg to the other K-1.
             if (usingDownstream.Count != 1 || leakedDownstream.Count == 0) continue;
 
-            // Do not recommend moving L's callers into the single direct consumer if any other (transitive) assembly
-            // in the solution also reaches those callers in L.
+            // Do not recommend moving L's callers into the single direct consumer if any other assembly
+            // reaches those callers in L on a path that does not go through that sole consumer.
             var usingProjectReal = PathSpelling.RealPath(usingDownstream[0].Eval.ProjectPath);
-            HashSet<string> allowedAssemblies = [with(StringComparer.OrdinalIgnoreCase), library.AssemblyUsage.AssemblyName];
+            HashSet<string> soleUserAssemblies = [with(StringComparer.OrdinalIgnoreCase)];
             foreach (var tfms in downstreamReceiving)
             {
                 if (SolutionFolder.PathComparer.Equals(PathSpelling.RealPath(tfms[0].Eval.ProjectPath), usingProjectReal))
-                    foreach (var d in tfms) allowedAssemblies.Add(d.AssemblyUsage!.AssemblyName);
+                    foreach (var d in tfms) soleUserAssemblies.Add(d.AssemblyUsage!.AssemblyName);
             }
-            if (reachingAssemblies.Any(asm => !allowedAssemblies.Contains(asm))) continue;
+            var bypassingAssemblies = ReverseReachableAssemblies(
+                reverseTypeGraph, library.AssemblyUsage.AssemblyName, reachingInL, stopAssemblies: soleUserAssemblies);
+            if (bypassingAssemblies.Count > 0) continue;
 
             reported.Add((libraryReal, evalRef.PackageAssets.Id));
 
@@ -1529,7 +1531,8 @@ public static partial class UnusedInspector
     private static HashSet<string> ReverseReachableAssemblies(
         Dictionary<(string Assembly, string Type), List<(string Assembly, string Type)>> reverseTypeGraph,
         string libraryAssembly,
-        HashSet<string> libraryTypes)
+        HashSet<string> libraryTypes,
+        HashSet<string>? stopAssemblies = null)
     {
         HashSet<(string Assembly, string Type)> visited = [];
         Queue<(string Assembly, string Type)> queue = new();
@@ -1547,6 +1550,8 @@ public static partial class UnusedInspector
             {
                 if (visited.Add(caller))
                 {
+                    if (stopAssemblies is not null && stopAssemblies.Contains(caller.Assembly))
+                        continue;
                     if (!string.Equals(caller.Assembly, libraryAssembly, StringComparison.OrdinalIgnoreCase))
                         assemblies.Add(caller.Assembly);
                     queue.Enqueue(caller);

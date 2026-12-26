@@ -292,15 +292,22 @@ public static class PackageArchive
         if (entry.Length < 0 || entry.Length > PackageFeed.MaxBytes)
             throw new InspectionException("invalid-artifact", $"'{entry.FullName}' has an invalid or oversized length (max 256 MiB).", source);
         using var stream = entry.Open();
-        using var buffer = new MemoryStream((int)Math.Min(entry.Length, 1024 * 1024));
+        return ReadBounded(stream, entry.Length, PackageFeed.MaxBytes, entry.FullName, source);
+    }
+
+    internal static byte[] ReadBounded(Stream stream, long declaredLength, int maxBytes, string entryName, string source)
+    {
+        if (declaredLength < 0 || declaredLength > maxBytes)
+            throw new InspectionException("invalid-artifact", $"'{entryName}' has an invalid or oversized length (max 256 MiB).", source);
+        using var buffer = new MemoryStream((int)Math.Min(declaredLength, 1024 * 1024));
         var chunk = new byte[81920];
         long total = 0;
         int read;
         while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
         {
             total += read;
-            if (total > PackageFeed.MaxBytes)
-                throw new InspectionException("invalid-artifact", $"'{entry.FullName}' is larger than 256 MiB.", source);
+            if (total > maxBytes)
+                throw new InspectionException("invalid-artifact", $"'{entryName}' is larger than 256 MiB.", source);
             buffer.Write(chunk, 0, read);
         }
         return buffer.ToArray();
