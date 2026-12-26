@@ -272,7 +272,7 @@ What has shipped, with the release that carries it and the date. `status` above 
   one would need a first upload where no sync exists. After that merge, on the same day, `why`'s install, its
   skill and the links to it were removed from the developer machine's setup, and `ANcpLua/why` was archived;
   its history stays readable there.
-- **R14**, `ref suppressions`: for RefTrace 0.20.0, with G6 and R14 added to this document on 2026-12-11. The
+- **R14**, `ref suppressions`: shipped in RefTrace 0.20.0 (2026-12-13, pull request 32), with G6 and R14 added to this document on 2026-12-11. Follow-up releases added `fixture:` annotations for test input kept for good (0.23.2, 2026-12-13, pull request 46) and `ref warnings --rider-only` (0.24.0, 2026-12-15, pull request 63; RefTrace's own `make warnings` runs `--rider-only` after its Release build since 2026-12-20). `ref suppressions` is not yet wired into RefTrace's `Makefile` or `ci.yml`. The
   owner tries a new command before its pull request is merged, and that merge is the gate: it then reaches the
   `debug-trace` skill and the developer machine's tools like any other command, with no "experimental" mark,
   which would steer agents away from improving it (owner, 2026-12-11). Pull request 31 was the first version;

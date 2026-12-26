@@ -21,14 +21,18 @@ flowchart TD
     Build -. hands to MSBuild .-> Logger[BuildLogger: MSBuild logger]
 ```
 
-`Model` has no runtime package dependencies. `Metadata` uses the BCL and Model; it has no NuGet,
-TraceEvent or Spectre dependency. `Assets` owns the NuGet client dependency. `Runtime`
+`Model` has no runtime package dependencies (only build-time `ANcpLua.Fprog.Analyzers` with
+`PrivateAssets="all"`). `Metadata` uses the BCL and Model; it has no NuGet,
+TraceEvent or Spectre dependency. `Assets` owns the NuGet client dependency (`NuGet.ProjectModel`
+and `System.Security.Cryptography.Pkcs`). `Runtime`
 owns the diagnostic client and TraceEvent. `Build` owns subprocess execution, and asks `Assets`
 which of two versions is newer. Spectre
 belongs only to the CLI. The terminal renderer never decides whether a finding is valid.
 
-Callers reference the owning modules directly. The shared `RefTrace.Core` namespace
-contains the report and inspection API; there is no forwarding assembly.
+Callers reference the owning modules directly. The shared `RefTrace.Core` namespace spans
+`RefTrace.Model`, `RefTrace.Assets`, and `src/RefTrace.Metadata/Core/` (`AssemblyInspector` and
+`SdkInspector`); the types under `src/RefTrace.Metadata/Metadata/` use namespace
+`RefTrace.Metadata`. There is no forwarding assembly.
 CLI JSON schema 2 and the dependency-first `why` syntax are the current contracts of the 0.x versions.
 
 `ReleaseCatalog` uses NuGet's version comparer and holds the one rule for "is there a newer
@@ -56,7 +60,8 @@ the ones its build starts: jb leaves out what the build skips, and the report na
 the judged solution, where it writes each warning and error, and each project the build starts, as one line
 of JSON. The build's findings come
 from those events and not from the console text, which prints a message of several lines as several
-diagnostics. It has no dependency of its own, and the tool never loads it.
+diagnostics. It targets `netstandard2.0`, has no runtime dependency of its own (it compiles against
+`Microsoft.Build.Framework` with `ExcludeAssets="runtime" PrivateAssets="all"`), and the tool never loads it.
 `SuppressionsInspector` runs one measuring build whose compiler logs name what each `#pragma` and attribute hides,
 and with `--measure` the build and jb in a copy without ReSharper comments and lowered rule keys. `CSharpText` tells
 code from comments, directives and literals without parsing C#; `SourceSuppressions` and `ProjectSuppressions`
@@ -97,7 +102,10 @@ and code-style analyzers enabled (`Directory.Build.props` and `ANcpLua.NET.Sdk`,
 `EnforceCodeStyleInBuild=true`), restores `jb`, and runs `ref warnings RefTrace.slnx --gate -c
 Release --rider-only` of the working tree, which reads the same shared settings without
 solution-wide analysis: `build` fails on any warning or error of the build, and `ref warnings`
-fails on any warning or error of Rider.
+fails on any warning or error of Rider. `make purity` then runs the built CLI
+(`artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll effects
+artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure`) over the compiled model assembly
+and checks that no tracked `*.cs` file holds `"FP0901`.
 
 ## Different questions require different evidence
 
@@ -108,10 +116,14 @@ fails on any warning or error of Rider.
 | What API does a package version declare? | Package bytes from the source, PE metadata | Declared public and protected signatures of one framework folder; not behavior |
 | Where are known reflection APIs referenced? | Method-body IL | Static calls/delegate targets at exact offsets; not execution or reachability |
 | What does a method touch, and is it pure? | Method-body IL of the scanned assemblies, portable PDBs | Paths by which code can reach an effect or write to memory it does not own; not that it runs, and nothing about code outside the scan beyond the catalogue |
+| Do namespaces or types cross layer boundaries or form cycles? | Metadata signatures, attributes, fields and IL references | Static dependency edges and Tarjan SCC cycles; not reflection, dynamic loading, or string-based DI resolution |
+| What mechanical shapes, dead methods, DI traps or gate keys are present? | Static reachability, constructor/registration graph, decorator delegation, `ldstr` gate calls | Unreachable non-public methods, captive dependencies, constructor cycles, wrappers and literal gate keys; not factory delegates or dynamically computed keys |
 | What loaded in this process? | EventPipe + completed rundown | Observed assemblies/modules over a recorded interval; not an atomic snapshot |
 | Does this configured app publish with Native AOT? | Explicit SDK publish | That command's SDK, RID, output, compiler diagnostics and exit status |
 | Which warnings do the build and Rider report? | The warning and error events of a full rebuild into a separate folder, and InspectCode's SARIF report | The findings of that SDK, that jb version and the repository's settings for the files on disk; not what another jb version or a machine's personal Rider settings would show |
 | Which pinned versions are behind? | `dotnet list package --outdated`, `dotnet package search`, Microsoft's .NET release index | What those sources listed at that moment for the versions the repository pins; not whether a newer version works |
+| What do the repository's suppressions silence, and which can go? | Compiler SARIF `suppressions` log, a build with `NoWarn` emptied, optional copy run with `--measure` | What each suppression silences and whether its annotation trigger is met (issues checked with `--online`); unexecuted code is marked unmeasured, never dead |
+| How are the named files formatted under Rider's style? | `jb cleanupcode` on the named files and Git status/content hashes | In-place formatting/syntax edits for those files; exit 1 if any other non-`bin`/`obj` file changed while jb ran |
 | Which NuGet dependencies are dead, over-scoped, leaking via helper fan-out, or bloated? | MSBuild evaluation, `project.assets.json`, PE/IL metadata (`LayersInspector`, `AssemblyUsageInspector`), and compiled C# files (`CSharpText`) | Static references, verified `[Conditional]` attribute usages, non-IL asset classifications, reachability across helper libraries, and `ref why` chains; dynamic loading is flagged as a caveat rather than guessed |
 
 An `IsAotCompatible` declaration is not a publish result. No matching reflection call is
@@ -126,8 +138,9 @@ executable. A dependency-policy pass is not a vulnerability/security verdict.
   operand boundaries, framework facades, generic calls and known benign cases.
 * Do not hide compiler diagnostics or turn missing metadata/rundown into a successful check.
 * Keep package SemVer, JSON schema version and reflection catalog version independent.
-* Bump the JSON schema when fields change meaning. Before the first public release,
-  change APIs directly and update their consumers rather than adding compatibility layers.
+* Bump the JSON schema when fields change meaning. In the 0.x versions (no API-freeze
+  baseline yet), change APIs directly and update their consumers rather than adding
+  compatibility layers.
 * Native AOT validation belongs to an application with a concrete RID and reachable code.
   Keep metadata-only validation separate from the full CLI/diagnostics dependency closure.
 * Audit existing projects in their original SDK/feed/environment context. Isolating a

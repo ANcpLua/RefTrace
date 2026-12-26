@@ -38,22 +38,22 @@ dotnet tool install RefTrace
 
 | Question | Command | The answer rests on |
 | --- | --- | --- |
-| Which packages does this project resolve, and which of them directly? | `ref packages [input] [--direct] [--package 'glob'] [--assets]` | the restored `project.assets.json` |
-| Why is this package in the graph? | `ref why <dependency> [input]` | one shortest path from the root project |
-| What does the whole graph look like, project references included? | `ref assets [input]` | the same assets file |
-| Does the graph contain something it must not contain? | `ref check [input] --forbid-package 'glob' --forbid-project 'glob'` | the graph; exit 1 when a forbidden dependency is found |
-| Are newer package versions listed, and what changes with them? | `ref review [input] [--catalog-only] [--refresh] [--offline] [--package 'glob'] [--prerelease]` | NuGet release metadata, package bytes, declared API signatures |
+| Which packages does this project resolve, and which of them directly? | `ref packages [input] [--framework <tfm>] [--direct] [--package 'glob'] [--assets]` | the restored `project.assets.json` |
+| Why is this package in the graph? | `ref why <dependency> [input] [--framework <tfm>]` | one shortest path from the root project |
+| What does the whole graph look like, project references included? | `ref assets [input] [--framework <tfm>]` | the same assets file |
+| Does the graph contain something it must not contain? | `ref check [input] [--framework <tfm>] --forbid-package 'glob' --forbid-project 'glob'` | the graph; exit 1 when a forbidden dependency is found |
+| Are newer package versions listed, and what changes with them? | `ref review [input] [--catalog-only] [--refresh] [--offline] [--package 'glob'] [--prerelease] [--output <dir>] [--probes <file>]` | NuGet release metadata, package bytes, declared API signatures |
 | Which of a package's versions is the newest stable one, the newest prerelease, and the one to move to? | `ref versions <index.json> --current <version> [--prerelease]` | a saved NuGet flat-container index, in NuGet's version order |
-| What is a package version's public API, and what changed in it since an older version? | `ref api <package> [version] [--since <older>]` | the package from nuget.org or a `.nupkg` file; the DLLs' metadata, not loaded |
+| What is a package version's public API, and what changed in it since an older version? | `ref api <package> [version] [--since <older>] [--framework <tfm>] [--type 'glob'] [--prerelease] [--source <url>]` | the package from nuget.org or a `.nupkg` file; the DLLs' metadata, not loaded |
 | What does this DLL contain, and what is the exact signature of this type? | `ref assembly <file> [--type 'Namespace.Type']` | metadata; the DLL is not loaded |
 | Does this DLL call reflection or dynamic code? | `ref reflection <file> [--fail-on-findings]` | method references in IL |
 | Do namespaces or types cross layer boundaries or form cycles? | `ref layers <file>... [--forbid 'From=>To'] [--cycles] [--types] [--namespace 'glob']` | metadata signatures, attributes, fields and IL references; exit 1 on a violation or cycle |
 | What does each method touch (clock, files, statics, memory it doesn't own), is this core pure, and which effects does a change add? | `ref effects <file>... [--type 'glob'] [--method 'glob'] [--pure] [--forbid <category>] [--since <old.dll>] [--direct-only]` | IL: every value followed back to its owner, calls followed to the scanned implementations, with the path to each effect; exit 1 on a forbidden one, printed as MSBuild errors |
 | What mechanical shapes, dead methods, DI lifetime traps or gate keys are in these DLLs? | `ref shapes <file>... [--type 'glob'] [--entry 'glob'] [--gate-call 'glob'] [--fail-on <kind>]` | static reachability, constructor/registration graph, decorator delegation and `ldstr` gate calls; exit 1 on a `--fail-on` hazard |
-| What points for or against Native AOT, and does a publish succeed? | `ref aot inspect <file>` and `ref aot publish <project> --rid <rid> --output <dir>` | declarations and annotations; a real publish |
-| Which assemblies did this process load? | `ref processes`, then `ref runtime --pid <pid> [--seconds <n>] [--modules]` | the process's diagnostics endpoint, for that time window |
+| What points for or against Native AOT, and does a publish succeed? | `ref aot inspect <file>` and `ref aot publish <project> --rid <rid> --output <dir> [--framework <tfm>] [--timeout <sec>] [--dotnet <path>]` | declarations and annotations; a real publish |
+| Which assemblies did this process load? | `ref processes`, then `ref runtime --pid <pid> [--seconds <n>] [--timeout <sec>] [--modules]` | the process's diagnostics endpoint, for that time window |
 | Which SDK and compiler does this project select? | `ref sdk [input]` | the `global.json` context of the input directory |
-| Which warnings and errors do the build and Rider report, and which engine reports each? | `ref warnings [solution] [--files <file>...] [--gate] [--all] [-c <configuration>]` | a rebuild into a folder of its own, and `jb inspectcode`, Rider's inspections without Rider |
+| Which warnings and errors do the build and Rider report, and which engine reports each? | `ref warnings [solution] [--files <file>...] [--gate] [--all] [--rider-only] [-c <configuration>]` | a rebuild into a folder of its own (skipped with `--rider-only`), and `jb inspectcode`, Rider's inspections without Rider |
 | Which packages, local tools, MSBuild SDKs and .NET SDK have a newer version, and is jb at Rider's version? | `ref outdated [solution] [--prerelease]` | `dotnet list package --outdated`, the package sources, Microsoft's .NET release index, the installed Rider |
 | How do I apply Rider's code style to the files I changed, and only to them? | `ref cleanup <file>... [--solution <solution>] [--profile <name>] [-c <configuration>]` | `jb cleanupcode` on the named files; Git says whether another file changed meanwhile |
 | What does each suppression silence, which can go, and where does each belong? | `ref suppressions [solution] [--gate] [--measure] [--online] [-c <configuration>]` | one build that writes the compiler's SARIF log; with `--measure` the build and `jb inspectcode` in a copy without the ReSharper comments and lowered rule keys |
@@ -82,7 +82,7 @@ apply the failing `input` and the valid `candidates` to choose from. The
 | --- | --- |
 | `0` | The inspection completed, the dependency path exists, or the policy passed |
 | `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, `layers` found a boundary violation or cycle under `--cycles`, `effects` found a forbidden effect, `shapes` matched a `--fail-on` hazard, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, another file changed while `cleanup` ran, `suppressions` lists one that fails, or `unused` lists a failing dependency finding |
-| `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, and for `suppressions --online` when an issue could not be checked, with what the others found in the report |
+| `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, for `suppressions --online` when an issue could not be checked (with what the others found in the report), and for `unused` when required restore/build artifacts are missing or a `[Conditional]`-attribute package's source file cannot be read (`unreadable-source`) |
 
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;
 a partial one is returned with exit code 2.
@@ -348,7 +348,8 @@ FAIL  0 errors, 3 warnings
 - Rider's settings come from the repository: `.editorconfig` and the team-shared `.DotSettings` files. Settings
   saved on one machine are off, and the run asks no network once the solution's packages are on the machine.
 - jb's cache for a solution is the folder `<cache>/inspectcode/<jb version>/<solution name>-<hash>`, with
-  a file of that name ending in `.rules` beside it. `<cache>` is the folder that the environment variable
+  `.rules` and `.lock` files of that name beside it. The `.lock` file serializes concurrent `ref warnings` runs
+  on the same solution (default wait: 1 hour, else `cache-lock-timeout` and exit 2). `<cache>` is the folder that the environment variable
   `REFTRACE_CACHE` names, else `~/Library/Caches/RefTrace` on macOS, `$XDG_CACHE_HOME/RefTrace` or
   `~/.cache/RefTrace` on Linux and `%LOCALAPPDATA%\RefTrace\Cache` on Windows. `<hash>` is the first 16 hex
   digits of the SHA-256 of the solution file's full path, so each checkout has its own folder:
@@ -537,14 +538,14 @@ one target framework). It checks four classes of dependency waste without loadin
 - **`sdk-profile-bloat` and `transitive-bloat`**: separates SDK-injected packages (such as `MSTest.Sdk` and
   `ANcpLua.NET.Sdk`) from project declarations, flags broad profiles (`<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`)
   and actionable transitive bloat (`Microsoft.ApplicationInsights*`, `Microsoft.Testing.Extensions.Telemetry`,
-  `Microsoft.QualityTools.Testing.Fakes`, and OS-specific packages such as `System.Windows.*` or `System.Security.Permissions`
+  `Microsoft.QualityTools.Testing.Fakes`, `Microsoft.Testing.Extensions.Fakes`, and OS-specific packages such as `System.Windows.*` or `System.Security.Permissions`
   in platform-neutral targets) with their `ref why` chains, and lists older-TFM transitive assets (such as `net8.0` in
   `net11.0`) as advisory without failing `--gate`.
 
 Non-IL packages (`analyzer`, `build-assets`, `content-files`, `runtime-only`, `transitive-pin`, `packable-dependency`,
 `conditional-attribute`) are classified transparently with their asset evidence and never reported as false-positive
 unused. Exit code 0 means no failing findings, 1 that failing findings exist, and 2 that required restore/build
-artifacts are missing or evaluation failed.
+artifacts are missing, a `[Conditional]`-attribute package's source file is unreadable (`unreadable-source`), or evaluation failed.
 
 Check Native AOT, and see what an installed SDK contains:
 

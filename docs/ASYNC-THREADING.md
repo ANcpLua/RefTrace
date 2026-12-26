@@ -10,8 +10,10 @@ merges the generalized 2026-11-02 revision of that reference, which now carries 
 same file name, into the 2026-10-29 guide and rechecks the merged statements against
 the installed RC3 SDK. Unchanged rows date from 2026-10-29; the RefTrace validation
 record keeps its own date and was not rerun.
-.NET 11.0.0 (SDK 11.0.100) was released on 2026-11-10 ([release notes][release-ga]),
-and this checkout's `global.json` selects SDK 11.0.100. On 2026-11-23 the version
+.NET 11.0.0 (SDK 11.0.100) was released on 2026-11-10 ([release notes][release-ga]);
+on 2026-11-23 `global.json` selected SDK 11.0.100 (since updated to `11.0.101`,
+`rollForward: "patch"`, `allowPrerelease: false`, `ANcpLua.NET.Sdk` `6.2.30`, `MSTest.Sdk` `4.5.3`).
+On 2026-11-23 the version
 baseline was re-observed from the installed SDK, and every checklist row and correction
 that cites runtime source was rechecked against the `v11.0.0` runtime source (see the
 version baseline for the method); A42 was also recompiled on SDK 11.0.100. Rows A22, A42
@@ -106,13 +108,11 @@ new releases and source changes again; the document does not monitor them itself
 
 ## Verified version baseline
 
-| Evidence | Observed value | Meaning |
-| --- | --- | --- |
 Observed on 2026-11-23 on macOS ARM64 unless a row names another date.
 
 | Evidence | Observed value | Meaning |
 | --- | --- | --- |
-| Repository `global.json` and `dotnet --version` | `11.0.100`, roll-forward disabled, prereleases not allowed | Selected build SDK |
+| Repository `global.json` and `dotnet --version` | `11.0.100`, roll-forward disabled, prereleases not allowed (historical 2026-11-23 baseline; current `global.json` pins `11.0.101` with `rollForward: "patch"`, `allowPrerelease: false`, `ANcpLua.NET.Sdk` `6.2.30`, `MSTest.Sdk` `4.5.3`) | Selected build SDK |
 | Official .NET 11 release feed | SDK `11.0.100`; runtime `11.0.0`; release date `2026-11-10`; support phase `active`, release type `sts` | Latest published .NET 11 entry when checked on 2026-11-23, not a permanent pin recommendation |
 | Installed CoreCLR and ASP.NET Core shared framework | `11.0.0` | Available local runtime; its `System.Diagnostics.Process.dll` reports informational version `11.0.0+297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f` |
 | Selected Roslyn compiler | `5.12.0-1.26529.118+297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f` (`ref sdk`) | Actual compiler, rather than an inference from C# syntax. RefTrace references no Roslyn package; it only reads this version |
@@ -122,8 +122,8 @@ Observed on 2026-11-23 on macOS ARM64 unless a row names another date.
 | Runtime `release/11.0` snapshot, recorded 2026-11-02 | `5a720bffcf31577eff28c81adb6f7b7788172ece` | Every path compared below has the same blob ID at `v11.0.0` |
 | Runtime `main` snapshot, recorded 2026-11-02 | `76198de2dac7d89c9ab50d929674b4be6bfa5a6d` | Freshness comparison, not release evidence; not rechecked on 2026-11-23 |
 | Repository MSTest SDK | `4.5.3` | Current `global.json` declaration since 2026-12-11, the newest listed then (published 2026-11-11; MTP 2.5.3). The 2026-10-29 self-review verified the package bytes and source revision of `4.5.2`; the initial validation recorded below used `4.5.1` |
-| Meziantou.Analyzer declared by RefTrace | `3.0.350`; source `3b33533aff36e617b6a664824108c105f630476f` | `GlobalPackageReference` in `Directory.Packages.props` since 2026-12-11, the newest listed then (published 2026-12-10). `3.0.317` (source `0d0970fc06d68bc46210667b0eb0ee23c441e762`) was selected on 2026-10-29 and verified through NuGet registration/catalog |
-| Newer Meziantou.Analyzer named by the 2026-11-02 reference | `3.0.320`; source `2a42a781bc8fb3c507f63c4bcfbf9719619337b2` | Published 2026-11-01; not adopted by RefTrace. No review covers the later versions |
+| Meziantou.Analyzer declared by RefTrace | `3.0.350`; source `3b33533aff36e617b6a664824108c105f630476f` (policy baseline; `Directory.Packages.props` currently declares `3.0.363` since 2026-12-26, PR #113, not yet re-audited rule-by-rule here) | `GlobalPackageReference` in `Directory.Packages.props` since 2026-12-11 (updated to `3.0.363` on 2026-12-26). `3.0.317` (source `0d0970fc06d68bc46210667b0eb0ee23c441e762`) was selected on 2026-10-29 and verified through NuGet registration/catalog |
+| Newer Meziantou.Analyzer named by the 2026-11-02 reference | `3.0.320`; source `2a42a781bc8fb3c507f63c4bcfbf9719619337b2` | Published 2026-11-01; not adopted by RefTrace. `3.0.350` is reviewed below; `3.0.363` has not yet been re-audited rule-by-rule |
 | Meziantou.Analyzer.Annotations | `1.8.0` | Separate optional package, still the newest listed on 2026-11-23; not required below |
 
 Sources: [official release feed][releases], [GA source manifest][manifest-ga],
@@ -301,9 +301,11 @@ included where stated. Custom sample names are not framework APIs.
 ## Analyzer policy: verified against Meziantou.Analyzer 3.0.350
 
 RefTrace references the analyzer once through `GlobalPackageReference` in
-`Directory.Packages.props`. NuGet applies it to every project in `RefTrace.slnx`
-(ten since 2026-11-23 added two test fixtures; eight before that, and nine before the
-self-review deleted the `RefTrace.Core` facade) as a
+`Directory.Packages.props` (currently `3.0.363` since 2026-12-26, PR #113; the rule review
+and `.editorconfig` header comment below remain from `3.0.350`, 2026-12-11). NuGet applies
+it to every project in `RefTrace.slnx` (14 projects: 7 under `src/` and 7 under `tests/`;
+ten on 2026-11-23, eight before that, and nine before the self-review deleted the
+`RefTrace.Core` facade) as a
 private development dependency. `MeziantouAnalysisMode=None` in `Directory.Build.props`
 disables that package's default rule set; the root `.editorconfig` explicitly
 enables the reviewed rules below. This setting does not disable the SDK, MSTest
@@ -393,8 +395,9 @@ Important corrections to the supplied configuration:
 
 For another CPM repository, add this central reference and set the analysis mode in
 its shared build properties, then use the policy below. Keep the version subject to
-the goal's freshness and compatibility checks; the snippet shows RefTrace's declared
-version, while the 2026-11-02 reference uses 3.0.320. Merge the policy into that
+the goal's freshness and compatibility checks; the snippet shows the audited policy
+baseline (`3.0.350`; `Directory.Packages.props` currently declares `3.0.363`, not yet
+re-audited rule-by-rule), while the 2026-11-02 reference uses 3.0.320. Merge the policy into that
 repository's existing configuration and preserve unrelated rules; `root = true` below
 is RefTrace's own inheritance setting, not a required reset. Adapt the CLI/test paths
 to that repository; do not assume every `src` directory contains libraries.
@@ -466,6 +469,10 @@ dotnet_diagnostic.MA0004.severity = none
 dotnet_diagnostic.MA0032.severity = none
 ```
 <!-- analyzer-policy:end -->
+
+Note: the repository's `.editorconfig` also appends a `[src/RefTrace.Model/*.cs]` section
+setting `dotnet_analyzer_diagnostic.category-Unions.severity = error` and
+`fprog_pure_apis = System.IO.Enumeration.FileSystemName` for `ANcpLua.Fprog.Analyzers`.
 
 ### Annotations are explicit exceptions
 
