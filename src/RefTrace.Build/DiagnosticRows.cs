@@ -41,12 +41,19 @@ public static class DiagnosticRows
     // Rider finding whose ID lists several compiler codes and the build's finding of one of them.
     public static IReadOnlyList<DiagnosticRow> Join(IReadOnlyList<EngineFinding> build, IReadOnlyList<EngineFinding> rider)
     {
-        Dictionary<(string Code, string Path, int Line), EngineFinding> byPlace = [];
-        Dictionary<(string Path, int Line), EngineFinding> firstError = [];
+        Dictionary<(string Code, string Path, int Line), List<EngineFinding>> byPlace = [];
+        Dictionary<(string Path, int Line), List<EngineFinding>> errorsByPlace = [];
         foreach (var finding in build)
         {
-            byPlace[(finding.Code, finding.Path, finding.Line)] = finding;
-            if (finding.Level == "error") firstError.TryAdd((finding.Path, finding.Line), finding);
+            var key = (finding.Code, finding.Path, finding.Line);
+            if (!byPlace.TryGetValue(key, out var list)) byPlace[key] = list = [];
+            list.Add(finding);
+            if (finding.Level == "error")
+            {
+                var place = (finding.Path, finding.Line);
+                if (!errorsByPlace.TryGetValue(place, out var errors)) errorsByPlace[place] = errors = [];
+                errors.Add(finding);
+            }
         }
         Dictionary<(string Path, int Line), EngineFinding> riderNaming = [];
         HashSet<(string Path, int Line)> namingInspections = [];
@@ -56,9 +63,16 @@ public static class DiagnosticRows
             else if (finding.Code == "InconsistentNaming") namingInspections.Add((finding.Path, finding.Line));
         }
 
-        HashSet<(string Code, string Path, int Line)> matched = [];
+        HashSet<EngineFinding> matched = new(ReferenceEqualityComparer.Instance);
         Dictionary<(string Code, string Path, int Line, string Message), int> index = [];
         List<DiagnosticRow> rows = [];
+        EngineFinding? Pick(IReadOnlyList<EngineFinding>? candidates, string message)
+        {
+            if (candidates is null || candidates.Count == 0) return null;
+            return candidates.FirstOrDefault(candidate => !matched.Contains(candidate) && string.Equals(candidate.Message, message, StringComparison.Ordinal))
+                ?? candidates.FirstOrDefault(candidate => !matched.Contains(candidate))
+                ?? candidates[^1];
+        }
         foreach (var finding in rider)
         {
             var place = (finding.Path, finding.Line);
@@ -67,19 +81,18 @@ public static class DiagnosticRows
             EngineFinding? twin = null, alias = null;
             if (finding.Code == "InconsistentNaming" && namingInspections.Contains(place))
             {
-                twin = byPlace.GetValueOrDefault(("IDE1006", finding.Path, finding.Line));
+                twin = Pick(byPlace.GetValueOrDefault(("IDE1006", finding.Path, finding.Line)), finding.Message);
                 alias = riderNaming.GetValueOrDefault(place);
             }
-            else if (finding.RiderKind == "compiler-error") twin = firstError.GetValueOrDefault(place);
+            else if (finding.RiderKind == "compiler-error") twin = Pick(errorsByPlace.GetValueOrDefault(place), finding.Message);
             else if (finding.RiderKind is "compiler" or "roslyn")
                 // Of several codes at this place, the one that no Rider finding has taken yet: two broken
                 // references on one line can be CS1574 and CS1584.
-                twin = finding.Code.Split(',').Select(code => byPlace.GetValueOrDefault((code, finding.Path, finding.Line))).OfType<EngineFinding>()
-                    .OrderBy(candidate => matched.Contains((candidate.Code, candidate.Path, candidate.Line))).FirstOrDefault();
+                twin = Pick(finding.Code.Split(',').SelectMany(code => byPlace.GetValueOrDefault((code, finding.Path, finding.Line)) ?? []).ToArray(), finding.Message);
 
             var code = (twin ?? alias ?? finding).Code is { Length: not 0 } known ? known : "compiler error";
             var level = new[] { finding, twin, alias }.OfType<EngineFinding>().Select(item => item.Level).MinBy(LevelOrder)!;
-            if (twin is not null) matched.Add((twin.Code, twin.Path, twin.Line));
+            if (twin is not null) matched.Add(twin);
             var key = (code, finding.Path, finding.Line, finding.Message);
             if (index.TryGetValue(key, out var existing))
             {
@@ -93,7 +106,7 @@ public static class DiagnosticRows
                 (alias ?? finding).RiderKind, finding.Help.Length != 0 ? finding.Help : twin?.Help ?? "", finding.Category));
         }
 
-        foreach (var finding in build.Where(f => !matched.Contains((f.Code, f.Path, f.Line))))
+        foreach (var finding in build.Where(f => !matched.Contains(f)))
         {
             var row = new DiagnosticRow(finding.Level, finding.Code, finding.Path, finding.Line, finding.Message,
                 true, false, "", finding.Help, "") { RaisedIn = finding.RaisedIn };

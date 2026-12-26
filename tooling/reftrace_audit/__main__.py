@@ -51,6 +51,19 @@ def inventory(manifest: dict, ref: list[str]) -> list[dict]:
     return sorted(records.values(), key=lambda row: (row["package"].lower(), row["current"]))
 
 
+def _normalize_nuget_version(value: str) -> str:
+    head, _, _ = value.partition("+")
+    core, sep, pre = head.partition("-")
+    parts = core.split(".")
+    if all(part.isdigit() for part in parts):
+        while len(parts) > 3 and int(parts[-1]) == 0:
+            parts.pop()
+        while len(parts) < 3:
+            parts.append("0")
+        core = ".".join(str(int(part)) for part in parts)
+    return f"{core}{sep}{pre}".lower()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Collect versioned NuGet/source/DLL evidence without changing packages.")
     parser.add_argument("--manifest", type=Path, required=True)
@@ -90,14 +103,25 @@ def main(argv: list[str] | None = None) -> int:
             row["catalog"] = ref_json(ref, ["versions", str(index), "--current", row["current"], *kinds])
             filtered = json.loads(index.read_text())
             row["excludedUnlisted"] = []
+            seen_selected: set[str] = set()
             while row["catalog"]["selection"] != "current":
                 selected = row["catalog"]["selected"]
+                normalized_selected = _normalize_nuget_version(selected)
+                if normalized_selected in seen_selected:
+                    raise AuditError(f"Could not exclude unlisted candidate {selected} from version index")
+                seen_selected.add(normalized_selected)
                 registration = json.loads(cache.get(f'{feed["registration"]}{row["package"].lower()}/{selected.lower()}.json'))
                 if registration.get("listed") is True:
                     row["selectedPublished"] = registration.get("published")
                     break
                 row["excludedUnlisted"].append(selected)
-                filtered["versions"] = [v for v in filtered["versions"] if v.lower() != selected.lower()]
+                next_versions = [
+                    v for v in filtered["versions"]
+                    if v.lower() != selected.lower() and _normalize_nuget_version(v) != normalized_selected
+                ]
+                if len(next_versions) == len(filtered["versions"]):
+                    raise AuditError(f"Could not exclude unlisted candidate {selected} from version index")
+                filtered["versions"] = next_versions
                 candidate_index = folder / "listed-candidates.json"
                 candidate_index.write_text(json.dumps(filtered))
                 row["catalog"] = ref_json(ref, ["versions", str(candidate_index), "--current", row["current"], *kinds])

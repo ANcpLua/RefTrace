@@ -132,8 +132,15 @@ internal sealed class TypeRelations(EffectProgram program)
 
     private bool ExcludesElement(EffectType stored, EffectType wanted)
         => stored.IsImmutableLeaf || wanted.IsImmutableLeaf
-            ? !stored.IsParameter && !wanted.IsParameter && !string.Equals(stored.Name, wanted.Name, StringComparison.Ordinal)
+            ? !stored.IsParameter && !wanted.IsParameter
+              && !IsCovariantStringElement(stored, wanted) && !IsCovariantStringElement(wanted, stored)
+              && !string.Equals(stored.Name, wanted.Name, StringComparison.Ordinal)
             : Excludes(stored, false, wanted);
+
+    private bool IsCovariantStringElement(EffectType candidate, EffectType other)
+        => candidate.Name == "System.String"
+           && (other.Name == "System.Object" && other.Kind == EffectTypeKind.Primitive
+               || other.Kind == EffectTypeKind.Named && !other.IsValueType && !IsKnownClass(other) && program.FindType(other) is not { IsInterface: false });
 
     // Whether a value of this type is one that a function parameter of that type can have received.
     public bool Fits(EffectType? stored, EffectType wanted)

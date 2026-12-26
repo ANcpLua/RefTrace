@@ -13,7 +13,8 @@ import zipfile
 import gzip
 from unittest.mock import patch
 
-from tooling.reftrace_audit.nuget import AuditError, Cache, assemblies, release_commit, source_url, unpack, validate_hash
+from tooling.reftrace_audit.nuget import (AuditError, Cache, assemblies, implementation_assembly,
+                                          release_commit, source_url, unpack, validate_hash)
 from tooling.reftrace_audit.inspect import assembly_commit, collect_source, compare, run
 from tooling.reftrace_audit.__main__ import inventory
 
@@ -118,6 +119,17 @@ class EvidenceTests(unittest.TestCase):
                 p.write_bytes(b"")
             self.assertEqual({"ref/net8.0/A.dll", "lib/net11.0/B.dll"},
                              {p.relative_to(root).as_posix() for p in assemblies(root)})
+            self.assertEqual("lib/net11.0/A.dll", implementation_assembly(root, "A.dll").relative_to(root).as_posix())
+
+    def test_orphaned_cache_entry_without_receipt_refetches_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            url = "https://api.nuget.org/orphan.json"
+            cache_dir = Path(directory)
+            (cache_dir / hashlib.sha256(url.encode()).hexdigest()).write_bytes(b"stale")
+            with self.assertRaisesRegex(AuditError, "Not in offline cache"):
+                Cache(cache_dir, offline=True).get(url)
+            with patch("tooling.reftrace_audit.nuget.urlopen", return_value=served(b"fresh")):
+                self.assertEqual(b"fresh", Cache(cache_dir).get(url))
 
     def test_source_requires_immutable_github_coordinate(self):
         repo = {"url": "https://github.com/a/b.git", "commit": "a" * 40}
@@ -273,6 +285,13 @@ class ReleaseTagTests(unittest.TestCase):
                          [(s["file"], s["url"], s["status"]) for s in result["source"]])
         self.assertEqual({"tag": "v4.0.2", "commit": self.COMMIT, "assemblyCommit": "c" * 40,
                           "assemblyCommitMatches": False}, result["sourceRelease"])
+
+    def test_github_url_with_extra_path_segments_falls_back_to_release_tag(self):
+        declared = {"url": "https://github.com/microsoft/perfview/tree/main", "commit": "c" * 40}
+        raw = f"https://raw.githubusercontent.com/microsoft/perfview/{self.COMMIT}/src/A.cs"
+        result = self.collect(declared, {self.TAG_URL: self.tag("commit", self.COMMIT), raw: b"class A {}"})
+        self.assertEqual([("src/A.cs", raw, "retrieved-at-release-tag")],
+                         [(s["file"], s["url"], s["status"]) for s in result["source"]])
 
     def test_missing_tag_leaves_the_source_unavailable(self):
         result = self.collect({}, {})

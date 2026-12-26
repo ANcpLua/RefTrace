@@ -62,7 +62,9 @@ internal sealed class PackageApiReader(PackageFeed feed, string source, string? 
 {
     private readonly Dictionary<string, IReadOnlyList<PackageRelease>> _releases = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static bool IsFile(string input) => input.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase) || File.Exists(input);
+    internal static bool IsFile(string input)
+        => input.EndsWith(".nupkg", StringComparison.OrdinalIgnoreCase)
+           || ((input.Contains('/') || input.Contains('\\')) && File.Exists(input));
 
     internal async Task<PackageApiReport> ReadAsync(string package, string? version)
     {

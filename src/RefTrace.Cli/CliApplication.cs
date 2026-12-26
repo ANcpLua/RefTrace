@@ -291,7 +291,23 @@ public static partial class CliApplication
         if (args is not ["api", ..]) return null;
         var index = Array.IndexOf(args, "--version");
         if (index < 0 || index + 1 >= args.Length || args[index + 1].StartsWith('-')) return null;
-        var package = args.Skip(1).Where((arg, i) => i != index && !arg.StartsWith('-')).FirstOrDefault();
+        string? package = null;
+        for (var i = 1; i < args.Length; i++)
+        {
+            if (args[i] == "--")
+            {
+                if (i + 1 < args.Length) package = args[i + 1];
+                break;
+            }
+            if (args[i] is "--version" or "--source" or "--framework" or "-f" or "--since" or "--type")
+            {
+                i++;
+                continue;
+            }
+            if (args[i].StartsWith('-')) continue;
+            package = args[i];
+            break;
+        }
         return $"The version is the second argument, not an option: ref api {package ?? "<PackageId>"} {args[index + 1]}. "
                + "--version prints ref's own version.";
     }

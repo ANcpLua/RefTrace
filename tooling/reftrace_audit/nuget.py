@@ -44,9 +44,10 @@ class Cache:
         if urlparse(url).scheme != "https":
             raise AuditError(f"Expected HTTPS: {url}")
         path = self.root / hashlib.sha256(url.encode()).hexdigest()
-        if path.exists() and (self.offline or (not self.refresh and
+        receipt_path = path.with_suffix(".json")
+        if path.exists() and receipt_path.exists() and (self.offline or (not self.refresh and
                 (immutable or time.time() - path.stat().st_mtime < 3600))):
-            receipt = json.loads(path.with_suffix(".json").read_text())
+            receipt = json.loads(receipt_path.read_text())
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != receipt["sha256"]:
                 raise AuditError(f"Cached bytes do not match their receipt: {url}")
@@ -140,22 +141,39 @@ def unpack(data: bytes, destination: Path) -> dict:
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def _framework_key(name: str) -> tuple[int, int, int]:
+    match = re.fullmatch(r"(net|netcoreapp|netstandard)(\d+)\.(\d+)", name)
+    if match is None:
+        return (-1, 0, 0)
+    return ({"net": 2, "netcoreapp": 1, "netstandard": 0}[match[1]], int(match[2]), int(match[3]))
+
+
 def assemblies(directory: Path) -> list[Path]:
     """Prefer reference contracts, then one supported lib target per DLL name."""
     candidates = {folder.name for group in ("ref", "lib") for folder in (directory / group).glob("*")}
-    def framework_key(name: str) -> tuple[int, int, int]:
-        match = re.fullmatch(r"(net|netcoreapp|netstandard)(\d+)\.(\d+)", name)
-        if match is None:
-            return (-1, 0, 0)
-        return ({"net": 2, "netcoreapp": 1, "netstandard": 0}[match[1]], int(match[2]), int(match[3]))
-    frameworks = sorted((name for name in candidates if framework_key(name)[0] >= 0),
-                        key=framework_key, reverse=True)
+    frameworks = sorted((name for name in candidates if _framework_key(name)[0] >= 0),
+                        key=_framework_key, reverse=True)
     selected: dict[str, Path] = {}
     for group in ("ref", "lib"):
         for framework in frameworks:
             for path in sorted((directory / group / framework).glob("*.dll")):
                 selected.setdefault(path.name.lower(), path)
     return list(selected.values())
+
+
+def implementation_assembly(directory: Path, dll_name: str) -> Path | None:
+    """Newest supported lib/ implementation DLL matching dll_name, for decompilation."""
+    lib = directory / "lib"
+    if not lib.exists():
+        return None
+    frameworks = sorted((folder.name for folder in lib.glob("*") if _framework_key(folder.name)[0] >= 0),
+                        key=_framework_key, reverse=True)
+    wanted = dll_name.lower()
+    for framework in frameworks:
+        for path in sorted((lib / framework).glob("*.dll")):
+            if path.name.lower() == wanted:
+                return path
+    return None
 
 
 def is_commit(value: str | None) -> bool:
@@ -173,11 +191,19 @@ def github_repository(url: str) -> str | None:
     return repo
 
 
+def try_github_repository(url: str) -> str | None:
+    """owner/name for a canonical github.com repository URL, or None when unparseable/other host."""
+    try:
+        return github_repository(url)
+    except AuditError:
+        return None
+
+
 def source_url(repository: dict, file: str) -> str | None:
     commit = repository.get("commit", "")
     if not is_commit(commit):
         return None
-    repo = github_repository(repository.get("url", ""))
+    repo = try_github_repository(repository.get("url", ""))
     if repo is None:
         return None
     path = PurePosixPath(file)

@@ -94,6 +94,23 @@ internal static class ConditionalAttributeScanner
         {
             var isGlobal = false;
             var cursor = index;
+            if (tokens[cursor].IsWord("namespace"))
+            {
+                cursor++;
+                if (TryReadQualifiedName(tokens, ref cursor, out var nsName)
+                    && cursor < tokens.Count && (tokens[cursor].Is(';') || tokens[cursor].Is('{')))
+                {
+                    nsName = StripGlobalPrefix(nsName);
+                    while (nsName.Length > 0)
+                    {
+                        localNs.Add(nsName);
+                        var lastDot = nsName.LastIndexOf('.');
+                        nsName = lastDot < 0 ? "" : nsName[..lastDot];
+                    }
+                    index = cursor;
+                }
+                continue;
+            }
             if (tokens[cursor].IsWord("global") && cursor + 1 < tokens.Count && tokens[cursor + 1].IsWord("using"))
             {
                 isGlobal = true;
@@ -274,6 +291,19 @@ internal static class ConditionalAttributeScanner
         out (string ShortName, IReadOnlyList<string> Conditions) matched)
     {
         var name = StripGlobalPrefix(rawName);
+
+        // 0. Non-global alias qualifier (`using J = JetBrains; [J::Annotations.PublicAPI]`).
+        var aliasSep = name.IndexOf("::", StringComparison.Ordinal);
+        if (aliasSep > 0)
+        {
+            var aliasHead = name[..aliasSep];
+            var aliasTail = name[(aliasSep + 2)..];
+            if (activeAliases.TryGetValue(aliasHead, out var expandedAlias)
+                && fullNameLookup.TryGetValue(expandedAlias + "." + aliasTail, out matched))
+                return true;
+            matched = default;
+            return false;
+        }
 
         // 1. Direct fully-qualified match (e.g. `[JetBrains.Annotations.PublicAPI]`).
         if (fullNameLookup.TryGetValue(name, out matched)) return true;

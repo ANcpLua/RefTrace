@@ -69,7 +69,8 @@ public static class ReflectionInspector
             or "System.Linq.Expressions" or "System.Runtime.Loader")) return null;
         if (type == "System.Reflection.Assembly" && member is "Load" or "LoadFrom" or "LoadFile" or "UnsafeLoadFrom")
             return (AssemblyLoadingCategory, "Loads an assembly dynamically; inspect the source and deployment assumptions.");
-        if (type == "System.Runtime.Loader.AssemblyLoadContext" && member is "LoadFromAssemblyPath" or "LoadFromStream" or "LoadFromNativeImage")
+        if (type == "System.Runtime.Loader.AssemblyLoadContext"
+            && member is "LoadFromAssemblyPath" or "LoadFromStream" or "LoadFromNativeImagePath" or "LoadFromAssemblyName")
             return (AssemblyLoadingCategory, "Loads an assembly through an AssemblyLoadContext.");
         if (type == "System.Reflection.Assembly" && member is "GetType" or "GetTypes" or "GetExportedTypes")
             return ("reflection-discovery", "Discovers types from an assembly at runtime.");

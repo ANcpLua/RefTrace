@@ -124,7 +124,9 @@ internal sealed partial class Attribution
         foreach (var logged in measured.Logged)
         {
             if (logged.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || logged.Code.Length == 0) continue;
-            var project = DiagnosticSources.Relative(logged.Project, root);
+            var project = Path.IsPathRooted(logged.Project)
+                ? SolutionFolder.Shown(logged.Project, root)
+                : DiagnosticSources.Relative(logged.Project, root);
             if (!measured.Records.Any(record => SolutionFolder.Shown(record.Project, root) == project && record.NoWarn.Contains(logged.Code))) continue;
             Credit(NoWarnFor(logged.Code, project), new(logged.Code, logged.Path, logged.Line, logged.Level, logged.Message, "build"));
         }
@@ -137,7 +139,7 @@ internal sealed partial class Attribution
         foreach (var record in copied.Records)
             foreach (var result in record.Results)
             {
-                if (result.Level is not ("warning" or "error") || result.File is null || DiagnosticSources.Within(result.File, copyRoot) is not { } path
+                if (result.SuppressionType is not null || result.Level is not ("warning" or "error") || result.File is null || DiagnosticSources.Within(result.File, copyRoot) is not { } path
                     || record.NoWarn.Contains(result.Code) || !_loweredRules.TryGetValue(result.Code, out var keys))
                     continue;
                 Credit(keys.Where(key => ProjectSuppressions.AppliesTo(key, path)), new(result.Code, path, result.Line, result.Level, result.Message, "build"));
@@ -161,7 +163,8 @@ internal sealed partial class Attribution
                 continue;
             }
             if (!_comments.TryGetValue(finding.Path, out var comments)) continue;
-            var named = comments.Where(comment => comment.Id.Equals(finding.Code, StringComparison.OrdinalIgnoreCase) || comment.Id == "All").ToArray();
+            var named = comments.Where(comment => comment.Id.Equals(finding.Code, StringComparison.OrdinalIgnoreCase)
+                || comment.Id.Equals("All", StringComparison.OrdinalIgnoreCase)).ToArray();
             var once = named.Where(comment => comment.Once && comment.Line < finding.Line && finding.Line <= comment.EndLine).ToArray();
             Credit(once.Length != 0 ? once
                 : named.Where(comment => !comment.Once && comment.Line < finding.Line && finding.Line < comment.EndLine).OrderByDescending(comment => comment.Line).Take(1),

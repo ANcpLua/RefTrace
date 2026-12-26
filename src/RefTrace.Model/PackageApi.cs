@@ -81,8 +81,9 @@ public static class ApiComparison
 {
     public static EquatableArray<ApiTypeChange> Compare(EquatableArray<PackageAssembly> before, EquatableArray<PackageAssembly> after)
     {
-        var older = Index(before);
-        var newer = Index(after);
+        var repeated = RepeatedNames(before).Union(RepeatedNames(after));
+        var older = Index(before, repeated);
+        var newer = Index(after, repeated);
         var changes = ImmutableArray.CreateBuilder<ApiTypeChange>();
         foreach (var name in older.Keys.Union(newer.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
         {
@@ -101,14 +102,27 @@ public static class ApiComparison
                     var declaredAfter = ApiText.Declaration(afterType);
                     var membersBefore = Signatures(beforeType);
                     var membersAfter = Signatures(afterType);
-                    var removed = membersBefore.Except(membersAfter, StringComparer.Ordinal).ToImmutableArray();
-                    var added = membersAfter.Except(membersBefore, StringComparer.Ordinal).ToImmutableArray();
+                    var removed = Difference(membersBefore, membersAfter);
+                    var added = Difference(membersAfter, membersBefore);
                     if (!removed.IsEmpty || !added.IsEmpty || !string.Equals(declaredBefore, declaredAfter, StringComparison.Ordinal))
                         changes.Add(new(name, "changed", declaredBefore, declaredAfter, removed, added));
                     break;
             }
         }
         return changes.ToImmutable();
+    }
+
+    private static ImmutableArray<string> Difference(ImmutableArray<string> left, ImmutableArray<string> right)
+    {
+        var counts = ImmutableSortedDictionary.Create<string, int>(StringComparer.Ordinal);
+        foreach (var item in right) counts = counts.SetItem(item, counts.GetValueOrDefault(item) + 1);
+        var result = ImmutableArray.CreateBuilder<string>();
+        foreach (var item in left)
+        {
+            if (counts.TryGetValue(item, out var remaining) && remaining > 0) counts = counts.SetItem(item, remaining - 1);
+            else result.Add(item);
+        }
+        return result.ToImmutable();
     }
 
     private static ImmutableArray<string> Signatures(ApiType type) => type.Members.Select(member =>
@@ -118,19 +132,22 @@ public static class ApiComparison
             inheritedObsolete ? null : member.Obsolete, inheritedObsolete ? null : member.ObsoleteIsError) + member.Signature;
     }).ToImmutableArray();
 
-    private static ImmutableSortedDictionary<string, ApiType> Index(EquatableArray<PackageAssembly> assemblies)
-    {
-        var all = assemblies.SelectMany(static assembly => assembly.Types.Select(type => (Assembly: assembly.Identity.Name, Type: type))).ToImmutableArray();
-        var repeated = all.GroupBy(static item => item.Type.Name, StringComparer.Ordinal)
+    private static ImmutableHashSet<string> RepeatedNames(EquatableArray<PackageAssembly> assemblies)
+        => assemblies.SelectMany(static assembly => assembly.Types)
+            .GroupBy(static type => type.Name, StringComparer.Ordinal)
             .Where(static group => group.Count() > 1)
             .Select(static group => group.Key)
             .ToImmutableHashSet(StringComparer.Ordinal);
+
+    private static ImmutableSortedDictionary<string, ApiType> Index(EquatableArray<PackageAssembly> assemblies, ImmutableHashSet<string> repeated)
+    {
         var index = ImmutableSortedDictionary.Create<string, ApiType>(StringComparer.Ordinal);
-        foreach (var (assembly, type) in all)
-        {
-            var key = repeated.Contains(type.Name) ? $"{type.Name} ({assembly})" : type.Name;
-            if (!index.ContainsKey(key)) index = index.SetItem(key, type);
-        }
+        foreach (var assembly in assemblies)
+            foreach (var type in assembly.Types)
+            {
+                var key = repeated.Contains(type.Name) ? $"{type.Name} ({assembly.Identity.Name})" : type.Name;
+                if (!index.ContainsKey(key)) index = index.SetItem(key, type);
+            }
         return index;
     }
 }

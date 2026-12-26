@@ -136,7 +136,11 @@ internal static class ExternalCalls
     public static bool MutatesReceiver(EffectMethodReference called, EffectType on, bool receiverIsStruct)
     {
         var member = called.Name[(called.Name.LastIndexOf('.') is > 0 and var dot ? dot + 1 : 0)..];
-        if (!called.HasThis || IsImmutable(on.Name) || LeavesReceiver(member)) return false;
+        if (!called.HasThis || IsImmutable(on.Name)) return false;
+        if ((IsSource(on.Name) || on.Name.StartsWith("System.IO.", Ordinal) && on.Name.EndsWith("Stream", Ordinal))
+            && member is "CopyTo" or "CopyToAsync")
+            return true;
+        if (LeavesReceiver(member)) return false;
         if (receiverIsStruct)
         {
             return member.StartsWith("set_", Ordinal) || member == "MoveNext"
@@ -187,8 +191,12 @@ internal static class ExternalCalls
                 else if (member is "Copy" or "ConstrainedCopy") yield return parameters.Length == 3 ? 1 : 2;
                 yield break;
             case "System.MemoryExtensions":
-                if (member is "Sort" or "Reverse" or "Shuffle" || member is "Replace" && parameters.Length == 3) yield return 0;
-                else if (member is "CopyTo" or "TryCopyTo") yield return 1;
+                if (member is "Sort" or "Reverse" or "Shuffle" or "Replace" or "CopyTo" or "TryCopyTo"
+                    or "ToLower" or "ToLowerInvariant" or "ToUpper" or "ToUpperInvariant" or "TryWrite" or "Split" or "SplitAny")
+                {
+                    for (var i = 0; i < parameters.Length; i++)
+                        if (parameters[i].Name == "System.Span`1" && parameters[i].Kind == EffectTypeKind.Named) yield return i;
+                }
                 yield break;
             case "System.Buffer":
                 if (member == "BlockCopy") yield return 2;
@@ -202,7 +210,10 @@ internal static class ExternalCalls
             case "System.Runtime.CompilerServices.RuntimeHelpers":
                 if (member == "InitializeArray") yield return 0;
                 yield break;
-            case "System.Runtime.InteropServices.MemoryMarshal" or "System.Runtime.CompilerServices.Unsafe" or "System.GC":
+            case "System.Runtime.InteropServices.MemoryMarshal":
+                if (member is "Write" or "TryWrite") yield return 0;
+                yield break;
+            case "System.Runtime.CompilerServices.Unsafe" or "System.GC":
                 yield break;
         }
         for (var i = 0; i < parameters.Length; i++)

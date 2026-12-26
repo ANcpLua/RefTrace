@@ -47,7 +47,9 @@ public static partial class ProjectSuppressions
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { yield break; }
         var shown = SolutionFolder.Shown(file, root);
         var project = SolutionFolder.IsProject(file);
-        foreach (var element in document.Descendants().Where(element => element.Name.LocalName == "NoWarn" && element.Parent?.Name.LocalName == "PropertyGroup"))
+        foreach (var element in document.Descendants().Where(element =>
+                     element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase)
+                     && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true))
         {
             var line = ((IXmlLineInfo)element).LineNumber;
             var annotation = CommentAbove(element) ?? CommentAfter(element);
@@ -56,7 +58,9 @@ public static partial class ProjectSuppressions
         }
         // MSBuild turns the IDs of MSBuildWarningsAsMessages into messages while it evaluates the project, and NuGet
         // leaves out the IDs of an item's NoWarn for that package during restore: no build RefTrace runs can see either.
-        foreach (var element in document.Descendants().Where(element => element.Name.LocalName == "MSBuildWarningsAsMessages" && element.Parent?.Name.LocalName == "PropertyGroup"))
+        foreach (var element in document.Descendants().Where(element =>
+                     element.Name.LocalName.Equals("MSBuildWarningsAsMessages", StringComparison.OrdinalIgnoreCase)
+                     && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true))
         {
             var annotation = CommentAbove(element) ?? CommentAfter(element);
             foreach (var id in NoWarnIds.Normalized(element.Value, project ? file : ".cs").Distinct(StringComparer.Ordinal))
@@ -65,12 +69,16 @@ public static partial class ProjectSuppressions
                     Annotation = annotation, InProjectFile = project, Unmeasurable = "MSBuild turns these into messages while it reads the project, before a build reports them"
                 };
         }
-        foreach (var item in document.Descendants().Where(element => element.Parent?.Name.LocalName == "ItemGroup"))
+        foreach (var item in document.Descendants().Where(element =>
+                     element.Parent?.Name.LocalName.Equals("ItemGroup", StringComparison.OrdinalIgnoreCase) == true))
         {
-            var value = item.Attribute("NoWarn")?.Value ?? item.Elements().FirstOrDefault(child => child.Name.LocalName == "NoWarn")?.Value;
+            var value = item.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase))?.Value
+                ?? item.Elements().FirstOrDefault(child => child.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase))?.Value;
             if (value is null) continue;
             var annotation = CommentAbove(item) ?? CommentAfter(item);
-            var name = item.Attribute("Include")?.Value ?? item.Attribute("Update")?.Value ?? "";
+            var name = item.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName.Equals("Include", StringComparison.OrdinalIgnoreCase))?.Value
+                ?? item.Attributes().FirstOrDefault(attribute => attribute.Name.LocalName.Equals("Update", StringComparison.OrdinalIgnoreCase))?.Value
+                ?? "";
             foreach (var id in NoWarnIds.Normalized(value, project ? file : ".cs").Distinct(StringComparer.Ordinal))
                 yield return new(MsBuild, shown, ((IXmlLineInfo)item).LineNumber, id, $"<{item.Name.LocalName} {name}> NoWarn {id}")
                 {
@@ -98,7 +106,7 @@ public static partial class ProjectSuppressions
 
     private static string? CommentAfter(XElement element)
     {
-        var end = ((IXmlLineInfo)element).LineNumber + element.ToString().Count(character => character == '\n');
+        var end = ((IXmlLineInfo)element).LineNumber + element.ToString(SaveOptions.DisableFormatting).Count(character => character == '\n');
         for (var node = element.NextNode; node is not null; node = node.NextNode)
         {
             if (node is XComment comment) return ((IXmlLineInfo)comment).LineNumber == end ? comment.Value.Trim() : null;
@@ -133,10 +141,7 @@ public static partial class ProjectSuppressions
             var equals = line.IndexOf('=', StringComparison.Ordinal);
             if (equals < 0) continue;
             var key = line[..equals].Trim().ToLowerInvariant();
-            var value = line[(equals + 1)..].Trim().ToLowerInvariant();
-            // A comment after the value, as `none # reason`, is no part of it.
-            if (value.IndexOf(" #", StringComparison.Ordinal) is var hash and > 0) value = value[..hash].TrimEnd();
-            if (value.IndexOf(" ;", StringComparison.Ordinal) is var semicolon and > 0) value = value[..semicolon].TrimEnd();
+            var value = StripInlineComment(line[(equals + 1)..].Trim()).ToLowerInvariant();
             if (key == "is_global" && section.Length == 0) global = value == "true";
             if (key == "global_level" && section.Length == 0 && int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var number)) level = number;
             if (Severity().Match(key) is { Success: true } diagnostic)
@@ -159,18 +164,31 @@ public static partial class ProjectSuppressions
     // files, and an .editorconfig above the solution, such as one in the home folder, is the machine's.
     public static bool IsGlobal(string file)
     {
-        if (Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase)) return true;
+        var global = Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase);
         try
         {
             foreach (var raw in File.ReadLines(file))
             {
                 var line = raw.Trim();
-                if (line.StartsWith('[')) return false;
-                if (line.Replace(" ", "", StringComparison.Ordinal).Equals("is_global=true", StringComparison.OrdinalIgnoreCase)) return true;
+                if (line.Length == 0 || line[0] is '#' or ';') continue;
+                if (line.StartsWith('[')) break;
+                var equals = line.IndexOf('=', StringComparison.Ordinal);
+                if (equals < 0) continue;
+                if (line[..equals].Trim().Equals("is_global", StringComparison.OrdinalIgnoreCase))
+                    global = StripInlineComment(line[(equals + 1)..].Trim()).Equals("true", StringComparison.OrdinalIgnoreCase);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        return false;
+        return global;
+    }
+
+    // A comment after a value, preceded by a space or tab (`none # reason` or `none\t; reason`), is no part of it.
+    private static string StripInlineComment(string value)
+    {
+        for (var i = 1; i < value.Length; i++)
+            if (value[i] is '#' or ';' && value[i - 1] is ' ' or '\t')
+                return value[..i].TrimEnd();
+        return value;
     }
 
     // Each key of the repository's own rule files that sets a rule lower than the shared rule set, the files that
@@ -269,9 +287,20 @@ public static partial class ProjectSuppressions
             var character = glob[index];
             switch (character)
             {
+                case '\\' when index + 1 < glob.Length:
+                    pattern.Append(Regex.Escape(glob[++index].ToString()));
+                    break;
                 case '*' when index + 1 < glob.Length && glob[index + 1] == '*':
-                    pattern.Append(".*");
-                    index++;
+                    if (index + 2 < glob.Length && glob[index + 2] == '/')
+                    {
+                        pattern.Append("(?:.*/)?");
+                        index += 2;
+                    }
+                    else
+                    {
+                        pattern.Append(".*");
+                        index++;
+                    }
                     break;
                 case '*':
                     pattern.Append("[^/]*");
@@ -280,16 +309,27 @@ public static partial class ProjectSuppressions
                     pattern.Append("[^/]");
                     break;
                 case '{':
-                    var close = glob.IndexOf('}', index);
+                    var (close, alternatives) = ReadBraceAlternatives(glob, index);
                     if (close < 0) goto default;
-                    pattern.Append("(?:").Append(string.Join('|', glob[(index + 1)..close].Split(',').Select(GlobPattern))).Append(')');
+                    pattern.Append("(?:").Append(string.Join('|', alternatives.Select(GlobPattern))).Append(')');
                     index = close;
                     break;
                 case '[':
-                    var end = glob.IndexOf(']', index);
+                    var start = index + 1;
+                    var negated = start < glob.Length && glob[start] == '!';
+                    var searchFrom = negated ? start + 1 : start;
+                    // A literal ']' immediately after '[' or '[!' does not close the class.
+                    var end = searchFrom + 1 < glob.Length ? glob.IndexOf(']', searchFrom + 1) : -1;
                     if (end < 0) goto default;
-                    var set = glob[(index + 1)..end];
-                    pattern.Append('[').Append(set.StartsWith('!') ? "^" + set[1..] : set).Append(']');
+                    var set = glob[searchFrom..end];
+                    pattern.Append('[');
+                    if (negated) pattern.Append('^');
+                    foreach (var c in set)
+                    {
+                        if (c is '\\' or '[' or ']') pattern.Append('\\');
+                        pattern.Append(c);
+                    }
+                    pattern.Append(']');
                     index = end;
                     break;
                 default:
@@ -298,6 +338,32 @@ public static partial class ProjectSuppressions
             }
         }
         return pattern.ToString();
+    }
+
+    private static (int Close, List<string> Alternatives) ReadBraceAlternatives(string glob, int open)
+    {
+        List<string> parts = [];
+        var depth = 1;
+        var partStart = open + 1;
+        for (var i = open + 1; i < glob.Length; i++)
+        {
+            if (glob[i] == '\\' && i + 1 < glob.Length) { i++; continue; }
+            if (glob[i] == '{') depth++;
+            else if (glob[i] == '}')
+            {
+                if (--depth == 0)
+                {
+                    parts.Add(glob[partStart..i]);
+                    return (i, parts);
+                }
+            }
+            else if (glob[i] == ',' && depth == 1)
+            {
+                parts.Add(glob[partStart..i]);
+                partStart = i + 1;
+            }
+        }
+        return (-1, parts);
     }
 
     // Rider's key names an inspection in snake case, its report in Pascal case with dots: both reduce to the same

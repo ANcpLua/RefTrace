@@ -154,6 +154,61 @@ class ReviewTests(unittest.TestCase):
             self.assertIn("Example::public System.Int32 Value", added["added"])
             self.assertIn("Example::public System.Int32 Value", removed["removed"])
 
+    def test_non_normalized_unlisted_version_is_excluded_without_looping(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "inputs.json"
+            manifest.write_text(json.dumps({"root": str(root), "projects": []}))
+            probes = root / "probes.json"
+            probes.write_text('{}')
+            assembly = root / "RefTrace.Cli.dll"
+            assembly.write_bytes(b"fixture")
+            output = root / "output"
+            output.mkdir()
+
+            def get(url, **_kwargs):
+                if url.endswith("/index.json"):
+                    return b'{"versions":["1.0.0","1.2.0.0"]}'
+                return json.dumps({"listed": False}).encode()
+
+            def versions(_ref, arguments):
+                available = json.loads(Path(arguments[1]).read_text())["versions"]
+                if any(v.startswith("1.2") for v in available):
+                    return {"current": "1.0.0", "selected": "1.2.0", "selection": "stable"}
+                return {"current": "1.0.0", "selected": "1.0.0", "selection": "current"}
+
+            args = ["--manifest", str(manifest), "--output", str(output), "--ref-assembly", str(assembly),
+                    "--probes", str(probes), "--catalog-only"]
+            with (patch("tooling.reftrace_audit.__main__.inventory", return_value=[self.row("Example")]),
+                  patch("tooling.reftrace_audit.__main__.service_urls", return_value={"content": "https://feed/content/", "registration": "https://feed/registration/"}),
+                  patch("tooling.reftrace_audit.__main__.Cache.get", side_effect=get),
+                  patch("tooling.reftrace_audit.__main__.ref_json", side_effect=versions),
+                  patch("tooling.reftrace_audit.__main__.run", return_value="fixture-version"),
+                  patch("tooling.reftrace_audit.__main__.shutil.which", return_value=None),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                exit_code = main(args)
+            report = json.loads((output / "report.json").read_text())
+            self.assertEqual(0, exit_code)
+            self.assertEqual("1.0.0", report["packages"][0]["catalog"]["selected"])
+            self.assertEqual(["1.2.0"], report["packages"][0]["excludedUnlisted"])
+
+    def test_signature_diff_detects_obsolete_and_experimental_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            before, after = root / "before", root / "after"
+            before.mkdir()
+            after.mkdir()
+            old_report = {"types": [{"name": "Example", "kind": "class", "members": [{"signature": "public void Run()"}]}]}
+            new_report = {"types": [{"name": "Example", "kind": "class", "experimental": "EXP001", "members": [
+                {"signature": "public void Run()", "obsolete": "use NewRun", "obsoleteIsError": True}]}]}
+            (before / "A.assembly.json").write_text(json.dumps(old_report))
+            (after / "A.assembly.json").write_text(json.dumps(new_report))
+            paths = compare(before, after, root)
+            self.assertEqual(1, len(paths))
+            diff = json.loads(Path(paths[0]).read_text())
+            self.assertTrue(any("EXP001" in item for item in diff["added"]))
+            self.assertIn("Example::[obsolete error: use NewRun] public void Run()", diff["added"])
+
 
 if __name__ == "__main__":
     unittest.main()
