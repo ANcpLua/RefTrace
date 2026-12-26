@@ -1,6 +1,6 @@
 {
   "name": "debug-trace",
-  "version": "0.25.0",
+  "version": "0.25.1",
   "description": "Answers .NET questions with proof through the RefTrace tool (command ref): wrong results, crashes and hangs; what a method touches and which side effects a change adds; the API a NuGet package really has and what changed between versions; dependencies, loaded assemblies, unused and outdated packages; the warnings of the build and Rider, suppressions and cleanup; Native AOT.",
   "author": {
     "name": "ANcpLua"
