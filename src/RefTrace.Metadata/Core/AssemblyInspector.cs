@@ -58,7 +58,7 @@ public static class AssemblyInspector
             attributes.GetValueOrDefault("System.Reflection.AssemblyInformationalVersionAttribute"),
             isReferenceAssembly, references, types)
         {
-            ForwardedTypes = reader.ExportedTypes.Where(h => reader.GetExportedType(h).IsForwarder)
+            ForwardedTypes = reader.ExportedTypes.Where(h => IsForwardedType(reader, h))
                 .Select(h => ForwardedName(reader, h)).Order(StringComparer.Ordinal).ToImmutableArray(),
             AssemblyMetadata = PeMetadata.AssemblyProperties(reader),
             MemorySafetyRulesVersion = PeMetadata.MemorySafetyRulesVersion(reader),
@@ -67,12 +67,45 @@ public static class AssemblyInspector
         };
     }
 
+    // Per ECMA-335 II.22.14, tdForwarder (IsForwarder) is set only on the outermost ExportedType;
+    // nested forwarded types point to their enclosing ExportedType via Implementation.
+    private static bool IsForwardedType(MetadataReader reader, ExportedTypeHandle handle)
+    {
+        var type = reader.GetExportedType(handle);
+        if (type.Implementation.Kind != HandleKind.ExportedType) return type.IsForwarder;
+        HashSet<ExportedTypeHandle> visited = [handle];
+        var current = (ExportedTypeHandle)type.Implementation;
+        while (true)
+        {
+            if (!visited.Add(current)) return false;
+            var parent = reader.GetExportedType(current);
+            if (parent.Implementation.Kind != HandleKind.ExportedType) return parent.IsForwarder;
+            current = (ExportedTypeHandle)parent.Implementation;
+        }
+    }
+
     private static string ForwardedName(MetadataReader reader, ExportedTypeHandle handle)
     {
         var type = reader.GetExportedType(handle);
-        if (type.Implementation.Kind == HandleKind.ExportedType)
-            return ForwardedName(reader, (ExportedTypeHandle)type.Implementation) + "+" + reader.GetString(type.Name);
-        return PeMetadata.Qualified(reader.GetString(type.Namespace), reader.GetString(type.Name));
+        if (type.Implementation.Kind != HandleKind.ExportedType)
+            return PeMetadata.Qualified(reader.GetString(type.Namespace), reader.GetString(type.Name));
+        var parts = new List<string> { reader.GetString(type.Name) };
+        HashSet<ExportedTypeHandle> visited = [handle];
+        var current = (ExportedTypeHandle)type.Implementation;
+        while (true)
+        {
+            if (!visited.Add(current)) throw new BadImageFormatException("Cyclic ExportedType implementation chain.");
+            var parent = reader.GetExportedType(current);
+            if (parent.Implementation.Kind != HandleKind.ExportedType)
+            {
+                parts.Add(PeMetadata.Qualified(reader.GetString(parent.Namespace), reader.GetString(parent.Name)));
+                break;
+            }
+            parts.Add(reader.GetString(parent.Name));
+            current = (ExportedTypeHandle)parent.Implementation;
+        }
+        parts.Reverse();
+        return string.Join('+', parts);
     }
 
     private static string? Text(MetadataReader reader, StringHandle handle)
@@ -82,7 +115,14 @@ public static class AssemblyInspector
     {
         if (bytes.Length == 0) return null;
         // ECMA-335 strong-name tokens use the reversed final eight bytes of SHA-1.
-        if (isPublicKey) bytes = SHA1.HashData(bytes)[^8..].Reverse().ToArray();
+        if (isPublicKey)
+        {
+            Span<byte> hash = stackalloc byte[20];
+            SHA1.HashData(bytes, hash);
+            var token = hash[12..];
+            token.Reverse();
+            return Convert.ToHexStringLower(token);
+        }
         return Convert.ToHexStringLower(bytes);
     }
 }

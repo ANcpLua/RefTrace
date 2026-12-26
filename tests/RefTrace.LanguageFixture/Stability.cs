@@ -22,6 +22,9 @@ public sealed class Stable
     [Obsolete("Use Current instead.")]
     public void Old() { }
 
+    [Obsolete("Soft warning.", false)]
+    public void SoftOld() { }
+
     [Obsolete("Removed.\nSee the notes.", true)]
     public int Gone { get; set; }
 
@@ -38,6 +41,13 @@ public sealed class Stable
 
 // The compiler marks a ref struct [Obsolete(error: true)] for older compilers as well.
 public ref struct Window
+{
+    public int Value;
+}
+
+// A user-declared [Obsolete] on a ref struct must not be hidden by the compiler's [CompilerFeatureRequired] gate.
+[Obsolete("Use Window instead.")]
+public ref struct LegacyWindow
 {
     public int Value;
 }

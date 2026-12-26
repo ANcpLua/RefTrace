@@ -8,7 +8,7 @@ public static class SdkInspector
 {
     public static SdkReport Read(string directory)
     {
-        var fullPath = Path.GetFullPath(directory);
+        var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         if (!Directory.Exists(fullPath)) throw new InspectionException("directory-not-found", "SDK directory does not exist.", fullPath);
         if (!File.Exists(Path.Combine(fullPath, "dotnet.dll")) || !Directory.Exists(Path.Combine(fullPath, "Sdks")))
             throw new InspectionException("invalid-argument", "Expected a .NET SDK version directory containing dotnet.dll and Sdks/.");
