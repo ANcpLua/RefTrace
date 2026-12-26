@@ -117,5 +117,5 @@ public static partial class CliApplication
     internal static string DescribeMinimumPublishAge(PublishAgeSetting setting) => setting.SourceName is null
         ? $"Minimum publish age: not applicable; {setting.Source} is not an enabled package source in the NuGet configuration."
         : $"Minimum publish age for {setting.Source} (source '{setting.SourceName}'): {setting.MinimumHours} h"
-            + (setting.ExceptionPatterns.Count == 0 ? "." : $"; exceptions: {string.Join(", ", setting.ExceptionPatterns)}.");
+            + (setting.ExceptionPatterns.IsEmpty ? "." : $"; exceptions: {string.Join(", ", setting.ExceptionPatterns)}.");
 }

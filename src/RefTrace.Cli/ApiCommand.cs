@@ -102,11 +102,11 @@ internal sealed class PackageApiReader(PackageFeed feed, string source, string? 
         }
         if (assemblies.Count == 0)
             throw new InspectionException("unsupported-artifact", $"No DLL in the package's {contents.Framework} folder is a managed assembly.", file.Source);
-        return new(new(contents.Id, contents.Version, file.Source, contents.Sha256, contents.Framework, contents.Frameworks)
+        return new(new(contents.Id, contents.Version, file.Source, contents.Sha256, contents.Framework, [.. contents.Frameworks])
         {
             Published = file.Published,
             Listed = file.Listed
-        }, assemblies);
+        }, [.. assemblies]);
     }
 }
 
@@ -129,7 +129,7 @@ internal static class ApiMarkdown
             lines.AddRange(["", "## " + assembly.Path, "",
                 $"Assembly {assembly.Identity.Name}, Version={assembly.Identity.Version}"
                 + (assembly.InformationalVersion is null ? "" : $", informational version {assembly.InformationalVersion}")
-                + (assembly.IsReferenceAssembly ? ", reference assembly" : "") + $"; {Count(assembly.Types.Count, "type")}."
+                + (assembly.IsReferenceAssembly ? ", reference assembly" : "") + $"; {Count(assembly.Types.Length, "type")}."
                 + (assembly.ReferencedBy is null ? "" : $" Referenced through {assembly.ReferencedBy}; a condition there can select another copy.")]);
             foreach (var type in assembly.Types)
             {
@@ -153,7 +153,7 @@ internal static class ApiMarkdown
             "- Types: " + string.Join(", ", groups.Select(group => $"{report.Types.Count(type => type.Change == group.Item1).ToString(CultureInfo.InvariantCulture)} {group.Item1}")),
             "- A changed signature appears as one removed and one added member."
         ];
-        if (report.Types.Count == 0) lines.AddRange(["", "The declared public API of the two versions is the same in these framework folders."]);
+        if (report.Types.IsEmpty) lines.AddRange(["", "The declared public API of the two versions is the same in these framework folders."]);
         foreach (var (change, title) in groups)
         {
             var types = report.Types.Where(type => type.Change == change).ToArray();
@@ -181,7 +181,7 @@ internal static class ApiMarkdown
             + (package.Published is null ? "" : ", published " + package.Published)
             + (package.Listed == false ? ", unlisted" : "")
             + $", framework folder {package.Framework}"
-            + (package.Frameworks.Count > 1 ? $" (of {string.Join(", ", package.Frameworks)})" : "")
+            + (package.Frameworks.Length > 1 ? $" (of {string.Join(", ", package.Frameworks)})" : "")
             + ", SHA-256 " + package.Sha256;
 
     private static string Count(int count, string noun) => $"{count.ToString(CultureInfo.InvariantCulture)} {noun}{(count == 1 ? "" : "s")}";

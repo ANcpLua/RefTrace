@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.IO.Compression;
 using System.Net;
 using System.Text;
@@ -373,18 +374,18 @@ public sealed class PackageApiTests(TestContext context)
 
     private static ApiType Type(string name, string? baseType, params string[] signatures)
         => new(name, "class", [], baseType, [], signatures.Select(signature =>
-            new ApiMember(signature, "method", "public", false, "System.Void", [], [], [], signature)).ToArray());
+            new ApiMember(signature, "method", "public", false, "System.Void", [], [], [], signature)).ToImmutableArray());
 
     private static PackageAssembly Assembly(string name, params ApiType[] types)
-        => new("lib/net10.0/" + name + ".dll", new(name, "1.0.0.0", null, null), null, null, false, types);
+        => new("lib/net10.0/" + name + ".dll", new(name, "1.0.0.0", null, null), null, null, false, [.. types]);
 
     [TestMethod]
     public void Compare_ReportsOnlyWhatDiffers()
     {
-        var before = new[] { Assembly("A", Type("N.Same", null, "public System.Void M()"), Type("N.Gone", null, "public System.Void M()"),
-            Type("N.Members", null, "public System.Void Keep()", "public System.Void Old(System.Int32 value)"), Type("N.Base", "N.Same")) };
-        var after = new[] { Assembly("A", Type("N.Same", null, "public System.Void M()"), Type("N.New", null, "public System.Void M()"),
-            Type("N.Members", null, "public System.Void Keep()", "public System.Void Old(System.Int64 value)"), Type("N.Base", "N.New")) };
+        ImmutableArray<PackageAssembly> before = [Assembly("A", Type("N.Same", null, "public System.Void M()"), Type("N.Gone", null, "public System.Void M()"),
+            Type("N.Members", null, "public System.Void Keep()", "public System.Void Old(System.Int32 value)"), Type("N.Base", "N.Same"))];
+        ImmutableArray<PackageAssembly> after = [Assembly("A", Type("N.Same", null, "public System.Void M()"), Type("N.New", null, "public System.Void M()"),
+            Type("N.Members", null, "public System.Void Keep()", "public System.Void Old(System.Int64 value)"), Type("N.Base", "N.New"))];
 
         var changes = ApiComparison.Compare(before, after);
 

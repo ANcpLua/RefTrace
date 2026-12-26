@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+using System.Collections.Immutable;
 using System.Reflection.Metadata;
 
 namespace RefTrace.Metadata;
@@ -7,10 +7,10 @@ internal static class PeMetadata
 {
     public static string Qualified(string ns, string name) => ns.Length == 0 ? name : ns + "." + name;
 
-    public static IReadOnlyDictionary<string, string?> AssemblyProperties(MetadataReader reader)
+    public static ImmutableSortedDictionary<string, string?> AssemblyProperties(MetadataReader reader)
     {
         var names = new MetadataNames(reader);
-        SortedDictionary<string, string?> values = [with(StringComparer.Ordinal)];
+        var values = ImmutableSortedDictionary.CreateBuilder<string, string?>(StringComparer.Ordinal);
         foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
         {
             var attribute = reader.GetCustomAttribute(handle);
@@ -21,7 +21,7 @@ internal static class PeMetadata
             var value = blob.ReadSerializedString();
             if (key is not null) values[key] = value;
         }
-        return new ReadOnlyDictionary<string, string?>(values);
+        return values.ToImmutable();
     }
 
     // C# 15's updated memory-safety rules record their version on the module (2 for SDK 11.0.100).

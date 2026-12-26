@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Fprog;
 using RefTrace.Core;
 
 namespace RefTrace.Tests;
@@ -41,9 +42,9 @@ public sealed class AssetsInspectorTests
         CollectionAssert.AreEqual(new[]
         {
             "analyzers/dotnet/roslyn4.8/cs/Alpha.Analyzers.dll", "analyzers/dotnet/roslyn5.0/cs/Alpha.Analyzers.dll"
-        }, alpha.AnalyzerAssets!.ToArray());
+        }, alpha.AnalyzerAssets!.Value.ToArray());
         CollectionAssert.AreEqual(new[] { "ref/net10.0/Alpha.dll" }, alpha.CompileAssets.ToArray());
-        Assert.IsEmpty(graph.Nodes.Single(n => n.Id == "Beta").AnalyzerAssets!);
+        Assert.IsEmpty(graph.Nodes.Single(n => n.Id == "Beta").AnalyzerAssets!.Value);
     }
 
     [TestMethod]
@@ -57,7 +58,7 @@ public sealed class AssetsInspectorTests
         var analyzer = graph.Nodes.Single(n => n.Id == "Meziantou.Analyzer");
         Assert.IsEmpty(analyzer.CompileAssets);
         Assert.IsEmpty(analyzer.RuntimeAssets);
-        Assert.IsTrue(analyzer.AnalyzerAssets!.Any(path => path.StartsWith("analyzers/dotnet/", StringComparison.Ordinal)
+        Assert.IsTrue(analyzer.AnalyzerAssets!.Value.Any(path => path.StartsWith("analyzers/dotnet/", StringComparison.Ordinal)
             && path.EndsWith("/cs/Meziantou.Analyzer.dll", StringComparison.Ordinal)));
     }
 
@@ -138,7 +139,8 @@ public sealed class AssetsInspectorTests
         var graph = Fixtures.Read(json);
         Assert.HasCount(1, graph.Nodes);
         Assert.IsEmpty(graph.Edges);
-        Assert.IsTrue(GraphQueries.Check(graph, ["Anything"], []).Passed);
+        var check = GraphQueries.Check(graph, ["Anything"], [], ignoreProjectPathCase: false);
+        Assert.IsTrue(check is Ok<PolicyReport> { Value.Passed: true });
     }
 
     [TestMethod]

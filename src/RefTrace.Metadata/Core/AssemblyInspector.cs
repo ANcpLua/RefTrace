@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
@@ -44,9 +45,9 @@ public static class AssemblyInspector
             return new AssemblyIdentity(reader.GetString(reference.Name), reference.Version.ToString(),
                 Text(reader, reference.Culture), Token(reader.GetBlobBytes(reference.PublicKeyOrToken),
                     (reference.Flags & AssemblyFlags.PublicKey) != 0));
-        }).OrderBy(r => r.Name, StringComparer.Ordinal).ToArray();
+        }).OrderBy(r => r.Name, StringComparer.Ordinal).ToImmutableArray();
 
-        var types = typePattern is null ? [] : new ApiSurface(reader).Read(typePattern);
+        ImmutableArray<ApiType> types = typePattern is null ? [] : new ApiSurface(reader).Read(typePattern);
 
         return new AssemblyReport(sourcePath,
             new(reader.GetString(definition.Name), definition.Version.ToString(), Text(reader, definition.Culture),
@@ -58,11 +59,11 @@ public static class AssemblyInspector
             isReferenceAssembly, references, types)
         {
             ForwardedTypes = reader.ExportedTypes.Where(h => reader.GetExportedType(h).IsForwarder)
-                .Select(h => ForwardedName(reader, h)).Order(StringComparer.Ordinal).ToArray(),
+                .Select(h => ForwardedName(reader, h)).Order(StringComparer.Ordinal).ToImmutableArray(),
             AssemblyMetadata = PeMetadata.AssemblyProperties(reader),
             MemorySafetyRulesVersion = PeMetadata.MemorySafetyRulesVersion(reader),
             DebugDirectoryKinds = pe.ReadDebugDirectory().Select(entry => entry.Type.ToString())
-                .Distinct().Order(StringComparer.Ordinal).ToArray()
+                .Distinct().Order(StringComparer.Ordinal).ToImmutableArray()
         };
     }
 

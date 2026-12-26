@@ -180,7 +180,7 @@ public sealed class PublishAgePolicyTests(TestContext context)
         Assert.AreEqual("Minimum publish age for https://api.nuget.org/v3/index.json (source 'nuget.org'): 72 h; exceptions: Contoso.*, Example.Tools.",
             CliApplication.DescribeMinimumPublishAge(setting));
         Assert.AreEqual("Minimum publish age for https://api.nuget.org/v3/index.json (source 'nuget.org'): 72 h.",
-            CliApplication.DescribeMinimumPublishAge(setting with { ExceptionPatterns = [] }));
+            CliApplication.DescribeMinimumPublishAge(new PublishAgeSetting(setting.Source, setting.SourceName, setting.MinimumHours, [], setting.ConfigFiles)));
     }
 
     [TestMethod]

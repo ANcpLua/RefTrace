@@ -75,7 +75,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         return type.GetDeclaringType().IsNil ? own : own.Under(StabilityOf(type.GetDeclaringType()));
     }
 
-    public IReadOnlyList<ApiType> Read(string pattern)
+    public ImmutableArray<ApiType> Read(string pattern)
     {
         var result = new List<ApiType>();
         foreach (var handle in reader.TypeDefinitions)
@@ -100,8 +100,8 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             var closed = attributes["System.Runtime.CompilerServices.IsClosedTypeAttribute"].ToArray();
             var layout = Layout(type, kind, attributes["System.Runtime.InteropServices.ExtendedLayoutAttribute"].ToArray());
             result.Add(new(name, kind, Generics(type.GetGenericParameters(), context), baseType,
-                type.GetInterfaceImplementations().Select(h => Type(reader.GetInterfaceImplementation(h).Interface, context)).Order(StringComparer.Ordinal).ToArray(),
-                members.OrderBy(m => m.Kind, StringComparer.Ordinal).ThenBy(m => m.Signature, StringComparer.Ordinal).ToArray())
+                type.GetInterfaceImplementations().Select(h => Type(reader.GetInterfaceImplementation(h).Interface, context)).Order(StringComparer.Ordinal).ToImmutableArray(),
+                members.OrderBy(m => m.Kind, StringComparer.Ordinal).ThenBy(m => m.Signature, StringComparer.Ordinal).ToImmutableArray())
             {
                 Modifiers = Modifiers(type, kind, closed.Length != 0, attributes.Contains("System.Runtime.CompilerServices.IsReadOnlyAttribute"),
                     attributes.Contains(ByRefLikeAttribute)),
@@ -115,7 +115,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
                 ObsoleteIsError = stability.ObsoleteIsError
             });
         }
-        return result.OrderBy(t => t.Name, StringComparer.Ordinal).ToArray();
+        return result.OrderBy(t => t.Name, StringComparer.Ordinal).ToImmutableArray();
     }
 
     private List<ApiMember> Members(TypeDefinition type, Context typeContext, Func<CustomAttributeHandleCollection, Extension>? extensionOf,
@@ -259,7 +259,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
 
     // The compiler takes a [Union] type's cases from the static Create methods of a nested IUnionMembers
     // provider when there is one, otherwise from its public single-parameter constructors.
-    private IReadOnlyList<string> UnionCases(TypeDefinition type, Context typeContext)
+    private ImmutableArray<string> UnionCases(TypeDefinition type, Context typeContext)
     {
         var providerHandle = type.GetNestedTypes().FirstOrDefault(handle =>
         {
@@ -287,7 +287,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
                     && (method.Attributes & MethodAttributes.Static) != 0 && reader.StringComparer.Equals(method.Name, "Create"))
                 .Select(method => UnionFactoryCase(method, union, arity, context)).OfType<string>();
         }
-        return parameters.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        return parameters.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
     }
 
     private string? UnionFactoryCase(MethodDefinition method, TypeDefinitionHandle union, int arity, Context context)
@@ -351,7 +351,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         return definition.IsNil ? handle.Kind == HandleKind.ModuleDefinition && !handle.IsNil : handle == definition;
     }
 
-    private static IReadOnlyList<string> Modifiers(TypeDefinition type, string kind, bool closed, bool readOnly, bool byRefLike)
+    private static ImmutableArray<string> Modifiers(TypeDefinition type, string kind, bool closed, bool readOnly, bool byRefLike)
     {
         if (kind == "struct") return [.. readOnly ? new[] { "readonly" } : [], .. byRefLike ? new[] { "ref" } : []];
         if (kind != "class") return [];
@@ -360,17 +360,17 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         var isAbstract = (type.Attributes & TypeAttributes.Abstract) != 0;
         var isSealed = (type.Attributes & TypeAttributes.Sealed) != 0;
         if (isAbstract && isSealed) return ["static"];
-        var modifiers = new List<string>();
+        var modifiers = ImmutableArray.CreateBuilder<string>();
         if (isAbstract) modifiers.Add("abstract");
         if (isSealed) modifiers.Add("sealed");
-        return modifiers;
+        return modifiers.ToImmutable();
     }
 
-    private IReadOnlyList<string>? DerivedTypes(CustomAttribute closed)
+    private ImmutableArray<string>? DerivedTypes(CustomAttribute closed)
     {
         foreach (var argument in closed.DecodeValue(this).NamedArguments)
             if (argument is { Name: "DerivedTypes", Value: ImmutableArray<CustomAttributeTypedArgument<SignatureType>> types })
-                return types.Select(item => ((SignatureType)item.Value!).Text).Order(StringComparer.Ordinal).ToArray();
+                return types.Select(item => ((SignatureType)item.Value!).Text).Order(StringComparer.Ordinal).ToImmutableArray();
         return null;
     }
 
@@ -396,10 +396,10 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
     // .NET 11.0.0 refuses to load an extended-layout type (TypeLoadException, observed) when an instance
     // field is a reference, a byref, or a value type with auto layout, directly or nested, or when the
     // type is a ref struct. Fields of value types from other assemblies cannot be decided from here.
-    private IReadOnlyList<string> ExtendedLayoutNotes(TypeDefinition type, string layout, bool byRefLike)
+    private ImmutableArray<string> ExtendedLayoutNotes(TypeDefinition type, string layout, bool byRefLike)
     {
         var rejection = $"The runtime rejects such a type with {layout} layout when it loads it (TypeLoadException).";
-        var notes = new List<string>();
+        var notes = ImmutableArray.CreateBuilder<string>();
         if (byRefLike) notes.Add("The type is a ref struct. " + rejection);
         var context = new Context(Names(type.GetGenericParameters()), []);
         foreach (var field in type.GetFields().Select(reader.GetFieldDefinition).Where(f => (f.Attributes & FieldAttributes.Static) == 0))
@@ -412,7 +412,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
                 notes.Add($"{description}: {detail}, so whether the runtime accepts it with {layout} layout cannot be decided from this assembly's metadata. "
                     + "A reference, a byref or an auto-layout value type inside it makes the type fail to load.");
         }
-        return notes;
+        return notes.ToImmutable();
     }
 
     private (Content Content, string Detail) FieldContent(FieldDefinition field, TypeDefinition owner, HashSet<TypeDefinitionHandle> visiting)
@@ -487,21 +487,21 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             p.Declaration + (p.Report.DefaultValue is null ? p.Report.Optional ? " [optional]" : "" : " = " + p.Report.DefaultValue)));
         var suffix = kind is "method" or "constructor" ? "(" + parametersText + ")"
             : parameters.Count != 0 ? "[" + parametersText + "]" : "";
-        var constraints = string.Concat(generics.Where(g => g.Constraints.Count != 0)
+        var constraints = string.Concat(generics.Where(g => !g.Constraints.IsEmpty)
             .Select(g => " where " + g.Name + " : " + string.Join(", ", g.Constraints)));
         // A final virtual method (an implicit interface implementation, for example) cannot be overridden.
         var modifiers = flags.Any(f => (f & MethodAttributes.Abstract) != 0) ? "abstract "
             : flags.Any(f => (f & MethodAttributes.Virtual) != 0 && (f & MethodAttributes.Final) == 0) ? "virtual " : "";
         var signature = $"{ExtensionText(extension)}{accessibility} {(isStatic ? "static " : "")}{(requiresUnsafe == true ? "unsafe " : "")}{modifiers}{type} {name}{genericText}{suffix}"
             + (accessors.Count == 0 ? "" : " { " + string.Join("; ", accessors) + "; }") + constraints;
-        return new(name, kind, accessibility, isStatic, type, parameters.Select(p => p.Report).ToArray(), generics, accessors, signature)
+        return new(name, kind, accessibility, isStatic, type, parameters.Select(p => p.Report).ToImmutableArray(), [.. generics], [.. accessors], signature)
         {
             RequiresUnsafe = requiresUnsafe,
             Experimental = stability.Experimental,
             Obsolete = stability.Obsolete,
             ObsoleteIsError = stability.ObsoleteIsError,
             Receiver = extension?.Receiver?.Report,
-            ExtensionGenericParameters = extension?.GenericParameters is { Count: > 0 } blockGenerics ? blockGenerics : null
+            ExtensionGenericParameters = extension?.GenericParameters is { Count: > 0 } blockGenerics ? [.. blockGenerics] : null
         };
     }
 
@@ -513,7 +513,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         var generics = extension.GenericParameters;
         return "extension" + (generics.Count == 0 ? "" : "<" + string.Join(", ", generics.Select(g => g.Name)) + ">")
             + "(" + receiver.Declaration + ")"
-            + string.Concat(generics.Where(g => g.Constraints.Count != 0).Select(g => " where " + g.Name + " : " + string.Join(", ", g.Constraints))) + " ";
+            + string.Concat(generics.Where(g => !g.Constraints.IsEmpty).Select(g => " where " + g.Name + " : " + string.Join(", ", g.Constraints))) + " ";
     }
 
     private IReadOnlyList<DeclaredParameter> Parameters(ImmutableArray<SignatureType> types, ParameterHandleCollection handles, string? unnamed = null)
@@ -541,17 +541,17 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
     private string[] Names(GenericParameterHandleCollection handles)
         => handles.Select(h => reader.GetString(reader.GetGenericParameter(h).Name)).ToArray();
 
-    private IReadOnlyList<ApiGenericParameter> Generics(GenericParameterHandleCollection handles, Context context)
+    private ImmutableArray<ApiGenericParameter> Generics(GenericParameterHandleCollection handles, Context context)
         => handles.Select(handle =>
         {
             var parameter = reader.GetGenericParameter(handle);
-            var constraints = new List<string>();
+            var constraints = ImmutableArray.CreateBuilder<string>();
             if ((parameter.Attributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0) constraints.Add("class");
             if ((parameter.Attributes & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0) constraints.Add("struct");
             constraints.AddRange(parameter.GetConstraints().Select(h => Type(reader.GetGenericParameterConstraint(h).Type, context)));
             if ((parameter.Attributes & GenericParameterAttributes.DefaultConstructorConstraint) != 0) constraints.Add("new()");
-            return new ApiGenericParameter(reader.GetString(parameter.Name), constraints);
-        }).ToArray();
+            return new ApiGenericParameter(reader.GetString(parameter.Name), constraints.ToImmutable());
+        }).ToImmutableArray();
 
     private void AddAccessor(List<string> result, MethodDefinitionHandle handle, string name, Context context)
     {

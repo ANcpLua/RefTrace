@@ -1,3 +1,4 @@
+using Fprog;
 using RefTrace.Core;
 
 namespace RefTrace.Tests;
@@ -5,6 +6,28 @@ namespace RefTrace.Tests;
 [TestClass]
 public sealed class GraphQueriesTests
 {
+    private static PolicyReport CheckOk(
+        DependencyGraph graph,
+        string[] forbiddenPackages,
+        string[] forbiddenProjects,
+        bool ignoreProjectPathCase = false) =>
+        GraphQueries.Check(graph, [.. forbiddenPackages], [.. forbiddenProjects], ignoreProjectPathCase) switch
+        {
+            Ok<PolicyReport> ok => ok.Value,
+            Error<PolicyFailure> failure => throw new AssertFailedException($"{failure.Reason.Code}: {failure.Reason.Message}"),
+        };
+
+    private static PolicyFailure CheckError(
+        DependencyGraph graph,
+        string[] forbiddenPackages,
+        string[] forbiddenProjects,
+        bool ignoreProjectPathCase = false) =>
+        GraphQueries.Check(graph, [.. forbiddenPackages], [.. forbiddenProjects], ignoreProjectPathCase) switch
+        {
+            Error<PolicyFailure> failure => failure.Reason,
+            Ok<PolicyReport> => throw new AssertFailedException("Expected PolicyFailure, got Ok."),
+        };
+
     [TestMethod]
     public void Explain_TransitiveDependency_ReturnsCompleteCaseInsensitivePath()
     {
@@ -16,13 +39,12 @@ public sealed class GraphQueriesTests
     [TestMethod]
     public void Explain_CycleAndShorterRoute_TerminatesWithShortestPath()
     {
-        var graph = Fixtures.Read();
-        graph = graph with { Edges =
-        [
-            .. graph.Edges,
-            new DependencyEdge("Beta", "Alpha", "2.0.0"),
-            new DependencyEdge(graph.RootId, "Beta", "3.0.0")
-        ] };
+        var baseGraph = Fixtures.Read();
+        var graph = new DependencyGraph(
+            baseGraph.SourcePath, baseGraph.ProjectPath, baseGraph.Target, baseGraph.Framework, baseGraph.RuntimeIdentifier,
+            baseGraph.RootId, baseGraph.Nodes,
+            [.. baseGraph.Edges, new DependencyEdge("Beta", "Alpha", "2.0.0"), new DependencyEdge(baseGraph.RootId, "Beta", "3.0.0")],
+            baseGraph.UnresolvedDeclarations) { AnalyzerAssetsRecorded = baseGraph.AnalyzerAssetsRecorded };
         var trace = GraphQueries.Explain(graph, "Beta");
         string[] expected = ["$project", "Beta"];
         CollectionAssert.AreEqual(expected, trace.Path.Select(n => n.Id).ToArray());
@@ -39,7 +61,7 @@ public sealed class GraphQueriesTests
     [TestMethod]
     public void Check_ForbiddenTransitivePackage_ReturnsViolationAndEvidencePath()
     {
-        var report = GraphQueries.Check(Fixtures.Read(), ["be*"], []);
+        var report = CheckOk(Fixtures.Read(), ["be*"], []);
         Assert.IsFalse(report.Passed);
         Assert.HasCount(1, report.Violations);
         Assert.AreEqual("Beta", report.Violations[0].Dependency.Id);
@@ -49,18 +71,21 @@ public sealed class GraphQueriesTests
     [TestMethod]
     public void Check_OverlappingRulesKeepEachMatchAndItsDeterministicShortestPath()
     {
-        var graph = Fixtures.Read();
-        var root = graph.Nodes.Single(n => n.Id == graph.RootId);
-        var alpha = graph.Nodes.Single(n => n.Id == "Alpha");
-        var beta = graph.Nodes.Single(n => n.Id == "Beta");
-        graph = graph with
-        {
-            Nodes = [root, alpha, beta, alpha with { Id = "Isolated" }, alpha with { Id = "Zeta" }],
-            Edges = [new(root.Id, "Zeta", ""), new(root.Id, "Alpha", ""), new("Zeta", "Beta", ""),
-                new("ALPHA", "beta", ""), new("Beta", "Alpha", "")]
-        };
+        var baseGraph = Fixtures.Read();
+        var root = baseGraph.Nodes.Single(n => n.Id == baseGraph.RootId);
+        var alpha = baseGraph.Nodes.Single(n => n.Id == "Alpha");
+        var beta = baseGraph.Nodes.Single(n => n.Id == "Beta");
+        var isolated = new DependencyNode("Isolated", alpha.Version, alpha.Kind, alpha.ProjectPath, alpha.CompileAssets, alpha.RuntimeAssets, alpha.AnalyzerAssets);
+        var zeta = new DependencyNode("Zeta", alpha.Version, alpha.Kind, alpha.ProjectPath, alpha.CompileAssets, alpha.RuntimeAssets, alpha.AnalyzerAssets);
+        var graph = new DependencyGraph(
+            baseGraph.SourcePath, baseGraph.ProjectPath, baseGraph.Target, baseGraph.Framework, baseGraph.RuntimeIdentifier,
+            baseGraph.RootId,
+            [root, alpha, beta, isolated, zeta],
+            [new(root.Id, "Zeta", ""), new(root.Id, "Alpha", ""), new("Zeta", "Beta", ""),
+                new("ALPHA", "beta", ""), new("Beta", "Alpha", "")],
+            baseGraph.UnresolvedDeclarations) { AnalyzerAssetsRecorded = baseGraph.AnalyzerAssetsRecorded };
 
-        var report = GraphQueries.Check(graph, ["*", "b*"], []);
+        var report = CheckOk(graph, ["*", "b*"], []);
 
         Assert.AreSequenceEqual(
             [("Alpha", "*", "$project/Alpha"), ("Beta", "*", "$project/Alpha/Beta"),
@@ -71,15 +96,26 @@ public sealed class GraphQueriesTests
     [TestMethod]
     public void Check_ForbiddenProjectPath_MatchesRecordedProject()
     {
-        var report = GraphQueries.Check(Fixtures.Read(), [], ["*/App.Core.csproj"]);
+        var report = CheckOk(Fixtures.Read(), [], ["*/App.Core.csproj"]);
         Assert.IsFalse(report.Passed);
         Assert.AreEqual("App.Core", report.Violations.Single().Dependency.Id);
     }
 
     [TestMethod]
+    public void Check_ProjectPathCaseSensitivityFollowsExplicitFlag()
+    {
+        var graph = Fixtures.Read();
+        var caseInsensitive = CheckOk(graph, [], ["*/app.core.csproj"], ignoreProjectPathCase: true);
+        var caseSensitive = CheckOk(graph, [], ["*/app.core.csproj"], ignoreProjectPathCase: false);
+        Assert.IsFalse(caseInsensitive.Passed);
+        Assert.AreEqual("App.Core", caseInsensitive.Violations.Single().Dependency.Id);
+        Assert.IsTrue(caseSensitive.Passed);
+    }
+
+    [TestMethod]
     public void Check_AllowedGraph_PassesWithoutViolations()
     {
-        var report = GraphQueries.Check(Fixtures.Read(), ["Other.*"], ["*.Tests.csproj"]);
+        var report = CheckOk(Fixtures.Read(), ["Other.*"], ["*.Tests.csproj"]);
         Assert.IsTrue(report.Passed);
         Assert.IsEmpty(report.Violations);
     }
@@ -87,9 +123,12 @@ public sealed class GraphQueriesTests
     [TestMethod]
     public void Check_MissingRulesOrUncertainDirectDependencies_RefusesSuccess()
     {
-        Assert.ThrowsExactly<InspectionException>(() => GraphQueries.Check(Fixtures.Read(), [], []));
-        var graph = Fixtures.Read() with { UnresolvedDeclarations = ["Pruned >= 1.0.0"] };
-        Assert.ThrowsExactly<InspectionException>(() => GraphQueries.Check(graph, ["Pruned"], []));
+        Assert.AreEqual("invalid-argument", CheckError(Fixtures.Read(), [], []).Code);
+        var baseGraph = Fixtures.Read();
+        var graph = new DependencyGraph(
+            baseGraph.SourcePath, baseGraph.ProjectPath, baseGraph.Target, baseGraph.Framework, baseGraph.RuntimeIdentifier,
+            baseGraph.RootId, baseGraph.Nodes, baseGraph.Edges, ["Pruned >= 1.0.0"]) { AnalyzerAssetsRecorded = baseGraph.AnalyzerAssetsRecorded };
+        Assert.AreEqual("inconclusive-policy", CheckError(graph, ["Pruned"], []).Code);
     }
 
     [TestMethod]
@@ -97,8 +136,8 @@ public sealed class GraphQueriesTests
     {
         var json = Fixtures.Modify(j => j["targets"]!["net10.0"]!.AsObject().Remove("Beta/3.0.0"));
         var graph = Fixtures.Read(json);
-        Assert.ThrowsExactly<InspectionException>(() => GraphQueries.Check(graph, ["Beta"], []));
-        var unrelated = GraphQueries.Check(graph, ["Other.*"], []);
+        Assert.AreEqual("inconclusive-policy", CheckError(graph, ["Beta"], []).Code);
+        var unrelated = CheckOk(graph, ["Other.*"], []);
         CollectionAssert.AreEqual(new[] { "Beta" }, unrelated.UnresolvedDependencies.ToArray());
     }
 }

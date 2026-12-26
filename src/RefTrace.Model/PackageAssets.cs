@@ -1,23 +1,43 @@
+using System.Collections.Immutable;
+
 namespace RefTrace.Core;
 
-// Detailed per-package asset metadata extracted from one target of project.assets.json.
-// Placeholder entries (`_._`) are filtered out so empty NuGet sentinel files never mask unused packages.
-public sealed record PackageAssetInfo(
-    string Id,
-    string Version,
-    string? LibraryPath,
-    IReadOnlyList<string> CompileAssets,
-    IReadOnlyList<string> RuntimeAssets,
-    IReadOnlyList<string> AnalyzerAssets,
-    IReadOnlyList<string> PackageAnalyzerFiles,
-    IReadOnlyList<string> BuildAssets,
-    IReadOnlyList<string> BuildMultiTargetingAssets,
-    IReadOnlyList<string> RuntimeTargetAssets,
-    IReadOnlyList<string> NativeAssets,
-    IReadOnlyList<string> ContentFiles);
+[Fprog.FunctionalCore]
+public sealed class PackageAssetInfo(
+    string id,
+    string version,
+    string? libraryPath,
+    ImmutableArray<string> compileAssets,
+    ImmutableArray<string> runtimeAssets,
+    ImmutableArray<string> analyzerAssets,
+    ImmutableArray<string> packageAnalyzerFiles,
+    ImmutableArray<string> buildAssets,
+    ImmutableArray<string> buildMultiTargetingAssets,
+    ImmutableArray<string> runtimeTargetAssets,
+    ImmutableArray<string> nativeAssets,
+    ImmutableArray<string> contentFiles)
+{
+    public string Id { get; } = id;
+    public string Version { get; } = version;
+    public string? LibraryPath { get; } = libraryPath;
+    public ImmutableArray<string> CompileAssets { get; } = compileAssets;
+    public ImmutableArray<string> RuntimeAssets { get; } = runtimeAssets;
+    public ImmutableArray<string> AnalyzerAssets { get; } = analyzerAssets;
+    public ImmutableArray<string> PackageAnalyzerFiles { get; } = packageAnalyzerFiles;
+    public ImmutableArray<string> BuildAssets { get; } = buildAssets;
+    public ImmutableArray<string> BuildMultiTargetingAssets { get; } = buildMultiTargetingAssets;
+    public ImmutableArray<string> RuntimeTargetAssets { get; } = runtimeTargetAssets;
+    public ImmutableArray<string> NativeAssets { get; } = nativeAssets;
+    public ImmutableArray<string> ContentFiles { get; } = contentFiles;
+}
 
-// Full restore evidence for one target: the dependency graph plus NuGet package folders and non-placeholder asset lists.
-public sealed record TargetAssetsSnapshot(
-    DependencyGraph Graph,
-    IReadOnlyList<string> PackageFolders,
-    IReadOnlyDictionary<string, PackageAssetInfo> Packages);
+[Fprog.FunctionalCore]
+public sealed class TargetAssetsSnapshot(
+    DependencyGraph graph,
+    ImmutableArray<string> packageFolders,
+    ImmutableDictionary<string, PackageAssetInfo> packages)
+{
+    public DependencyGraph Graph { get; } = graph;
+    public ImmutableArray<string> PackageFolders { get; } = packageFolders;
+    public ImmutableDictionary<string, PackageAssetInfo> Packages { get; } = packages;
+}

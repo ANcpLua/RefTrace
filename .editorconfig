@@ -51,3 +51,8 @@ dotnet_diagnostic.MA0004.severity = none
 [tests/**.cs]
 dotnet_diagnostic.MA0004.severity = none
 dotnet_diagnostic.MA0032.severity = none
+
+[src/RefTrace.Model/*.cs]
+dotnet_analyzer_diagnostic.category-Unions.severity = error
+# FileSystemName.MatchesSimpleExpression matches two strings in memory without touching the filesystem.
+fprog_pure_apis = System.IO.Enumeration.FileSystemName
