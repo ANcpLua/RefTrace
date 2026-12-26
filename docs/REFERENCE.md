@@ -50,6 +50,7 @@ ref aot publish path/to/App.csproj --rid osx-arm64 --framework net10.0 --output 
 ref warnings path/to/App.slnx
 ref warnings --files src/App/Program.cs --json
 ref warnings --gate -c Release
+ref warnings --gate -c Release --rider-only
 ref outdated path/to/App.slnx --json
 ref cleanup src/App/Program.cs --solution path/to/App.slnx
 ref suppressions path/to/App.slnx --gate -c Release
@@ -171,8 +172,9 @@ Writing to what the method made is no effect, so filling a local list and return
   Interfaces and base types of .NET itself (`IDisposable`, `IEnumerable<T>`, `object`) are followed only from a
   receiver whose type is known, and a call with more than 32 possible targets is not followed: either would tie every
   caller to every implementation.
-- **Culture.** `d.ToString()` and `$"{d}"` count for `double`, `float`, `decimal` and dates, not for integers, whose
-  negative sign alone depends on the culture, nor with a culture passed or a round-trip format such as `O`. With
+- **Culture.** `d.ToString()` and `$"{d}"` count for `double`, `float`, `Half`, `decimal` and dates, not for integers, whose
+  negative sign alone depends on the culture, nor with a culture passed or a round-trip format (`O`/`o`, `R`/`r`, `s`,
+  or `u`) on `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly` (or their `Nullable<T>` wrappers). With
   `System.Globalization.Invariant` in the application's `.runtimeconfig.json` beside a scanned DLL, nothing depends on
   the culture.
 - **Code outside the scan** is known by a catalogue of names. A method that returns nothing is taken to change what it
@@ -182,8 +184,8 @@ Writing to what the method made is no effect, so filling a local list and return
 `--pure` forbids every category and `--forbid <category>` (repeatable) one, for the methods that `--type` (repeatable)
 and `--method` select; a glob that selects nothing is exit 2, so that a misspelled gate can't pass. Run `--pure` and
 `--forbid` against a Release build: Debug builds keep compiler temporaries that can make null-guard analysis stricter,
-and `ref effects` prints a note on `stderr` (without changing the exit code) whenever a scanned assembly carries
-`DebuggableAttribute` with `DisableOptimizations`. Each violation is one line in the
+and when `--pure` or `--forbid` is set `ref effects` prints a note on `stderr` (without changing the exit code)
+whenever a scanned assembly carries `DebuggableAttribute` with `DisableOptimizations`. Each violation is one line in the
 format MSBuild reads as an error, with file and line from the PDB beside or inside the DLL, or the DLL's path without one:
 
 ```text
@@ -355,7 +357,7 @@ its folder can ignore `.editorconfig` sections.
   engine judges"). For a project run alone with a configuration, jb's environment carries `Configuration`
   as well, see there.
 * **The solution's own outputs.** Before either engine starts, `warnings` runs `dotnet restore
-  -p:NuGetAudit=false` on the solution and then `dotnet build --no-restore` in place, in the selected
+  -p:NuGetAudit=false` (plus `-p:Configuration=<config>` when `-c` is set) on the solution and then `dotnet build --no-restore` in place, in the selected
   configuration and with no other property, so the outputs are the ones the repository's own build leaves.
   Rider reads each project's packages from the restore in the project's own `obj` folder, a source generator
   that is a project of the solution from that project's output, and generated code from `obj`; a build can read
@@ -389,8 +391,10 @@ its folder can ignore `.editorconfig` sections.
   after it the solution's own build restored again and failed at the restore warning as before (measured with
   NU1510 the same day).
 * **jb's cache.** jb keeps its caches in a folder per jb version and solution, which makes later runs
-  faster: `<cache>/inspectcode/<jb version>/<solution name>-<hash>`, with a file of that name ending in
-  `.rules` beside it, which holds the state of the rule inputs the cache belongs to. `<cache>` is the folder
+  faster: `<cache>/inspectcode/<jb version>/<solution name>-<hash>`, with `.rules` and `.lock` files of that
+  name beside it. The `.rules` file holds the state of the rule inputs the cache belongs to; the `.lock` file
+  serializes concurrent `ref warnings` runs on the same solution (default wait: 1 hour, else
+  `cache-lock-timeout` and exit 2). `<cache>` is the folder
   that the environment variable `REFTRACE_CACHE` names, else the user's cache folder named under "The build".
   `<jb version>` is the pinned version, or `global` for the `jb` on `PATH`. `<solution name>` is the file name
   of the solution or project without its extension, and `<hash>` the first 16 hex digits of the SHA-256 of
@@ -729,7 +733,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   the warnings that `NoWarn` silenced are reported as warnings, and the logger has the ones MSBuild and NuGet raise.
   IDs that MSBuild and the SDK raise before the build can empty `NoWarn` (MSB, NETSDK) are not measured:
   `Microsoft.Common.CurrentVersion.targets` copies `NoWarn` into `MSBuildWarningsAsMessages` before the file is
-  imported; nor are NuGet's audit IDs NU1900 to NU1904, because the build runs without `NuGetAudit`. A
+  imported; nor are NuGet's audit IDs matching the `NU190` prefix (`NU1900`–`NU1909`, including `NU1900`–`NU1904`),
+  because the build runs without `NuGetAudit`. A
   `NoWarn` entry whose ID no project of the build has in its `NoWarn` (a `Condition` that does not hold, a
   project the solution does not build, a file only a package's consumers import) is not measured: it silences
   nothing here and can silence something elsewhere. Emptying `NoWarn` fails the build where a rule file
@@ -819,12 +824,13 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   base of `HEAD` with it, the files that differ from the merge base with rename detection, and the files Git does
   not track yet anywhere in the repository. For each such file that holds a suppression today, it reads the file
   at the merge base, under its old name for a renamed one, with the same readers. A suppression counts by its form,
-  file and ID, and for a rule key its section, for an accepted line its version: adding an ID to a `#pragma` line
+  file and ID, and for a rule key its section, for an accepted line its package and version: adding an ID to a `#pragma` line
   makes only that ID new, and a moved file brings its suppressions along. Where there are more of one than at the
   merge base, the ones on lines that `git diff -U0` shows as added are `added`; one whose annotation is new or
   changed is `reason`. New ones are listed first and marked `new`; they fail only by their class. The Git settings
   that change paths or diff headers (`diff.relative`, `diff.noprefix`, `diff.mnemonicPrefix`) are set to their
-  defaults for these calls. Without Git, without a default branch or without a merge base, as in a shallow clone
+  default (`false`), and `core.quotePath` is explicitly set to `false` (disabling Git's default `true` octal quoting
+  of non-ASCII paths) for these calls. Without Git, without a default branch or without a merge base, as in a shallow clone
   that `actions/checkout` makes by default, the header says that nothing was compared, and the rest of the report
   is as it would be.
 * **Scope.** For a `fixable`, `refactor`, `unavoidable` or `fixture` suppression that silences something, `SuppressionScope`
@@ -1077,7 +1083,7 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `project-not-found`, `invalid-solution`, `ambiguous-project`, `ambiguous-target`, `target-not-found`,
 `restore-required`, `build-required`, `mismatched-assets`, `unreadable-source`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
-`package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`,
+`package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`, `cache-lock-timeout`,
 `invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
 `access-denied`, `io-error`, `timeout` and `cancelled`. Absolute paths are machine-specific.
 
@@ -1139,6 +1145,8 @@ Layout:
   `Microsoft.Build.Framework` without shipping it. The tool reads two constants from it and never loads it.
 * `RefTrace.Cli`: command parsing, Spectre.Console presentation and exit-code mapping.
 * `RefTrace.Tests`: reader, graph, policy, metadata and CLI tests using MSTest with native MTP.
+* `RefTrace.EffectsFixture`: C# constructs whose IL `ref effects` tests read.
+* `RefTrace.EffectsSinceFixture`: `Old` and `New` assemblies for `ref effects --since` tests.
 * `RefTrace.RuntimeFixture`: a controlled child process for live-observation integration tests.
 * `RefTrace.AnalyzerAssetsFixture`: a project that restores with `RestoreEnableAnalyzerAssets`.
 * `RefTrace.LanguageFixture`: C# 15 and .NET 11 constructs whose metadata the tests read.

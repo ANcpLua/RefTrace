@@ -56,8 +56,13 @@ retrieval times are retained so a cache hit is not presented as a new fetch.
 | Configured source files at the nuspec commit, or at a configured release tag | Exact upstream files requested in the probe configuration |
 
 Full reviews collect package evidence for direct dependencies and changed transitive
-candidates. Unchanged transitives retain catalog evidence. Reference assemblies are
-preferred, then the newest supported library target. Each selected asset and framework
+candidates. Unchanged transitives retain catalog evidence. For API signature inspection
+(`ref assembly --type '*'`), reference assemblies (`ref/`) are preferred, then the newest
+supported library target (`lib/`). For ILSpy decompilation of configured `types` on the package's
+main DLL (`<package>.dll` only, `tooling/reftrace_audit/inspect.py`), the newest
+supported `lib/` implementation DLL is preferred (`implementation_assembly` in
+`tooling/reftrace_audit/nuget.py`), falling back to the selected `ref/` DLL only when no
+matching `lib/` DLL exists. Each selected asset and framework
 is recorded. A signature difference is evidence to review, not a binary/source compatibility
 verdict. Inherited members, nullable/custom-attribute semantics and all target frameworks
 are not expanded by the signature comparison.
