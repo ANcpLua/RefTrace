@@ -1095,7 +1095,8 @@ enabled via `Directory.Build.props` and `ANcpLua.NET.Sdk`), runs the .NET and Py
 judges Rider's warnings with `ref warnings RefTrace.slnx --gate -c Release --rider-only` built
 from the working tree, which runs the version of jb pinned in `dotnet-tools.json` without repeating
 the separate build, and holds `RefTrace.Model` to `effects --pure` with the tool it just built
-(`make purity`; CI does the same after its build on all three systems). `make warnings` runs `build`,
+(`make purity`, which also fails when a tracked `*.cs` file holds `"FP0901`; CI does the same after its
+build on all three systems). `make warnings` runs `build`,
 `tools`, and that step on its own, from a copy of the tool in `artifacts/warnings-tool`, because the command's build in place writes to the folder
 the tool is built in. Linux CI runs `make warnings` in a parallel `warnings` job whenever code,
 build, or tooling files change. Up to 0.18.0 the gate ran `jb inspectcode` itself with
@@ -1180,7 +1181,7 @@ RefTrace is not a vulnerability scanner; a passed dependency policy is not a sec
 
 ```sh
 dotnet pack src/RefTrace.Cli/RefTrace.Cli.csproj -c Release -o artifacts/packages
-dotnet tool install RefTrace --version 0.20.0 --source ./artifacts/packages --tool-path ./artifacts/tools
+dotnet tool install RefTrace --version <version> --source ./artifacts/packages --tool-path ./artifacts/tools
 ./artifacts/tools/ref --help
 ```
 
