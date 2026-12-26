@@ -22,9 +22,11 @@ When a fact here changes, change it in both files.
 
 ## Gate
 
-- `make check`: the Release build, the .NET tests, the Python tooling tests (`uv`) and `make warnings`, which
+- `make check`: the Release build, the .NET tests, the Python tooling tests (`uv`), `make warnings`, which
   restores the tools (`dotnet tool restore`) and runs `ref warnings RefTrace.slnx --gate -c Release
-  --rider-only` on the working tree from a copy in `artifacts/warnings-tool`. On this Mac run it as `heavy make check`: heavy steps take turns in two slots,
+  --rider-only` on the working tree from a copy in `artifacts/warnings-tool`, and `make purity`, which runs the
+  tool it just built, `effects RefTrace.Model.dll --pure`, and fails when a file suppresses FP0901 by its quoted ID.
+  On this Mac run it as `heavy make check`: heavy steps take turns in two slots,
   and exit 75 means try again. A test run that makes no progress for five minutes names the tests still
   running and ends (`tests/RefTrace.Tests/testconfig.json`).
 - Warnings are errors in every configuration. `Directory.Build.props` names `ANcpLua.NET.Sdk`, `global.json`
