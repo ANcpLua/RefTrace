@@ -179,6 +179,8 @@ internal static class TerminalRenderer
                 foreach (var annotation in assessment.Annotations.Take(40))
                     annotations.AddRow(Text(annotation.Owner), Text(annotation.Attribute));
                 if (assessment.Annotations.Count != 0) console.Write(annotations);
+                if (assessment.Annotations.Count > 40)
+                    Note(console, $"Showing 40 of {assessment.Annotations.Count} compatibility annotations; use --json for all.");
                 Reflection(console, assessment.Reflection);
                 break;
             case AotPublishReport audit:
