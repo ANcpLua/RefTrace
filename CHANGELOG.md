@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.26.2
+
+* **`ref effects` and `ref reflection` soundness:**
+  * Reports explicit blocking waits (`Task.Wait`/`WaitAll`/`WaitAny`, `Task<T>.Result`, `ValueTask<T>.Result`) as
+    `sync-over-async` even inside `async` state-machine `MoveNext` bodies while continuing to skip compiler-emitted
+    awaiter `GetResult()` calls (#111).
+  * Checks return types on `System.Convert.ToDouble`/`ToSingle`/`ToDecimal`/`ToDateTime(..., null)` and checks
+    `MayBeNull` on `IFormatProvider` arguments in interpolated string handler constructors (#111).
+  * Preserves `string[]` array covariance with `object[]` and interface arrays in `TypeRelations.ExcludesElement`,
+    reports receiver mutation on `Stream.CopyTo`/`CopyToAsync`, reports `Span<T>` destination mutations across
+    `MemoryExtensions` (`ToLower`/`ToUpper`/`Invariant`, 4/5-arg `Replace`, 2-span `Sort`, `TryWrite`, `Split`/`SplitAny`)
+    and `MemoryMarshal.Write`/`TryWrite`, and tracks `ldloca`/`ldarga` `out`/`ref` variables in `finally` `ResumeAfter` (#111).
+  * Fixes `ReflectionInspector.Classify` for `AssemblyLoadContext.LoadFromNativeImagePath` (previously misspelled
+    `LoadFromNativeImage`) and adds `LoadFromAssemblyName` (#111).
+* **`ref suppressions`, `ref warnings`, `ref cleanup`, and `ref unused`:**
+  * Handles named constructor arguments (`category:`, `checkId:`) and 0-arg `[SuppressMessage()]` without
+    `IndexOutOfRangeException`, decodes `\u`/`\U`/`\x` string escapes in `CSharpText`, and tracks preprocessor branch
+    paths so a conditional `#pragma warning restore` does not terminate an outer disable (#111).
+  * Fixes `.editorconfig` globs (`**/` matching zero directories, nested `{...}`, backslash escapes, leading `]` in
+    `[...]`), tab-delimited inline comments, `is_global = false` overrides, single-line item trailing comments, and
+    case-insensitive MSBuild `NoWarn` tags (#111).
+  * Opens `.slnx` via `File.OpenRead` stream so `#` and `%` in paths work, includes `.fsproj`/`.vbproj` in inventory,
+    XML-escapes `MeasuringTargets` paths, preserves mirrored ancestor global rule files in `--measure` `lostSet`, skips
+    still-suppressed copy results in `FromCopy`, matches `// ReSharper disable all` case-insensitively, and normalizes
+    rooted external project paths in `FromBuild` (#111).
+  * Detects custom-named/case-insensitive `.globalconfig`/`.editorconfig` in `SuppressionBaseline`, uses a `diff --git`
+    header state machine so `++ count;` cannot corrupt diff hunks, scopes basename move heuristics to untracked files,
+    includes `Package` in `accepted-warnings.json` identity, validates `IssueTrackers` `state`/`resolved` strictly with
+    trimmed tokens and `FormatException` wrapping, and reuses the open `PEReader` in `AssemblyUsageInspector` (#110).
+  * Detects stray deletions of clean tracked files in `CleanupInspector`, preserves distinct same-line build findings in
+    `DiagnosticRows.Join`, upgrades `warning` to `error` on duplicate `BuildEvents` keys, and matches enclosing
+    namespaces and `<alias>::` qualifiers in `ConditionalAttributeScanner` (#111).
+* **`ref api`, CLI, and package audit tooling:**
+  * Computes repeated type names across `before ∪ after` with multiset signature differencing in `ApiComparison.Compare`,
+    discloses `>40` truncation across `TerminalRenderer` tables (`Aot`, `ForwardedTypes`, `Layers.Cycles`, `Shapes`),
+    skips preceding option values in `ApiVersionAsOption`, and requires `.nupkg` or a path separator in
+    `PackageApiReader.IsFile` (#110, #111).
+  * Prevents infinite loops on non-normalized unlisted NuGet versions in `reftrace_audit`, decompiles `lib/`
+    implementations instead of `ref/` stubs, includes `[Obsolete]`/`[Experimental]` in `.api-diff.json`, falls back to
+    `sourceRelease` on non-canonical GitHub nuspec URLs, and ignores orphaned cache entries missing `.json` receipts (#111).
+
 ## 0.26.1
 
 * **`ref shapes`:**
