@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.25.1
+
+* **`ref effects`:**
+  * Tracks `MayBeNull` across variables and stack values with branch-sensitive null refinement (`brtrue`/`brfalse`,
+    `dup; brtrue`, `beq`/`bne.un`, `ceq`/`cgt.un`, plus invalidation on reassignment/`ldloca` and propagation into
+    `catch`/`finally` handlers). Conditional null format providers (`flag ? null : CultureInfo.InvariantCulture`) now
+    report `environment`, while null-coalesced and null-guarded patterns (`??=`, `??`, early return, fallback loop)
+    stay pure.
+  * Detects `calli` and function-pointer signatures/locals independently as `unsafe`.
+  * Prints a `stderr` note (without changing the exit code) under `--pure` or `--forbid` whenever a scanned assembly
+    carries `DebuggableAttribute` with `DisableOptimizations`, advising to run against a Release build.
+* **`ref warnings`:**
+  * Serializes concurrent runs sharing a `jb` cache folder via a `.lock` file lease (matching `jb`'s 1-hour timeout),
+    writes a wait notice to `stderr`, fails with `cache-lock-timeout` on expiry, propagates non-lock I/O errors
+    immediately, and cancels the lock wait immediately when the parallel rebuild fails.
+  * Preserves literal `%`-encoded path segments when parsing SARIF URIs while still unescaping `file:` URIs.
+* **`ref unused`:** `fan-out-bloat` now stops reverse reachability at sole-user assemblies so upstream test projects
+  no longer suppress bloat findings on a single consumer, while bypassing paths still suppress them (#101).
+* **`ref shapes`:** follows generic base-class and interface overrides (`IHandler<T>` -> closed concrete handlers)
+  by matching `!n` generic parameter shapes instead of dropping concrete overrides as unreachable (#101).
+* **`ref suppressions`:** scans `#pragma warning` comments left-to-right matching the C# compiler (`//` comments,
+  URLs inside `/* ... */`, and stopping ID parsing at `/*` rather than treating `disable /* a */` as `*`).
+* **`ref aot publish` / `ref api` / `ref review`:** enforces bounded streaming decompression on `.nupkg` entries,
+  reports the configured timeout on pre-publish `aot publish` timeouts, handles case-colliding zip entries, and falls
+  back to `sourceRelease` for non-GitHub `.nuspec` commits.
+* Updated `ANcpLua.NET.Sdk` to 6.2.28 and `Meziantou.Analyzer` to 3.0.362.
+
 ## 0.25.0
 
 * `ref effects` says what a method touches precisely enough to enforce a pure core from the compiled DLL. 0.24.0 called a
