@@ -109,6 +109,8 @@ internal static class TerminalRenderer
                     var forwarded = new Tree(Text($"Forwarded types ({assembly.ForwardedTypes.Length})"));
                     foreach (var name in assembly.ForwardedTypes.Take(40)) forwarded.AddNode(Text(name));
                     console.Write(forwarded);
+                    if (assembly.ForwardedTypes.Length > 40)
+                        Note(console, "Showing the first 40 forwarded types; use --json for all.");
                 }
                 break;
             case ProcessReport processes:
@@ -311,6 +313,8 @@ internal static class TerminalRenderer
             foreach (var cycle in report.Cycles.Take(40))
                 cycleTable.AddRow(Text(cycle.Scope), Text(string.Join(" <-> ", cycle.Nodes.Select(CliApplication.DisplayNamespace))));
             console.Write(cycleTable);
+            if (report.Cycles.Count > 40)
+                Note(console, "Showing the first 40 cycles; use --json for all.");
         }
         if (report.Violations.Count != 0)
         {
@@ -343,6 +347,8 @@ internal static class TerminalRenderer
                 table.AddRow(Text(cap.SingletonImplementation), Text(cap.CapturedService),
                     Text(cap.CapturedLifetime), Text(string.Join(" -> ", cap.Chain)));
             console.Write(table);
+            if (report.CaptiveDependencies.Count > 40)
+                Note(console, "Showing the first 40 captive dependencies; use --json for all.");
         }
         if (report.ConstructorCycles.Count != 0)
         {
@@ -350,6 +356,8 @@ internal static class TerminalRenderer
             foreach (var cycle in report.ConstructorCycles.Take(40))
                 table.AddRow(Text(cycle.Scope), Text(string.Join(" <-> ", cycle.Nodes)));
             console.Write(table);
+            if (report.ConstructorCycles.Count > 40)
+                Note(console, "Showing the first 40 constructor cycles; use --json for all.");
         }
         if (report.UnreachableMethods.Count != 0)
         {
@@ -367,6 +375,8 @@ internal static class TerminalRenderer
                 table.AddRow(Text(dec.Kind), Text(dec.Type), Text(dec.ServiceType), Text(dec.FieldName),
                     Text(string.Join(", ", dec.DelegatedMethods)));
             console.Write(table);
+            if (report.Decorators.Count > 40)
+                Note(console, "Showing the first 40 decorators; use --json for all.");
         }
         if (report.Gates.Count != 0)
         {

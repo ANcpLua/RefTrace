@@ -75,7 +75,8 @@ internal static class EffectCatalog
         if (IsEnvironment(type, member, called.Parameters)) return (EffectKind.Environment, $"Reads or writes the host environment, console, log or ambient context via {type}.{member}.");
         if (IsNonDeterministic(type, member, called.Parameters)) return (EffectKind.NonDeterminism, $"Reads the clock, randomness or a timer via {type}.{member}.");
         if (IsLocking(type, member)) return (EffectKind.Locking, $"Uses synchronization primitive {type}.{member}.");
-        if (!isStateMachineBody && IsBlockingWait(type, member)) return (EffectKind.SyncOverAsync, $"Blocks synchronously on an async operation via {type}.{member}.");
+        if (IsExplicitBlockingWait(type, member) || !isStateMachineBody && IsAwaiterGetResult(type, member))
+            return (EffectKind.SyncOverAsync, $"Blocks synchronously on an async operation via {type}.{member}.");
         if (type is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.Marshal" or "System.Runtime.InteropServices.NativeMemory")
             return (EffectKind.Unsafe, $"Uses low-level unmanaged/unsafe API {type}.{member}.");
         if (IsSeededHash(called, on)) return (EffectKind.HashSeed, $"{type}.{member} gives another value in each process.");
@@ -152,10 +153,12 @@ internal static class EffectCatalog
            || type == "System.Threading.SemaphoreSlim" && member is "Wait" or "WaitAsync"
            || type is "System.Threading.ReaderWriterLockSlim" or "System.Threading.Mutex" or "System.Threading.SpinLock" or "System.Threading.Interlocked";
 
-    private static bool IsBlockingWait(string type, string member)
+    private static bool IsExplicitBlockingWait(string type, string member)
         => type == "System.Threading.Tasks.Task" && member is "Wait" or "WaitAll" or "WaitAny"
-           || type is "System.Threading.Tasks.Task`1" or "System.Threading.Tasks.ValueTask`1" && member == "get_Result"
-           || member == "GetResult" && type is "System.Runtime.CompilerServices.TaskAwaiter"
+           || type is "System.Threading.Tasks.Task`1" or "System.Threading.Tasks.ValueTask`1" && member == "get_Result";
+
+    private static bool IsAwaiterGetResult(string type, string member)
+        => member == "GetResult" && type is "System.Runtime.CompilerServices.TaskAwaiter"
                or "System.Runtime.CompilerServices.TaskAwaiter`1"
                or "System.Runtime.CompilerServices.ValueTaskAwaiter"
                or "System.Runtime.CompilerServices.ValueTaskAwaiter`1"
@@ -263,7 +266,13 @@ internal static class EffectCatalog
 
     // The type whose text a call with a format provider produces or reads.
     private static EffectType? FormattedType(EffectMethodReference called, EffectType on)
-        => on.Name is "System.String" or "System.Text.StringBuilder" or "System.Convert" ? called.Parameters.FirstOrDefault(IsCultureFormatted) : on;
+        => on.Name switch
+        {
+            "System.String" or "System.Text.StringBuilder" => called.Parameters.FirstOrDefault(IsCultureFormatted),
+            "System.Convert" => called.Parameters.FirstOrDefault(IsCultureFormatted)
+                ?? (IsCultureFormatted(called.Return) ? called.Return : null),
+            _ => on
+        };
 
     // AppendFormatted<double>(d) of an interpolated string that was not given a culture.
     public static bool FormatsWithCulture(EffectMethodReference called, IReadOnlyList<EffectValue> arguments)

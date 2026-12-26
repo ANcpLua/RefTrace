@@ -152,13 +152,25 @@ public static partial class SourceSuppressions
     // `#pragma warning disable|restore [IDs] [// comment]`; a disable lasts until a restore of its ID, or of all IDs.
     private static IEnumerable<Suppression> Pragmas(string path, CSharpText file)
     {
-        List<(int Line, bool Disable, string[] Ids, string Comment, string Text, bool Conditional)> directives = [];
-        var conditions = 0;
+        List<(int Line, bool Disable, string[] Ids, string Comment, string Text, bool Conditional, (int Group, int Branch)[] BranchPath)> directives = [];
+        List<(int Group, int Branch)> branchStack = [];
+        var nextGroup = 0;
         foreach (var directive in file.Directives)
         {
             if (ConditionDirective().Match(directive.Text) is { Success: true } condition)
             {
-                conditions += condition.Groups["kind"].Value switch { "if" => 1, "endif" => conditions > 0 ? -1 : 0, _ => 0 };
+                switch (condition.Groups["kind"].Value)
+                {
+                    case "if":
+                        branchStack.Add((++nextGroup, 0));
+                        break;
+                    case "elif" or "else" when branchStack.Count > 0:
+                        branchStack[^1] = (branchStack[^1].Group, branchStack[^1].Branch + 1);
+                        break;
+                    case "endif" when branchStack.Count > 0:
+                        branchStack.RemoveAt(branchStack.Count - 1);
+                        break;
+                }
                 continue;
             }
             var match = PragmaWarning().Match(directive.Text);
@@ -168,16 +180,18 @@ public static partial class SourceSuppressions
             if (ids.Length == 0 && stoppedAtBlockComment) continue;
             var (written, _, _) = SplitPragmaTail(directive.Text.Trim());
             directives.Add((directive.Line, match.Groups["action"].Value.Equals("disable", StringComparison.OrdinalIgnoreCase),
-                ids.Length == 0 ? ["*"] : ids, comment, written.TrimEnd(), conditions > 0));
+                ids.Length == 0 ? ["*"] : ids, comment, written.TrimEnd(), branchStack.Count > 0, [.. branchStack]));
         }
         foreach (var (index, directive) in directives.Index())
         {
             if (!directive.Disable) continue;
             foreach (var id in directive.Ids)
             {
-                // The first later directive that names the ID, or all IDs, ends the region: a restore, or a second
-                // disable, which then covers what follows.
-                var end = directives.Skip(index + 1).FirstOrDefault(other => other.Ids.Contains(id, StringComparer.Ordinal) || other.Ids.Contains("*"));
+                // The first later directive in the same or an enclosing preprocessor branch that names the ID,
+                // or all IDs, ends the region: a restore, or a second disable, which then covers what follows.
+                var end = directives.Skip(index + 1).FirstOrDefault(other =>
+                    CoversBranch(other.BranchPath, directive.BranchPath)
+                    && (other.Ids.Contains(id, StringComparer.Ordinal) || other.Ids.Contains("*")));
                 yield return new(Pragma, path, directive.Line, id, directive.Text)
                 {
                     EndLine = end.Text is null ? int.MaxValue : end.Line, Conditional = directive.Conditional,
@@ -185,6 +199,14 @@ public static partial class SourceSuppressions
                 };
             }
         }
+    }
+
+    private static bool CoversBranch((int Group, int Branch)[] outer, (int Group, int Branch)[] inner)
+    {
+        if (outer.Length > inner.Length) return false;
+        for (var i = 0; i < outer.Length; i++)
+            if (outer[i] != inner[i]) return false;
+        return true;
     }
 
     // `// ReSharper disable [once] ID[, ID] [text]` and `// ReSharper restore ID`. `disable once` covers the next
@@ -369,18 +391,19 @@ public static partial class SourceSuppressions
                 var positional = attribute.Arguments.Where(argument => !IsNamed(argument)).Select(Literal).ToArray();
                 string? Named(string name) => attribute.Arguments.Where(argument => IsNamed(argument) && argument[0].Text == name)
                     .Select(argument => Literal(argument.GetRange(2, argument.Count - 2))).FirstOrDefault();
-                var check = positional.Length > 1 ? positional[1] : null;
+                var category = positional.Length > 0 ? positional[0] : Named("category");
+                var check = positional.Length > 1 ? positional[1] : Named("checkId");
                 var colon = check?.IndexOf(':', StringComparison.Ordinal) ?? -1;
                 var id = check is null ? "?" : (colon < 0 ? check : check[..colon]).Trim();
                 // ReSharper reads [SuppressMessage("ReSharper", "<inspection>")], which no build reports.
                 var unmeasurable = check is null ? "its check ID is no string literal"
-                    : string.Equals(positional[0], "ReSharper", StringComparison.OrdinalIgnoreCase) || !DiagnosticId().IsMatch(id)
+                    : string.Equals(category, "ReSharper", StringComparison.OrdinalIgnoreCase) || !DiagnosticId().IsMatch(id)
                         ? "a ReSharper inspection, which no build reports and --measure does not remove" : null;
                 if (unmeasurable is null) id = id.ToUpperInvariant();
                 check ??= "…";
                 var justification = Named("Justification");
                 var shortName = attribute.Name[(attribute.Name.LastIndexOf('.') + 1)..];
-                yield return new(Attribute, path, attribute.Line, id, $"[{(assembly ? "assembly: " : "")}{shortName}(\"{positional[0] ?? "…"}\", \"{check}\")]")
+                yield return new(Attribute, path, attribute.Line, id, $"[{(assembly ? "assembly: " : "")}{shortName}(\"{category ?? "…"}\", \"{check}\")]")
                 {
                     EndLine = endLine, TypeName = typeName, AssemblyLevel = assembly, Target = Named("Target"), Justification = justification,
                     Unmeasurable = unmeasurable,
@@ -406,7 +429,8 @@ public static partial class SourceSuppressions
     }
 
     private static bool IsNamed(List<CSharpToken> argument)
-        => argument.Count > 2 && argument[0].Kind == CSharpTokenKind.Identifier && argument[1].Is('=') && !argument[2].Is('=');
+        => argument.Count > 2 && argument[0].Kind == CSharpTokenKind.Identifier
+           && ((argument[1].Is('=') && !argument[2].Is('=')) || (argument[1].Is(':') && !argument[2].Is(':')));
 
     // The value of a string literal, or of several joined with +; null for anything else, such as a constant.
     private static string? Literal(IReadOnlyList<CSharpToken> argument)

@@ -175,7 +175,19 @@ internal sealed class CSharpText
             }
             if (!verbatim && character == '\\' && position + 1 < text.Length)
             {
-                value.Append(Escaped(text[position + 1]));
+                var kind = text[position + 1];
+                if (kind is 'u' or 'U' or 'x')
+                {
+                    if (TryDecodeHexEscape(text, position + 2, kind, out var decoded, out var nextPosition))
+                    {
+                        value.Append(decoded);
+                        position = nextPosition;
+                        continue;
+                    }
+                    holes = true;
+                }
+                else
+                    value.Append(Escaped(kind));
                 position += 2;
                 continue;
             }
@@ -204,6 +216,27 @@ internal sealed class CSharpText
         'n' => '\n', 'r' => '\r', 't' => '\t', '0' => '\0', 'a' => '\a', 'b' => '\b', 'f' => '\f', 'v' => '\v', 'e' => '\u001b',
         _ => character
     };
+
+    private static bool TryDecodeHexEscape(string text, int start, char kind, out string decoded, out int nextPosition)
+    {
+        decoded = "";
+        nextPosition = start;
+        var maxDigits = kind switch { 'u' => 4, 'U' => 8, _ => 4 };
+        var required = kind == 'x' ? 1 : maxDigits;
+        var end = start;
+        while (end < text.Length && end - start < maxDigits && Uri.IsHexDigit(text[end])) end++;
+        if (end - start < required) return false;
+        if (!int.TryParse(text.AsSpan(start, end - start), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var codePoint))
+            return false;
+        if (kind == 'U')
+        {
+            if (codePoint is < 0 or > 0x10FFFF or (>= 0xD800 and <= 0xDFFF)) return false;
+            decoded = char.ConvertFromUtf32(codePoint);
+        }
+        else decoded = ((char)codePoint).ToString();
+        nextPosition = end;
+        return true;
+    }
 
     // A raw string literal of quotes quotes; holes open with dollars braces.
     private (int End, string? Value) Raw(int quote, int quotes, int dollars)

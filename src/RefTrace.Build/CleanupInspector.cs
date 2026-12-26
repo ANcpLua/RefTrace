@@ -78,7 +78,8 @@ public static partial class CleanupInspector
         // jb's build writes into bin and obj; build output is not an edit.
         var stray = othersBefore is null || othersAfter is null ? []
             : othersBefore.Keys.Union(othersAfter.Keys, StringComparer.Ordinal)
-                .Where(path => !before.ContainsKey(path) && !Same(othersBefore.GetValueOrDefault(path), othersAfter.GetValueOrDefault(path))
+                .Where(path => !before.ContainsKey(path)
+                    && (othersBefore.TryGetValue(path, out var beforeHash) != othersAfter.TryGetValue(path, out var afterHash) || !Same(beforeHash, afterHash))
                     && !path.Split('/')[..^1].Any(folder => folder is "bin" or "obj"))
                 .Order(StringComparer.Ordinal).ToArray();
         List<string> notes = [];

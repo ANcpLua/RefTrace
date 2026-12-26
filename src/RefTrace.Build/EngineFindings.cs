@@ -97,7 +97,7 @@ public static partial class BuildEvents
     public static IReadOnlyList<EngineFinding> Parse(string lines, string root)
     {
         List<EngineFinding> findings = [];
-        HashSet<(string, string, int, string, string)> seen = [];
+        Dictionary<(string, string, int, string, string), int> seen = [];
         foreach (var raw in lines.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             JsonDocument document;
@@ -154,7 +154,17 @@ public static partial class BuildEvents
                 {
                     Help = help, Project = ownProject ?? project, RaisedIn = raisedIn
                 };
-                if (seen.Add((finding.Code, finding.Path, finding.Line, finding.Message, finding.Project))) findings.Add(finding);
+                var key = (finding.Code, finding.Path, finding.Line, finding.Message, finding.Project);
+                if (seen.TryGetValue(key, out var existing))
+                {
+                    if (finding.Level == "error" && findings[existing].Level != "error")
+                        findings[existing] = finding;
+                }
+                else
+                {
+                    seen[key] = findings.Count;
+                    findings.Add(finding);
+                }
             }
         }
         return findings;

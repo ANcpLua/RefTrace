@@ -108,7 +108,9 @@ public static class ProjectInputs
         XDocument document;
         try
         {
-            using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+            // From a stream: XmlReader reads a path as a URI, in which # and % have a meaning of their own.
+            using var stream = File.OpenRead(path);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
             document = XDocument.Load(reader, LoadOptions.SetLineInfo);
         }
         catch (XmlException error)

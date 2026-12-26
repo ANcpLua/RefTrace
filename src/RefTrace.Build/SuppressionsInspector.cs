@@ -160,7 +160,7 @@ public static partial class SuppressionsInspector
             {
                 var copyFrom = clock.GetTimestamp();
                 copyTop = PathSpelling.RealPath(Directory.CreateTempSubdirectory("reftrace-copy-").FullName);
-                (var copyRoot, untouched) = await CopyAsync(root, copyTop, run, all, Start).ConfigureAwait(false);
+                (var copyRoot, untouched, var copiedAncestors) = await CopyAsync(root, copyTop, run, all, Start).ConfigureAwait(false);
                 var copyTarget = Path.Combine(copyRoot, Path.GetFileName(target));
                 BuildMeasurement? copied = null;
                 // The repository's build can fail with the suppressions commented out, as one that checks a generated
@@ -175,9 +175,14 @@ public static partial class SuppressionsInspector
                 {
                     // The shared rule set reaches the build from outside the repository, usually from a package. One that
                     // a path outside the copied files names is missing in the copy, whose rules are then not the set.
-                    var copySet = copied.Records.SelectMany(record => record.RuleFiles).ToHashSet(SolutionFolder.PathComparer);
+                    var copySet = copied.Records.SelectMany(record => record.RuleFiles).Select(PathSpelling.RealPath).ToHashSet(SolutionFolder.PathComparer);
                     // The two builds may differ in this only where a set file lies outside both of them.
-                    lostSet = [.. setFiles.Where(file => !copySet.Contains(file))];
+                    lostSet = [.. setFiles.Where(file =>
+                    {
+                        var real = PathSpelling.RealPath(file);
+                        return !copySet.Contains(real)
+                            && !(copiedAncestors.TryGetValue(real, out var mirrored) && copySet.Contains(mirrored));
+                    })];
                     if (lostSet.Length == 0) attribution.FromCopy(copied, copyRoot);
                     var riderFrom = clock.GetTimestamp();
                     var report = await InspectAsync(copyTarget, copyRoot, copyTop, sdkVersion, pin, options.Configuration, Start, cancellationToken).ConfigureAwait(false);
@@ -301,7 +306,7 @@ public static partial class SuppressionsInspector
                 types.AddRange(declared);
                 if (lines.Count != 0) conditions[shown] = lines;
             }
-            else if (extension is ".props" or ".targets" or ".csproj") noWarn.AddRange(ProjectSuppressions.NoWarnEntries(file, root));
+            else if (extension is ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj") noWarn.AddRange(ProjectSuppressions.NoWarnEntries(file, root));
             else if (name is ".editorconfig" || extension == ".globalconfig") ruleFiles.Add(file);
             else if (name.Equals(ProjectSuppressions.AcceptedFile, StringComparison.OrdinalIgnoreCase)) accepted.AddRange(ProjectSuppressions.AcceptedLines(file, root));
         }
@@ -359,7 +364,9 @@ public static partial class SuppressionsInspector
         </Project>
         """;
 
-    private static string Escape(string path) => path.Replace("%", "%25").Replace(";", "%3B").Replace("$", "%24").Replace("@", "%40").Replace("'", "%27");
+    private static string Escape(string path) => path
+        .Replace("%", "%25").Replace(";", "%3B").Replace("$", "%24").Replace("@", "%40").Replace("'", "%27")
+        .Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
     // The measuring build: a full build that leaves warnings warnings, runs the code-style analyzers and imports
     // MeasuringTargets. With artifacts its outputs go to a folder of their own, as in `ref warnings`; without, it
@@ -482,7 +489,7 @@ public static partial class SuppressionsInspector
     // or the analyzers read by name gets a folder above the copy, so that the copy's build reads what the
     // solution's reads, and a nearer file still shadows a farther one.
     // Returns the copy's solution folder and the suppressions it could not comment out without changing another byte.
-    private static async Task<(string Root, IReadOnlySet<Suppression> Untouched)> CopyAsync(string root, string copyTop, string run, IReadOnlyList<Suppression> suppressions,
+    private static async Task<(string Root, IReadOnlySet<Suppression> Untouched, Dictionary<string, string> CopiedAncestors)> CopyAsync(string root, string copyTop, string run, IReadOnlyList<Suppression> suppressions,
         Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start)
     {
         List<string> files = [];
@@ -504,12 +511,18 @@ public static partial class SuppressionsInspector
         // The run folder can lie inside the solution's, as the cache of a test does; it is never copied.
         foreach (var file in files.Where(file => File.Exists(file) && !SolutionFolder.IsWithin(file, run)))
             CopyFile(file, Path.Combine(copyRoot, Path.GetRelativePath(root, file)));
+        Dictionary<string, string> copiedAncestors = new(SolutionFolder.PathComparer);
         var level = copyRoot;
         foreach (var ancestor in ancestors)
         {
             level = Path.GetDirectoryName(level)!;
             foreach (var name in InheritedFiles.Where(name => File.Exists(Path.Combine(ancestor, name))))
-                CopyFile(Path.Combine(ancestor, name), Path.Combine(level, name));
+            {
+                var sourcePath = Path.Combine(ancestor, name);
+                var destinationPath = Path.Combine(level, name);
+                CopyFile(sourcePath, destinationPath);
+                copiedAncestors[PathSpelling.RealPath(sourcePath)] = PathSpelling.RealPath(destinationPath);
+            }
         }
         HashSet<Suppression> untouched = [];
         // A key RefTrace cannot attribute stays: commenting it out would change the copy's findings for nothing.
@@ -517,7 +530,7 @@ public static partial class SuppressionsInspector
                          || (suppression.Form == ProjectSuppressions.EditorConfig && suppression.Unmeasurable is null))
                      .GroupBy(suppression => suppression.Path, StringComparer.Ordinal))
             untouched.UnionWith(Neutralize(Path.Combine(copyRoot, file.Key), [.. file]));
-        return (copyRoot, untouched);
+        return (copyRoot, untouched, copiedAncestors);
 
         // A file that cannot be copied leaves no answer, not a copy that builds otherwise than the solution.
         static void CopyFile(string from, string to)

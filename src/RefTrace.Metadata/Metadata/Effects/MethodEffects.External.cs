@@ -95,7 +95,7 @@ internal sealed partial class MethodEffects
         for (var i = 1; i < arguments.Length; i++)
         {
             var declared = called.DeclaredParameters[i - 1];
-            if (declared.Name is "System.IFormatProvider" && arguments[i].Nodes.Length > 0)
+            if (declared.Name is "System.IFormatProvider" && !arguments[i].MayBeNull && arguments[i].Nodes.Length > 0)
                 foreach (var id in self) _nodes[id].IsSettled = true;
             if (ExternalCalls.IsFunction(declared)) InvokePassedFunctions(arguments, []);
             else if (on.Name.StartsWith("System.ValueTuple`", StringComparison.Ordinal) || on.Name.StartsWith("System.Tuple`", StringComparison.Ordinal))

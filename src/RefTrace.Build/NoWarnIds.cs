@@ -94,7 +94,8 @@ public static class NoWarnIds
             using var stream = File.OpenRead(file);
             using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
             return [with(StringComparer.Ordinal), .. XDocument.Load(reader).Descendants()
-                .Where(element => element.Name.LocalName == "NoWarn" && element.Parent?.Name.LocalName == "PropertyGroup")
+                .Where(element => element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase)
+                    && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true)
                 .SelectMany(element => Tokens(element.Value))];
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { return []; }

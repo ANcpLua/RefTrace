@@ -269,8 +269,8 @@ internal sealed partial class MethodEffects
     private int AssignedVariable(IlOperation operation) => operation.Code switch
     {
         ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3 => _argumentCount + (operation.Code - ILOpCode.Stloc_0),
-        ILOpCode.Stloc or ILOpCode.Stloc_s => _argumentCount + operation.Operand,
-        ILOpCode.Starg or ILOpCode.Starg_s => operation.Operand,
+        ILOpCode.Stloc or ILOpCode.Stloc_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s => _argumentCount + operation.Operand,
+        ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Ldarga or ILOpCode.Ldarga_s => operation.Operand,
         _ => -1
     };
 

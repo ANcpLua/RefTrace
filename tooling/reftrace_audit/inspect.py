@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import subprocess
 
-from .nuget import (AuditError, Cache, assemblies, github_repository, is_commit,
-                    release_commit, source_url, unpack, validate_hash)
+from .nuget import (AuditError, Cache, assemblies, implementation_assembly, is_commit,
+                    release_commit, source_url, try_github_repository, unpack, validate_hash)
 
 # The statuses of a source file that was read; any other status leaves the package's source incomplete.
 RETRIEVED = ("retrieved-at-nuspec-commit", "retrieved-at-release-tag")
@@ -56,8 +56,9 @@ def package_evidence(package: str, version: str, folder: Path, cache: Cache,
                                       "report": str(target), "targetFramework": evidence.get("targetFramework")})
         if dll.name.lower() == package.lower() + ".dll":
             built_from = assembly_commit(evidence.get("informationalVersion"))
+            decompile_target = implementation_assembly(archive, dll.name) or dll
             for type_name in probes.get("types", []):
-                text = run([ilspy, "-t", type_name, str(dll)])
+                text = run([ilspy, "-t", type_name, str(decompile_target)])
                 (folder / (type_name + ".cs")).write_text(text)
     metadata.update(collect_source(metadata["repository"], probes, version, built_from, cache, folder))
     if not metadata["assemblies"]:
@@ -84,7 +85,7 @@ def collect_source(declared: dict, probes: dict, version: str, built_from: str |
     files = probes.get("sourceFiles", [])
     release = probes.get("sourceRelease")
     if not files or not release or (
-        is_commit(declared.get("commit")) and github_repository(declared.get("url", "")) is not None
+        is_commit(declared.get("commit")) and try_github_repository(declared.get("url", "")) is not None
     ):
         return {"sourceProvenance": "nupkg repository declaration",
                 "source": read_source(declared, files, "retrieved-at-nuspec-commit", cache, folder)}
@@ -139,9 +140,19 @@ def compare(before: Path, after: Path, output: Path) -> list[str]:
         result = set()
         for entry in report["types"]:
             header = {key: entry.get(key) for key in ("name", "kind", "modifiers", "baseType", "interfaces", "genericParameters",
-                                                      "closedDerivedTypes", "unionCases", "layout")}
+                                                      "closedDerivedTypes", "unionCases", "layout",
+                                                      "experimental", "obsolete", "obsoleteIsError")}
             result.add("type " + json.dumps(header, sort_keys=True, separators=(",", ":")))
-            result.update(f'{entry["name"]}::{member["signature"]}' for member in entry["members"])
+            for member in entry["members"]:
+                markers = ""
+                if member.get("experimental") is not None:
+                    exp = member["experimental"]
+                    markers += "[experimental] " if exp == "" else f"[experimental {exp}] "
+                if member.get("obsolete") is not None:
+                    obs = " ".join(member["obsolete"].splitlines())
+                    err = " error" if member.get("obsoleteIsError") is True else ""
+                    markers += f"[obsolete{err}" + (f": {obs}" if obs else "") + "] "
+                result.add(f'{entry["name"]}::{markers}{member["signature"]}')
         return result
 
     for name in sorted({p.name for root in (before, after) for p in root.glob("*.assembly.json")}):
