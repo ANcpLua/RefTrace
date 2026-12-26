@@ -442,9 +442,11 @@ public static partial class UnusedInspector
         }
 
         // 4b. Functional MSBuild props / targets / tasks (ignoring _._ placeholders and NETStandardCompatError-only targets).
-        if (!ExcludesAsset(excluded, included, "build") || !ExcludesAsset(excluded, included, "buildTransitive"))
+        var includeBuild = !ExcludesAsset(excluded, included, "build");
+        var includeBuildTransitive = !ExcludesAsset(excluded, included, "buildTransitive");
+        if (includeBuild || includeBuildTransitive)
         {
-            if (FindFunctionalBuildAsset(pkgAssets, transitivePackages, reachableWithoutPkg, snapshot.Assets, functionalBuildCache) is { } buildAsset)
+            if (FindFunctionalBuildAsset(pkgAssets, transitivePackages, reachableWithoutPkg, snapshot.Assets, functionalBuildCache, includeBuild, includeBuildTransitive) is { } buildAsset)
                 return new NonCodePackageUsage("build-assets", buildAsset);
         }
 
@@ -1362,12 +1364,25 @@ public static partial class UnusedInspector
         IReadOnlyList<string> transitivePackages,
         HashSet<string> reachableWithoutPkg,
         TargetAssetsSnapshot snapshot,
-        Dictionary<string, bool> cache)
+        Dictionary<string, bool> cache,
+        bool includeBuild,
+        bool includeBuildTransitive)
     {
-        string? OwnBuild(PackageAssetInfo info)
+        bool AssetIncluded(string asset, bool isTransitivePackage)
+        {
+            if (asset.StartsWith("buildTransitive/", StringComparison.OrdinalIgnoreCase))
+                return includeBuildTransitive;
+            if (asset.StartsWith("build/", StringComparison.OrdinalIgnoreCase)
+                || asset.StartsWith("buildMultiTargeting/", StringComparison.OrdinalIgnoreCase))
+                return !isTransitivePackage && includeBuild;
+            return includeBuild || includeBuildTransitive;
+        }
+
+        string? OwnBuild(PackageAssetInfo info, bool isTransitivePackage)
         {
             foreach (var asset in info.BuildAssets.Concat(info.BuildMultiTargetingAssets))
             {
+                if (!AssetIncluded(asset, isTransitivePackage)) continue;
                 var full = ResolvePackageFile(info.LibraryPath, asset, snapshot.PackageFolders);
                 if (full is null) return asset; // Cannot read on disk -> assume active, never false-positive unused.
                 if (IsFunctionalMsBuildFile(full, cache)) return asset;
@@ -1375,11 +1390,11 @@ public static partial class UnusedInspector
             return null;
         }
 
-        if (OwnBuild(pkgAssets) is { } direct) return direct;
+        if (OwnBuild(pkgAssets, isTransitivePackage: false) is { } direct) return direct;
         foreach (var transId in transitivePackages)
         {
             if (reachableWithoutPkg.Contains(transId) && !IsSamePackageFamily(pkgAssets.Id, transId)) continue;
-            if (snapshot.Packages.TryGetValue(transId, out var transAssets) && OwnBuild(transAssets) is { } trans)
+            if (snapshot.Packages.TryGetValue(transId, out var transAssets) && OwnBuild(transAssets, isTransitivePackage: true) is { } trans)
                 return $"{transId}: {trans}";
         }
         return null;
@@ -1742,9 +1757,10 @@ public static partial class UnusedInspector
         return " (`dotnet build`)";
     }
 
+    // Only matches umbrella -> sub-package (e.g. ModelContextProtocol -> ModelContextProtocol.Core),
+    // never satellite -> root (e.g. an unused Serilog.Sinks.Console depending on used Serilog).
     private static bool IsSamePackageFamily(string parentId, string childId)
-        => childId.StartsWith(parentId + ".", StringComparison.OrdinalIgnoreCase)
-            || parentId.StartsWith(childId + ".", StringComparison.OrdinalIgnoreCase);
+        => childId.StartsWith(parentId + ".", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSharedBclPackage(string id)
         => id.StartsWith("System.", StringComparison.OrdinalIgnoreCase)

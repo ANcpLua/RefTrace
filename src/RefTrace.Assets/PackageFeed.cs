@@ -257,12 +257,12 @@ public static class PackageArchive
                 }
                 foreach (var reference in document.Descendants().Where(element => element.Name.LocalName == "Reference"))
                 {
-                    var hint = reference.Elements().FirstOrDefault(element => element.Name.LocalName == "HintPath")?.Value
-                        ?? reference.Attribute("Include")?.Value ?? "";
+                    var hintPath = reference.Elements().FirstOrDefault(element => element.Name.LocalName == "HintPath")?.Value;
+                    var hint = string.IsNullOrWhiteSpace(hintPath) ? reference.Attribute("Include")?.Value ?? "" : hintPath;
                     var name = hint[(hint.LastIndexOfAny(['/', '\\', ')']) + 1)..].Trim();
-                    if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || !taken.Add(name)) continue;
+                    if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
                     var directory = buildFile.FullName[..(buildFile.FullName.LastIndexOf('/') + 1)];
-                    if (files.TryGetValue(directory + name, out var assembly))
+                    if (files.TryGetValue(directory + name, out var assembly) && taken.Add(name))
                         yield return new(assembly.FullName, Bytes(assembly, source), buildFile.FullName);
                 }
             }

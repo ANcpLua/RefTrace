@@ -28,8 +28,9 @@ public static partial class AotPublishInspector
         if (string.IsNullOrWhiteSpace(rid)) throw new InspectionException("invalid-argument", "Specify a runtime identifier with --rid.");
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(30))
             throw new InspectionException("invalid-argument", "Publish timeout must be greater than zero and at most 1800 seconds.");
-        var workingDirectory = Path.GetDirectoryName(project)!;
-        if (string.Equals(requestedOutput, workingDirectory, StringComparison.Ordinal))
+        var workingDirectory = Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(project)!);
+        var normalizedOutput = Path.TrimEndingDirectorySeparator(requestedOutput);
+        if (string.Equals(normalizedOutput, workingDirectory, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
             throw new InspectionException("invalid-argument", "Use a separate output directory, not the project's source directory.");
         var started = TimeProvider.System.GetUtcNow();
         var deadlineAt = started + timeout;
@@ -163,6 +164,6 @@ public static partial class AotPublishInspector
                 pair.Match.Groups["code"].Value, pair.Line.Trim()))
             .Distinct().ToArray();
 
-    [GeneratedRegex(@"\b(?<severity>warning|error)\s+(?<code>IL\d{4}|CS\d{4}|MSB\d{4}|NETSDK\d+|NU\d{4})\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:^|:\s*)(?<severity>warning|error)\s+(?<code>IL\d{4}|CS\d{4}|MSB\d{4}|NETSDK\d+|NU\d{4})\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiagnosticPattern();
 }

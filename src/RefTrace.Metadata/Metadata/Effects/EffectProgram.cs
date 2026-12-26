@@ -214,7 +214,7 @@ internal sealed class EffectProgram : IDisposable
     private readonly Dictionary<(string Assembly, string Name), EffectTypeDefinition> _types = [];
     private readonly Dictionary<string, List<(EffectTypeDefinition Type, EffectType As)>> _subtypes = new(StringComparer.Ordinal);
     private readonly Dictionary<EffectTypeDefinition, IReadOnlyList<EffectType>> _supertypes = [];
-    private readonly Dictionary<(string Declaring, string Key, string? Receiver), IReadOnlyList<EffectMethod>> _implementations = [];
+    private readonly Dictionary<(string Assembly, string Declaring, string Key, string? ReceiverAssembly, string? Receiver), IReadOnlyList<EffectMethod>> _implementations = [];
 
     public IReadOnlyList<EffectAssembly> Assemblies => _assemblies;
     public List<EffectMethod> Methods { get; } = [];
@@ -316,22 +316,10 @@ internal sealed class EffectProgram : IDisposable
         for (var current = handle; !current.IsNil; current = reader.GetTypeDefinition(current).GetDeclaringType())
         {
             if (stateMachines.ContainsKey(names.Type(current))) return true;
-            if (MetadataOwners.IsCompilerGenerated(reader, names, current) && !IsWrittenByHand(reader, names, reader.GetTypeDefinition(current))) return true;
+            if (MetadataOwners.IsCompilerGenerated(reader, names, current)) return true;
         }
         return false;
     }
-
-    // A file-local type, unless a source generator says that it wrote it, as the one for regular expressions does.
-    private static bool IsWrittenByHand(MetadataReader reader, MetadataNames names, TypeDefinition type)
-        => IsFileLocal(reader.GetString(type.Name)) && !type.GetCustomAttributes()
-            .Any(a => names.Method(reader.GetCustomAttribute(a).Constructor).Type == "System.CodeDom.Compiler.GeneratedCodeAttribute");
-
-    // `file class Deleter` is compiled as <Orders>F1B2…__Deleter: the angle brackets hold its file's name.
-    private static bool IsFileLocal(string name)
-        => name.StartsWith('<') && name.IndexOf(">F", StringComparison.Ordinal) is > 0 and var hash
-           && name.IndexOf("__", hash, StringComparison.Ordinal) is var end && end > hash + 2 && name.AsSpan(hash + 2, end - hash - 2).IndexOfAnyExcept(s_hexadecimal) < 0;
-
-    private static readonly System.Buffers.SearchValues<char> s_hexadecimal = System.Buffers.SearchValues.Create("0123456789ABCDEFabcdef");
 
     private void LinkStateMachines(EffectAssembly assembly)
     {
@@ -463,7 +451,9 @@ internal sealed class EffectProgram : IDisposable
         => field.IsReadOnly || field.IsGenerated || !field.IsOpen && !written.Contains((field.Assembly, field.Key));
 
     public static bool IsOwnInitializer(EffectMethod method, EffectFieldReference field)
-        => method.IsStaticConstructor && string.Equals(method.Type.Name, field.DeclaringType, StringComparison.Ordinal);
+        => method.IsStaticConstructor
+           && string.Equals(method.Assembly.Name, field.Assembly, StringComparison.Ordinal)
+           && string.Equals(method.Type.Name, field.DeclaringType, StringComparison.Ordinal);
 
     // Every base type and interface, with the arguments this type gives them.
     private IReadOnlyList<EffectType> Supertypes(EffectTypeDefinition type)
@@ -496,9 +486,15 @@ internal sealed class EffectProgram : IDisposable
         => type.HasUnknownBase ??= Supertypes(type).Any(s => s.Name is not ("System.Object" or "System.ValueType" or "System.Enum") && FindType(s) is null);
 
     // The method that runs when the call reaches an object of exactly this type.
-    public EffectMethod? Implementation(EffectTypeDefinition type, EffectMethodReference called)
+    public EffectMethod? Implementation(EffectTypeDefinition type, EffectMethodReference called, EffectType? knownSuper = null)
     {
-        var asSuper = Supertypes(type).FirstOrDefault(s => string.Equals(s.Name, called.DeclaringType.Name, StringComparison.Ordinal));
+        var asSuper = knownSuper;
+        if (asSuper is null)
+        {
+            var supertypes = Supertypes(type);
+            asSuper = supertypes.FirstOrDefault(s => string.Equals(s.Display, called.DeclaringType.Display, StringComparison.Ordinal))
+                ?? supertypes.FirstOrDefault(s => EffectType.CanBeSame(s, called.DeclaringType));
+        }
         for (var current = type; current is not null; current = FindType(current.BaseType))
         {
             if (DeclaredImplementation(current, asSuper ?? called.DeclaringType, called) is { } found) return found;
@@ -511,6 +507,7 @@ internal sealed class EffectProgram : IDisposable
         foreach (var (declaration, body) in type.ExplicitImplementations)
         {
             if (string.Equals(declaration.Name, called.Name, StringComparison.Ordinal)
+                && declaration.GenericArity == called.GenericArity
                 && EffectType.CanBeSame(declaration.DeclaringType, asSuper) && SameParameters(declaration.DeclaredParameters, called.DeclaredParameters))
                 return body;
         }
@@ -536,8 +533,8 @@ internal sealed class EffectProgram : IDisposable
     // The scanned methods that a virtual or interface call can reach, seen from the receiver's declared type.
     public IReadOnlyList<EffectMethod> Implementations(EffectMethodReference called, EffectTypeDefinition? receiver)
     {
-        var key = (called.DeclaringType.Display, called.Name + "``" + called.GenericArity.ToString(CultureInfo.InvariantCulture)
-            + "(" + string.Join(",", called.DeclaredParameters.Select(p => p.Display)) + ")", receiver?.Name);
+        var key = (called.Assembly, called.DeclaringType.Display, called.Name + "``" + called.GenericArity.ToString(CultureInfo.InvariantCulture)
+            + "(" + string.Join(",", called.DeclaredParameters.Select(p => p.Display)) + ")", receiver?.Assembly.Name, receiver?.Name);
         if (_implementations.TryGetValue(key, out var known)) return known;
         var found = new List<EffectMethod>();
         if (receiver is not null && Implementation(receiver, called) is { } own) found.Add(own);
@@ -545,7 +542,7 @@ internal sealed class EffectProgram : IDisposable
         {
             if (!EffectType.CanBeSame(asSuper, called.DeclaringType)) continue;
             if (receiver is not null && !IsSubtype(type, receiver.Name)) continue;
-            if (Implementation(type, called) is { } method && !found.Contains(method)) found.Add(method);
+            if (Implementation(type, called, asSuper) is { } method && !found.Contains(method)) found.Add(method);
         }
         return _implementations[key] = found;
     }

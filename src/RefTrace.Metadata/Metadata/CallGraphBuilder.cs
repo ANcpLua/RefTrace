@@ -231,7 +231,8 @@ internal static class CallGraphBuilder
             => names.GetTypeFromReference(metadata, handle, rawTypeKind);
         public string GetTypeFromSpecification(MetadataReader metadata, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
             => metadata.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
-        public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
+        public string GetArrayType(string elementType, ArrayShape shape)
+            => shape.Rank <= 1 ? elementType + "[]" : elementType + "[" + new string(',', shape.Rank - 1) + "]";
         public string GetByReferenceType(string elementType) => elementType + "&";
         public string GetFunctionPointerType(MethodSignature<string> signature) => "method-pointer";
         public string GetGenericInstantiation(string genericType, ImmutableArray<string> typeArguments)

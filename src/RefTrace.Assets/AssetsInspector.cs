@@ -148,7 +148,8 @@ public static class AssetsInspector
                 : [];
             if (matches.Length != 1)
                 matches = file.Targets.Where(t => MatchesTarget(t, target)).ToArray();
-            if (matches.Length == 0 && file.Targets.Count == 1 && MatchesFrameworkOnly(file.Targets[0], target))
+            if (matches.Length == 0 && string.IsNullOrWhiteSpace(runtimeIdentifier)
+                && file.Targets.Count == 1 && MatchesFrameworkOnly(file.Targets[0], target))
                 matches = [file.Targets[0]];
         }
 

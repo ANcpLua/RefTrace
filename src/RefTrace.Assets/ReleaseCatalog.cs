@@ -86,10 +86,10 @@ public static class ReleaseCatalog
     {
         if (string.IsNullOrWhiteSpace(requested)) return null;
         var trimmed = requested.Trim();
-        if (VersionRange.TryParse(trimmed, out var range) && range.MinVersion is { } min)
-            return min.ToNormalizedString();
-        var space = trimmed.LastIndexOf(' ');
-        if (space >= 0 && NuGetVersion.TryParse(trimmed[(space + 1)..].Trim(), out var parsed))
+        if (VersionRange.TryParse(trimmed, out var range))
+            return range.MinVersion?.ToNormalizedString();
+        if ((trimmed.StartsWith(">=", StringComparison.Ordinal) || trimmed.StartsWith('>'))
+            && NuGetVersion.TryParse(trimmed.TrimStart('>', '=').Trim(), out var parsed))
             return parsed.ToNormalizedString();
         return null;
     }

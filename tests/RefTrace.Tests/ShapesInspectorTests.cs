@@ -278,6 +278,43 @@ namespace RefTrace.Tests
                 "Applied internal [Fprog.FunctionalCore] attribute constructor must not be reported as unreachable.");
         }
 
+        [TestMethod]
+        public void Read_SeparatesClosedGenericDiServicesAndMultiDimOverloadsAndFileLocalDeadCode()
+        {
+            var diReport = ShapesInspector.Read(
+                [TestAssemblyPath],
+                typeFilter: "RefTrace.ShapeFixtures.GenericDi*");
+
+            Assert.IsFalse(diReport.CaptiveDependencies.Any(c => c.SingletonImplementation == "RefTrace.ShapeFixtures.GenericDiOrderConsumer"),
+                "Singleton depending on singleton IGenericDiHandler<GenericDiOrder> must not be flagged because another closed instantiation is scoped.");
+            var realCaptive = diReport.CaptiveDependencies.Single(c => c.SingletonImplementation == "RefTrace.ShapeFixtures.GenericDiInvoiceConsumer");
+            Assert.Contains("GenericDiInvoice", realCaptive.CapturedService, StringComparison.Ordinal);
+            Assert.AreEqual("scoped", realCaptive.CapturedLifetime);
+
+            Assert.IsFalse(diReport.CaptiveDependencies.Any(c => c.SingletonImplementation == "RefTrace.ShapeFixtures.GenericDiTypeofOrderConsumer"),
+                "Non-generic AddSingleton(typeof(IGenericDiHandler<GenericDiOrder>), ...) must preserve generic arguments.");
+
+            var genericDecorator = diReport.Decorators.Single(d => d.Type == "RefTrace.ShapeFixtures.GenericDiOrderDecorator");
+            Assert.AreEqual("decorator", genericDecorator.Kind);
+            Assert.AreEqual("RefTrace.ShapeFixtures.IGenericDiHandler`1", genericDecorator.ServiceType);
+            Assert.Contains("Handle", genericDecorator.DelegatedMethods);
+
+            var multiDimReport = ShapesInspector.Read(
+                [TestAssemblyPath],
+                typeFilter: "RefTrace.ShapeFixtures.MultiDimOverload*");
+            Assert.IsFalse(multiDimReport.UnreachableMethods.Any(m => m.Method == "Used1D"),
+                "Called 1D int[] overload helper must remain reachable.");
+            Assert.IsTrue(multiDimReport.UnreachableMethods.Any(m => m.Method == "Unused2D"),
+                "Uncalled 2D int[,] overload must not collide with 1D int[] overload.");
+
+            Assert.IsNotNull(typeof(RefTrace.ShapeFixtures.FileScopedDeadShape));
+            var fileLocalReport = ShapesInspector.Read(
+                [TestAssemblyPath],
+                typeFilter: "RefTrace.ShapeFixtures.*FileScopedDeadShape");
+            Assert.IsTrue(fileLocalReport.UnreachableMethods.Any(m => m.Method == "DeadFileLocalMethod"),
+                "Hand-written file-local class dead method must be reported as unreachable.");
+        }
+
         private static MemoryStream CreateSameNamedTypePe(string assemblyName, TypeAttributes visibility, string methodName)
         {
             var metadata = new MetadataBuilder();
@@ -508,5 +545,78 @@ namespace RefTrace.ShapeFixtures
         internal static int GeneratedValue => 3;
 
         internal static int DeadUserMethod() => 4;
+    }
+
+    public static class GenericDiContainer
+    {
+        public static (Type, Type) AddSingleton<TService, TImpl>() => (typeof(TService), typeof(TImpl));
+        public static Type AddSingleton<TImpl>() => typeof(TImpl);
+        public static (Type, Type) AddSingleton(Type serviceType, Type implType) => (serviceType, implType);
+        public static (Type, Type) AddScoped<TService, TImpl>() => (typeof(TService), typeof(TImpl));
+    }
+
+    public sealed record GenericDiOrder(int Id);
+    public sealed record GenericDiInvoice(int Id);
+
+    public interface IGenericDiHandler<T>
+    {
+        int Handle(T item);
+    }
+
+    public sealed class GenericDiOrderHandler : IGenericDiHandler<GenericDiOrder>
+    {
+        public int Handle(GenericDiOrder item) => item.Id;
+    }
+
+    public sealed class GenericDiInvoiceHandler : IGenericDiHandler<GenericDiInvoice>
+    {
+        public int Handle(GenericDiInvoice item) => item.Id;
+    }
+
+    public sealed class GenericDiOrderConsumer(IGenericDiHandler<GenericDiOrder> handler)
+    {
+        public int Run(GenericDiOrder item) => handler.Handle(item);
+    }
+
+    public sealed class GenericDiInvoiceConsumer(IGenericDiHandler<GenericDiInvoice> handler)
+    {
+        public int Run(GenericDiInvoice item) => handler.Handle(item);
+    }
+
+    public sealed class GenericDiTypeofOrderConsumer(IGenericDiHandler<GenericDiOrder> handler)
+    {
+        public int Run(GenericDiOrder item) => handler.Handle(item);
+    }
+
+    public sealed class GenericDiOrderDecorator(IGenericDiHandler<GenericDiOrder> inner) : IGenericDiHandler<GenericDiOrder>
+    {
+        public int Handle(GenericDiOrder item) => inner.Handle(item);
+    }
+
+    public static class GenericDiBootstrapper
+    {
+        public static object Register() =>
+        (
+            GenericDiContainer.AddSingleton<IGenericDiHandler<GenericDiOrder>, GenericDiOrderHandler>(),
+            GenericDiContainer.AddSingleton(typeof(IGenericDiHandler<GenericDiOrder>), typeof(GenericDiOrderHandler)),
+            GenericDiContainer.AddScoped<IGenericDiHandler<GenericDiInvoice>, GenericDiInvoiceHandler>(),
+            GenericDiContainer.AddSingleton<GenericDiOrderConsumer>(),
+            GenericDiContainer.AddSingleton<GenericDiInvoiceConsumer>(),
+            GenericDiContainer.AddSingleton<GenericDiTypeofOrderConsumer>()
+        );
+    }
+
+    public static class MultiDimOverloadHost
+    {
+        public static int Entry() => Sum(new int[1]);
+        internal static int Sum(int[] values) => Used1D(values.Length);
+        internal static int Sum(int[,] values) => Unused2D(values.Length);
+        internal static int Used1D(int n) => n + 1;
+        internal static int Unused2D(int n) => n + 2;
+    }
+
+    file sealed class FileScopedDeadShape
+    {
+        internal static int DeadFileLocalMethod() => 7;
     }
 }

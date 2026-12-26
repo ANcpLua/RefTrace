@@ -440,9 +440,13 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             // generic instantiation: class or value type, then the generic type and its arguments
             case 0x15:
                 if (blob.ReadByte() == 0x12) return (Content.Rejected, "is a reference type");
-                return blob.ReadTypeHandle().Kind == HandleKind.TypeDefinition
-                    ? (Content.Undecided, "is a generic value type whose fields depend on its type arguments")
-                    : (Content.Undecided, "is a value type defined in another assembly");
+                var genericHandle = blob.ReadTypeHandle();
+                if (genericHandle.Kind != HandleKind.TypeDefinition)
+                    return (Content.Undecided, "is a value type defined in another assembly");
+                var genericDef = reader.GetTypeDefinition((TypeDefinitionHandle)genericHandle);
+                if ((genericDef.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.AutoLayout)
+                    return (Content.Rejected, $"is {GetTypeFromDefinition(reader, (TypeDefinitionHandle)genericHandle, 0)}, a value type with auto layout");
+                return (Content.Undecided, "is a generic value type whose fields depend on its type arguments");
             case 0x11:
                 var handle = blob.ReadTypeHandle();
                 if (handle.Kind != HandleKind.TypeDefinition) return (Content.Undecided, "is a value type defined in another assembly");
