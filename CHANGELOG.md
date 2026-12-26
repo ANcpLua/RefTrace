@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.26.1
+
+* **`ref shapes`:**
+  * Seeds applied custom-attribute constructors from `reader.CustomAttributes` so internal applied attributes such as
+    `[Fprog.FunctionalCore]` are reachable while unapplied internal attributes are still reported (#107).
+  * Honors `[GeneratedCode]` and `[CompilerGenerated]` across declaring/enclosing types and owning properties/events
+    so source-generated helpers (such as STJ `JsonSerializerContext` types) are not flagged as unreachable (#107).
+  * Preserves closed generic type arguments in DI service registrations (both generic `Add*<IHandler<Order>, ...>()`
+    and non-generic `Add*(typeof(IHandler<Order>), ...)`) so distinct closed instantiations do not cross-contaminate
+    captive-dependency or cycle detection, while preserving open-generic fallback and decorator matching (#108).
+  * Preserves multi-dimensional array rank (`[,]`) in call-graph signatures so `int[,]` and `int[]` overloads stay
+    distinct (#108).
+* **`ref effects`:**
+  * Resolves multiple closed generic interface implementations independently (`Dual : IHandler<int>, IHandler<string>`),
+    checks declaring assembly in `IsOwnInitializer`, matches generic arity on explicit interface overrides, and keys the
+    implementation cache by assembly (#108).
+  * Exempts culture-invariant round-trip `ToString("O"/"R"/"s"/"u", null)` formats from `ReadsCulture` and stops
+    recording `NullCheck` for reversed `cgt.un(ldnull, var)` comparisons (#108).
+* **`ref layers`, `ref api`, and metadata:**
+  * Exempts hand-written C# `file` types from `MetadataOwners.IsCompilerGenerated` so `layers`, `shapes`, and `unused`
+    inspect file-local classes instead of dropping them (#108).
+  * Records `"il-field"` edges for `ldtoken` instructions referencing field `MemberReference` handles, sign-extends
+    `ldc.i4.s` and decodes low 32 bits for 8-byte constants in `IlReader`, and rejects local `AutoLayout` generic
+    value-type fields in `[ExtendedLayout]` checks (#108).
+* **`ref unused`, `ref outdated`, `ref assets`, `ref api`, and `ref aot publish`:**
+  * Fixes `UnusedInspector.IsSamePackageFamily` direction so unused satellite packages do not borrow usage from their
+    base package, honors `ExcludeAssets="build"` separately from `buildTransitive`, and stops
+    `ReleaseCatalog.RangeMinimum` from treating upper bounds (`< 2.0.0`, `<= 2.0.0`) as minimum versions (#108).
+  * Preserves partial NuGet source failures in `OutdatedInspector` (pins and Rider `jb` comparison) so failed feeds
+    return `incomplete` instead of `pass`, and splits `+` build metadata in `SdkStep` (#108).
+  * Stops `AssetsInspector.SelectTarget` from silently selecting a different RID when an explicit RID was requested,
+    defers `PackageArchive.BuildReferences` deduplication until the referenced DLL exists beside the build file (with
+    empty `<HintPath>` fallback to `Include`), normalizes trailing separators/case in `AotPublishInspector` output-dir
+    guards, and requires diagnostic colons in `AotPublishInspector.DiagnosticPattern` (#108).
+
 ## 0.26.0
 
 * **`RefTrace.Model` functional core purity:**
