@@ -387,7 +387,7 @@ public sealed class PackageApiTests(TestContext context)
         ImmutableArray<PackageAssembly> after = [Assembly("A", Type("N.Same", null, "public System.Void M()"), Type("N.New", null, "public System.Void M()"),
             Type("N.Members", null, "public System.Void Keep()", "public System.Void Old(System.Int64 value)"), Type("N.Base", "N.New"))];
 
-        var changes = ApiComparison.Compare(before, after);
+        var changes = ApiComparison.Compare(before, after).AsImmutableArray();
 
         CollectionAssert.AreEqual(new[] { "N.Base:changed", "N.Gone:removed", "N.Members:changed", "N.New:added" },
             changes.Select(change => change.Name + ":" + change.Change).ToArray());

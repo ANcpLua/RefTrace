@@ -454,7 +454,7 @@ public static partial class UnusedInspector
 
         // 4d. ContentFiles (source-only packages or bundled content).
         if (!ExcludesAsset(excluded, included, "contentFiles") && !pkgAssets.ContentFiles.IsEmpty)
-            return new NonCodePackageUsage("content-files", pkgAssets.ContentFiles[0]);
+            return new NonCodePackageUsage("content-files", pkgAssets.ContentFiles.AsSpan()[0]);
 
         // 4e. Native / runtime-only packages (e.g. DuckDB.NET.Bindings.Full native libraries, or compile-less runtime providers).
         if (FindNativeRuntimeAsset(pkgAssets, transitivePackages, reachableWithoutPkg, snapshot.Assets) is { } nativeAsset)
@@ -1243,7 +1243,7 @@ public static partial class UnusedInspector
 
     private static IReadOnlyList<string> PackageAssemblyNames(
         PackageAssetInfo assets,
-        IReadOnlyList<string> packageFolders,
+        IReadOnlyCollection<string> packageFolders,
         Dictionary<string, PackageAssemblyMetadata?> cache)
     {
         HashSet<string> names = [with(StringComparer.OrdinalIgnoreCase)];
@@ -1293,7 +1293,7 @@ public static partial class UnusedInspector
     private static PackageAssemblyMetadata? ReadPackageDllMetadata(
         string? libraryPath,
         string relativeAsset,
-        IReadOnlyList<string> packageFolders,
+        IReadOnlyCollection<string> packageFolders,
         Dictionary<string, PackageAssemblyMetadata?> cache)
     {
         var full = ResolvePackageFile(libraryPath, relativeAsset, packageFolders);
@@ -1304,7 +1304,7 @@ public static partial class UnusedInspector
         return metadata;
     }
 
-    private static string? ResolvePackageFile(string? libraryPath, string relativeAsset, IReadOnlyList<string> packageFolders)
+    private static string? ResolvePackageFile(string? libraryPath, string relativeAsset, IReadOnlyCollection<string> packageFolders)
     {
         if (string.IsNullOrWhiteSpace(libraryPath)) return null;
         var relLib = libraryPath.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
@@ -1711,7 +1711,7 @@ public static partial class UnusedInspector
         return oldest;
     }
 
-    private static IReadOnlyList<string> FormatWhyPath(IReadOnlyList<DependencyNode> path, string root)
+    private static IReadOnlyList<string> FormatWhyPath(IReadOnlyCollection<DependencyNode> path, string root)
         => path.Select(node => node.Kind == "root"
             ? SolutionFolder.Shown(node.ProjectPath ?? "", root)
             : string.IsNullOrEmpty(node.Version) ? node.Id : $"{node.Id}/{node.Version}").ToArray();

@@ -440,7 +440,7 @@ public static partial class CliApplication
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static string RenderPath(IReadOnlyList<DependencyNode> path)
+    private static string RenderPath(Fprog.EquatableArray<DependencyNode> path)
         => string.Join(" -> ", path.Select(n => n.Kind == "root" ? n.ProjectPath : $"{n.Id}/{n.Version}"));
 
     private static string RenderAssembly(AssemblyReport report)

@@ -270,8 +270,7 @@ public sealed class UnusedUnitTests
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(assetsJson));
         var snapshot = AssetsInspector.ReadTargetAssets(stream, "/fixture/project.assets.json", "net11.0");
 
-        Assert.HasCount(1, snapshot.PackageFolders);
-        Assert.AreEqual("/tmp/packages/", snapshot.PackageFolders[0]);
+        Assert.AreEqual("/tmp/packages/", snapshot.PackageFolders.Single());
 
         var placeholder = snapshot.Packages["Placeholder.Lib"];
         Assert.IsEmpty(placeholder.AnalyzerAssets);
@@ -281,8 +280,7 @@ public sealed class UnusedUnitTests
 
         // Even when RestoreEnableAnalyzerAssets was off, PackageAnalyzerFiles detects real analyzer DLLs from libraries[].files.
         var analyzer = snapshot.Packages["Analyzer.Only"];
-        Assert.HasCount(1, analyzer.PackageAnalyzerFiles);
-        Assert.AreEqual("analyzers/dotnet/cs/Analyzer.Only.dll", analyzer.PackageAnalyzerFiles[0]);
+        Assert.AreEqual("analyzers/dotnet/cs/Analyzer.Only.dll", analyzer.PackageAnalyzerFiles.Single());
     }
 
     [TestMethod]
