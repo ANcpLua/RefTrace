@@ -22,6 +22,7 @@ public sealed class DiagnosticLogger : ILogger, IDisposable
     private readonly object _gate = new();
     private readonly HashSet<string> _started = new(StringComparer.Ordinal);
     private StreamWriter? _file;
+    private IEventSource? _eventSource;
 
     public LoggerVerbosity Verbosity { get; set; }
 
@@ -30,13 +31,38 @@ public sealed class DiagnosticLogger : ILogger, IDisposable
 
     public void Initialize(IEventSource eventSource)
     {
-        if (Parameters is not { } file || file.Trim().Length == 0)
+        if (eventSource is null) throw new ArgumentNullException(nameof(eventSource));
+        var file = Parameters?.Trim();
+        if (file is null || file.Length == 0)
             throw new LoggerException("RefTrace's diagnostic logger needs the file to write as its parameter.");
-        _file = new StreamWriter(file, append: true, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        eventSource.WarningRaised += (_, raised) => Write("warning", raised.Code, raised.File, raised.LineNumber, raised.Message, raised.ProjectFile);
-        eventSource.ErrorRaised += (_, raised) => Write("error", raised.Code, raised.File, raised.LineNumber, raised.Message, raised.ProjectFile);
+        lock (_gate)
+        {
+            _file?.Dispose();
+            _file = new StreamWriter(file, append: true, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            _eventSource = eventSource;
+        }
+        eventSource.WarningRaised += OnWarningRaised;
+        eventSource.ErrorRaised += OnErrorRaised;
         // A project starts once per target framework and once for each call of another project into it.
-        eventSource.ProjectStarted += (_, started) => Started(started.ProjectFile);
+        eventSource.ProjectStarted += OnProjectStarted;
+    }
+
+    private void OnWarningRaised(object? sender, BuildWarningEventArgs raised)
+    {
+        if (raised is not null)
+            Write("warning", raised.Code, raised.File, raised.LineNumber, raised.Message, raised.ProjectFile);
+    }
+
+    private void OnErrorRaised(object? sender, BuildErrorEventArgs raised)
+    {
+        if (raised is not null)
+            Write("error", raised.Code, raised.File, raised.LineNumber, raised.Message, raised.ProjectFile);
+    }
+
+    private void OnProjectStarted(object? sender, ProjectStartedEventArgs started)
+    {
+        if (started is not null)
+            Started(started.ProjectFile);
     }
 
     private void Started(string? project)
@@ -52,10 +78,19 @@ public sealed class DiagnosticLogger : ILogger, IDisposable
 
     public void Shutdown()
     {
+        IEventSource? source;
         lock (_gate)
         {
+            source = _eventSource;
+            _eventSource = null;
             _file?.Dispose();
             _file = null;
+        }
+        if (source is not null)
+        {
+            source.WarningRaised -= OnWarningRaised;
+            source.ErrorRaised -= OnErrorRaised;
+            source.ProjectStarted -= OnProjectStarted;
         }
     }
 
@@ -80,14 +115,43 @@ public sealed class DiagnosticLogger : ILogger, IDisposable
     }
 
     // Everything outside printable ASCII is escaped, so the file reads the same in every encoding.
+    // Unpaired UTF-16 surrogates are replaced with U+FFFD so System.Text.Json always parses the line.
     private static StringBuilder Member(StringBuilder json, string name, string? value)
     {
         json.Append('"').Append(name).Append("\":\"");
-        foreach (var character in value ?? "")
+        var text = value ?? "";
+        for (var i = 0; i < text.Length; i++)
         {
-            if (character is '"' or '\\') json.Append('\\').Append(character);
-            else if (character is < ' ' or > '~') json.Append("\\u").Append(((int)character).ToString("x4", CultureInfo.InvariantCulture));
-            else json.Append(character);
+            var character = text[i];
+            if (character is '"' or '\\')
+            {
+                json.Append('\\').Append(character);
+            }
+            else if (char.IsHighSurrogate(character))
+            {
+                if (i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+                {
+                    json.Append("\\u").Append(((int)character).ToString("x4", CultureInfo.InvariantCulture));
+                    json.Append("\\u").Append(((int)text[i + 1]).ToString("x4", CultureInfo.InvariantCulture));
+                    i++;
+                }
+                else
+                {
+                    json.Append("\\ufffd");
+                }
+            }
+            else if (char.IsLowSurrogate(character))
+            {
+                json.Append("\\ufffd");
+            }
+            else if (character is < ' ' or > '~')
+            {
+                json.Append("\\u").Append(((int)character).ToString("x4", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                json.Append(character);
+            }
         }
         return json.Append('"');
     }

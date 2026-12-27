@@ -16,14 +16,14 @@ internal sealed partial class Attribution
 {
     private readonly Dictionary<Suppression, HashSet<SilencedFinding>> _silenced = [];
     private readonly HashSet<Suppression> _uncertain = [];
-    private readonly Dictionary<string, List<Suppression>> _pragmas = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<Suppression>> _comments = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<Suppression>> _pragmas = new(SolutionFolder.PathComparer);
+    private readonly Dictionary<string, List<Suppression>> _comments = new(SolutionFolder.PathComparer);
     private readonly Dictionary<string, List<Suppression>> _attributes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Suppression>> _noWarn = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Suppression>> _loweredRules = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<Suppression>> _loweredInspections = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TypeSpan>> _typesByName = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<TypeSpan>> _typesByPath = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<TypeSpan>> _typesByPath = new(SolutionFolder.PathComparer);
 
     public Attribution(IEnumerable<Suppression> suppressions, IEnumerable<TypeSpan> types)
     {
@@ -86,7 +86,9 @@ internal sealed partial class Attribution
             var project = SolutionFolder.Shown(record.Project, root);
             foreach (var result in record.Results)
             {
-                if (result.Level is not ("warning" or "error") || result.File is null || DiagnosticSources.Within(result.File, root) is not { } path) continue;
+                if (result.Level is not ("warning" or "error")) continue;
+                var path = result.File is null ? DiagnosticSources.Within(record.Project, root) : DiagnosticSources.Within(result.File, root);
+                if (path is null) continue;
                 SilencedFinding finding = new(result.Code, path, result.Line, result.Level, result.Message, "build");
                 if (record.NoWarn.Contains(result.Code))
                 {
@@ -127,7 +129,7 @@ internal sealed partial class Attribution
             var project = Path.IsPathRooted(logged.Project)
                 ? SolutionFolder.Shown(logged.Project, root)
                 : DiagnosticSources.Relative(logged.Project, root);
-            if (!measured.Records.Any(record => SolutionFolder.Shown(record.Project, root) == project && record.NoWarn.Contains(logged.Code))) continue;
+            if (!measured.Records.Any(record => string.Equals(SolutionFolder.Shown(record.Project, root), project, SolutionFolder.PathComparison) && record.NoWarn.Contains(logged.Code))) continue;
             Credit(NoWarnFor(logged.Code, project), new(logged.Code, logged.Path, logged.Line, logged.Level, logged.Message, "build"));
         }
     }
@@ -139,9 +141,11 @@ internal sealed partial class Attribution
         foreach (var record in copied.Records)
             foreach (var result in record.Results)
             {
-                if (result.SuppressionType is not null || result.Level is not ("warning" or "error") || result.File is null || DiagnosticSources.Within(result.File, copyRoot) is not { } path
+                if (result.SuppressionType is not null || result.Level is not ("warning" or "error")
                     || record.NoWarn.Contains(result.Code) || !_loweredRules.TryGetValue(result.Code, out var keys))
                     continue;
+                var path = result.File is null ? DiagnosticSources.Within(record.Project, copyRoot) : DiagnosticSources.Within(result.File, copyRoot);
+                if (path is null) continue;
                 Credit(keys.Where(key => ProjectSuppressions.AppliesTo(key, path)), new(result.Code, path, result.Line, result.Level, result.Message, "build"));
             }
     }
@@ -173,7 +177,9 @@ internal sealed partial class Attribution
     }
 
     private IEnumerable<Suppression> NoWarnFor(string code, string project)
-        => _noWarn.TryGetValue(code, out var entries) ? entries.Where(entry => !entry.InProjectFile || entry.Path == project) : [];
+        => _noWarn.TryGetValue(code, out var entries)
+            ? entries.Where(entry => !entry.InProjectFile || string.Equals(entry.Path, project, SolutionFolder.PathComparison))
+            : [];
 
     // The last #pragma before the line that disables the ID, or every ID, and that no restore has ended.
     private List<Suppression> PragmaFor(string path, int line, string code)
@@ -189,21 +195,22 @@ internal sealed partial class Attribution
     {
         if (!_attributes.TryGetValue(code, out var attributes)) return [];
         var covering = attributes.Where(attribute => attribute.AssemblyLevel ? TargetCovers(attribute.Target, path, line)
-            : (attribute.Path == path && attribute.Line <= line && line <= attribute.EndLine)
+            : (string.Equals(attribute.Path, path, SolutionFolder.PathComparison) && attribute.Line <= line && line <= attribute.EndLine)
               || (attribute.TypeName is { } type && TypeContains(type, path, line))).ToList();
         if (justification is not null && covering.Where(attribute => attribute.Justification == justification).ToList() is { Count: not 0 } same) return same;
         return covering;
     }
 
     private bool TypeContains(string name, string path, int line)
-        => _typesByName.TryGetValue(name, out var spans) && spans.Any(span => span.Path == path && span.Start <= line && line <= span.End);
+        => _typesByName.TryGetValue(name, out var spans)
+            && spans.Any(span => string.Equals(span.Path, path, SolutionFolder.PathComparison) && span.Start <= line && line <= span.End);
 
     // A Target is a documentation ID such as ~M:Lib.Code.Run~System.Int32 or ~T:Lib.Code, or a name of the older
     // form Lib.Code.#Run(). It covers the place when a type it names, or the type of a member it names, or a
     // type in a namespace it names, contains the place; members are not told apart.
     private bool TargetCovers(string? target, string path, int line)
     {
-        if (target is null) return true;
+        if (string.IsNullOrWhiteSpace(target)) return true;
         var text = target.Trim().TrimStart('~');
         var kind = text.Length > 1 && text[1] == ':' ? text[0] : '?';
         var name = kind == '?' ? text : text[2..];
@@ -245,26 +252,38 @@ internal sealed partial class Attribution
                 if (!run.TryGetProperty("results", out var items) || items.ValueKind != JsonValueKind.Array) continue;
                 foreach (var result in items.EnumerateArray())
                 {
+                    if (result.ValueKind != JsonValueKind.Object) continue;
                     string? file = null;
                     var line = 0;
                     if (result.TryGetProperty("locations", out var locations) && locations.ValueKind == JsonValueKind.Array && locations.GetArrayLength() != 0
-                        && locations[0].TryGetProperty("physicalLocation", out var physical))
+                        && locations[0].ValueKind == JsonValueKind.Object
+                        && locations[0].TryGetProperty("physicalLocation", out var physical) && physical.ValueKind == JsonValueKind.Object)
                     {
                         if (physical.TryGetProperty("artifactLocation", out var artifact) && SolutionFolder.Text(artifact, "uri") is { Length: not 0 } uri)
                             file = Uri.TryCreate(uri, UriKind.Absolute, out var parsed) && parsed.IsFile ? parsed.LocalPath : Uri.UnescapeDataString(uri);
-                        if (physical.TryGetProperty("region", out var region) && region.TryGetProperty("startLine", out var start) && start.TryGetInt32(out var number))
+                        if (physical.TryGetProperty("region", out var region) && region.ValueKind == JsonValueKind.Object
+                            && region.TryGetProperty("startLine", out var start) && start.TryGetInt32(out var number))
                             line = number;
                     }
-                    string? type = null, justification = null;
+                    var message = result.TryGetProperty("message", out var text) ? SolutionFolder.Text(text, "text") ?? "" : "";
+                    var ruleId = (SolutionFolder.Text(result, "ruleId") ?? "").ToUpperInvariant();
+                    var level = SolutionFolder.Text(result, "level")
+                        ?? (SolutionFolder.Text(result, "kind") is { Length: not 0 } kind && kind != "fail" ? "none" : "warning");
                     if (result.TryGetProperty("suppressions", out var suppressions) && suppressions.ValueKind == JsonValueKind.Array && suppressions.GetArrayLength() != 0)
                     {
-                        var first = suppressions[0];
-                        justification = SolutionFolder.Text(first, "justification");
-                        type = first.TryGetProperty("properties", out var properties) ? SolutionFolder.Text(properties, "suppressionType") ?? "" : "";
+                        foreach (var entry in suppressions.EnumerateArray())
+                        {
+                            var justification = SolutionFolder.Text(entry, "justification");
+                            var type = entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("properties", out var properties)
+                                ? SolutionFolder.Text(properties, "suppressionType") ?? ""
+                                : "";
+                            results.Add(new(ruleId, level, file, line, message, type, justification));
+                        }
                     }
-                    var message = result.TryGetProperty("message", out var text) ? SolutionFolder.Text(text, "text") ?? "" : "";
-                    results.Add(new((SolutionFolder.Text(result, "ruleId") ?? "").ToUpperInvariant(), SolutionFolder.Text(result, "level") ?? "warning",
-                        file, line, message, type, justification));
+                    else
+                    {
+                        results.Add(new(ruleId, level, file, line, message, null, null));
+                    }
                 }
             }
         }

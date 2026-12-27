@@ -209,6 +209,107 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(any("EXP001" in item for item in diff["added"]))
             self.assertIn("Example::[obsolete error: use NewRun] public void Run()", diff["added"])
 
+    def test_inventory_handles_jsonc_global_json_and_null_msbuild_sdks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "global.json").write_text(
+                '// SDK config with comments and trailing comma\n'
+                '{\n'
+                '  /* block comment */\n'
+                '  "msbuild-sdks": { "Commented.Sdk": "1.2.3", },\n'
+                '}\n',
+                encoding="utf-8-sig",
+            )
+            folder = root / "app"
+            folder.mkdir()
+            (folder / "global.json").write_text('{"msbuild-sdks": null}\n', encoding="utf-8")
+            assets = folder / "assets.json"
+            assets.write_text('{"targets":{"net11.0":{}}}', encoding="utf-8")
+            other = root / "other"
+            other.mkdir()
+            other_assets = other / "assets.json"
+            other_assets.write_text('{"targets":{"net11.0":{}}}', encoding="utf-8")
+
+            projects = [
+                {"projectPath": str(folder / "App.csproj"), "assetsPath": str(assets)},
+                {"projectPath": str(other / "Other.csproj"), "assetsPath": str(other_assets)},
+            ]
+            with patch("tooling.reftrace_audit.__main__.ref_json", return_value={"packages": []}):
+                rows = inventory({"projects": projects}, ["ref"])
+            self.assertEqual(["Commented.Sdk"], [row["package"] for row in rows])
+
+    def test_failed_after_catalog_is_not_counted_as_newer_candidate_or_printed_as_selected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "inputs.json"
+            manifest.write_text(json.dumps({"root": str(root), "projects": []}), encoding="utf-8")
+            probes = root / "probes.json"
+            probes.write_text("{}", encoding="utf-8")
+            assembly = root / "RefTrace.Cli.dll"
+            assembly.write_bytes(b"fixture")
+            output = root / "output"
+            output.mkdir()
+
+            def get(url, **_kwargs):
+                if url.endswith("/index.json"):
+                    return b'{"versions":["1.0.0","2.0.0"]}'
+                raise AuditError("registration lookup failed")
+
+            def versions(_ref, _arguments):
+                return {"current": "1.0.0", "selected": "2.0.0", "selection": "stable"}
+
+            stdout = io.StringIO()
+            args = ["--manifest", str(manifest), "--output", str(output), "--ref-assembly", str(assembly),
+                    "--probes", str(probes), "--catalog-only"]
+            with (patch("tooling.reftrace_audit.__main__.inventory", return_value=[self.row("Flaky")]),
+                  patch("tooling.reftrace_audit.__main__.service_urls", return_value={"content": "https://feed/content/", "registration": "https://feed/registration/"}),
+                  patch("tooling.reftrace_audit.__main__.Cache.get", side_effect=get),
+                  patch("tooling.reftrace_audit.__main__.ref_json", side_effect=versions),
+                  patch("tooling.reftrace_audit.__main__.run", return_value="fixture-version"),
+                  patch("tooling.reftrace_audit.__main__.shutil.which", return_value=None),
+                  contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO())):
+                exit_code = main(args)
+            self.assertEqual(1, exit_code)
+            summary = stdout.getvalue()
+            self.assertIn("0 newer candidates; 1 failed collections", summary)
+            self.assertIn("Flaky: 1.0.0 -> FAILED", summary)
+
+    def test_case_only_version_difference_does_not_collide_on_mkdir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "inputs.json"
+            manifest.write_text(json.dumps({"root": str(root), "projects": []}), encoding="utf-8")
+            probes = root / "probes.json"
+            probes.write_text("{}", encoding="utf-8")
+            assembly = root / "RefTrace.Cli.dll"
+            assembly.write_bytes(b"fixture")
+            output = root / "output"
+            output.mkdir()
+
+            def get(url, **_kwargs):
+                if url.endswith("/index.json"):
+                    return b'{"versions":["1.0.0-RC.1","1.0.0-rc.1"]}'
+                return json.dumps({"listed": True, "published": "2026-11-20T00:00:00+00:00"}).encode()
+
+            def versions(_ref, _arguments):
+                return {"current": "1.0.0-RC.1", "selected": "1.0.0-rc.1", "selection": "current"}
+
+            args = ["--manifest", str(manifest), "--output", str(output), "--ref-assembly", str(assembly),
+                    "--probes", str(probes)]
+            with (patch("tooling.reftrace_audit.__main__.inventory", return_value=[{"package": "Pre", "current": "1.0.0-RC.1", "direct": True, "origins": ["f"]}]),
+                  patch("tooling.reftrace_audit.__main__.service_urls", return_value={"content": "https://feed/content/", "registration": "https://feed/registration/"}),
+                  patch("tooling.reftrace_audit.__main__.Cache.get", side_effect=get),
+                  patch("tooling.reftrace_audit.__main__.ref_json", side_effect=versions),
+                  patch("tooling.reftrace_audit.__main__.run", return_value="fixture-version"),
+                  patch("tooling.reftrace_audit.__main__.shutil.which", return_value=None),
+                  patch("tooling.reftrace_audit.__main__.package_evidence", return_value={"source": [{"status": "retrieved-at-nuspec-commit"}]}),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                exit_code = main(args)
+            report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(0, exit_code)
+            self.assertEqual("collected", report["packages"][0]["status"])
+            self.assertEqual(1, len(report["packages"][0]["evidence"]))
+
 
 if __name__ == "__main__":
     unittest.main()

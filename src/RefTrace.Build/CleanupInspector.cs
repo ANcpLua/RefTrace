@@ -47,7 +47,7 @@ public static partial class CleanupInspector
             throw new InspectionException("sdk-unavailable", "dotnet could not select an SDK for this folder: " + SolutionFolder.FirstLines(preflight[0]), root);
         var pin = SolutionFolder.PinnedJb(preflight[1], root);
 
-        var before = files.ToDictionary(file => file, file => Digest(Path.Combine(root, file)), StringComparer.Ordinal);
+        var before = files.ToDictionary(file => file, file => Digest(Path.Combine(root, file)), SolutionFolder.PathComparer);
         var othersBefore = await WorkingTreeChangesAsync(root, Start).ConfigureAwait(false);
         // --include takes paths relative to the solution folder, separated by ';' (measured with jb 2026.3.1).
         // jb builds the solution before it cleans up, so it resolves the names its style rules depend on.
@@ -77,10 +77,10 @@ public static partial class CleanupInspector
         var othersAfter = await WorkingTreeChangesAsync(root, Start).ConfigureAwait(false);
         // jb's build writes into bin and obj; build output is not an edit.
         var stray = othersBefore is null || othersAfter is null ? []
-            : othersBefore.Keys.Union(othersAfter.Keys, StringComparer.Ordinal)
+            : othersBefore.Keys.Union(othersAfter.Keys, SolutionFolder.PathComparer)
                 .Where(path => !before.ContainsKey(path)
                     && (othersBefore.TryGetValue(path, out var beforeHash) != othersAfter.TryGetValue(path, out var afterHash) || !Same(beforeHash, afterHash))
-                    && !path.Split('/')[..^1].Any(folder => folder is "bin" or "obj"))
+                    && !path.Split('/')[..^1].Any(folder => folder.Equals("bin", StringComparison.OrdinalIgnoreCase) || folder.Equals("obj", StringComparison.OrdinalIgnoreCase)))
                 .Order(StringComparer.Ordinal).ToArray();
         List<string> notes = [];
         if (pin is null)
@@ -102,15 +102,15 @@ public static partial class CleanupInspector
         ProcessResult status, prefix;
         try
         {
-            status = await start("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], TimeSpan.FromMinutes(5)).ConfigureAwait(false);
+            status = await start("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], TimeSpan.FromMinutes(5)).ConfigureAwait(false);
             if (status.ExitCode != 0) return null;
             // Git names each file from the top of the working tree; this is root's own path from there.
             prefix = await start("git", ["rev-parse", "--show-prefix"], TimeSpan.FromMinutes(1)).ConfigureAwait(false);
         }
         catch (System.ComponentModel.Win32Exception) { return null; }
         if (prefix.ExitCode != 0) return null;
-        var below = prefix.Output.Trim();
-        Dictionary<string, byte[]?> changes = new(StringComparer.Ordinal);
+        var below = prefix.Output.TrimEnd('\r', '\n');
+        Dictionary<string, byte[]?> changes = new(SolutionFolder.PathComparer);
         var entries = status.Output.Split('\0');
         for (var index = 0; index < entries.Length; index++)
         {
@@ -118,7 +118,7 @@ public static partial class CleanupInspector
             if (entry.Length < 4) continue;
             // With -z, a rename or a copy names its old path in the next entry.
             if (entry[0] is 'R' or 'C' || entry[1] is 'R' or 'C') index++;
-            if (!entry.AsSpan(3).StartsWith(below, StringComparison.Ordinal)) continue;
+            if (!entry.AsSpan(3).StartsWith(below, SolutionFolder.PathComparison)) continue;
             var path = entry[(3 + below.Length)..];
             changes[path] = Digest(Path.Combine(root, path));
         }

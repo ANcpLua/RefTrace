@@ -19,6 +19,7 @@ public static class SuppressionScope
     // The scope that what it silences needs, and the narrower form to write when the suppression reaches further.
     public static (string Scope, string? Narrower) Of(Suppression suppression, IReadOnlyList<SilencedFinding> silenced)
     {
+        if (silenced.Count == 0) return (Place, null);
         var needed = Needed(silenced);
         return Array.IndexOf(Order, needed) >= Array.IndexOf(Order, Reach(suppression)) ? (needed, null) : (needed, Narrower(needed, suppression, silenced));
     }
@@ -87,6 +88,7 @@ public static class SuppressionScope
                 snake.Append('_');
             snake.Append(char.ToLowerInvariant(character));
         }
-        return snake.Append("_highlighting").ToString();
+        if (snake[^1] != '_') snake.Append('_');
+        return snake.Append("highlighting").ToString();
     }
 }

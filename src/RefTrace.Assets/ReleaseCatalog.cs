@@ -18,27 +18,35 @@ public static class ReleaseCatalog
     {
         if (!NuGetVersion.TryParse(current, out var installed))
             throw new InspectionException("invalid-argument", "The current package version is not a NuGet version.");
-        using var document = JsonDocument.Parse(stream);
-        if (document.RootElement.ValueKind != JsonValueKind.Object
-            || !document.RootElement.TryGetProperty("versions", out var items) || items.ValueKind != JsonValueKind.Array)
-            throw new InspectionException("invalid-artifact", "Expected a NuGet flat-container index with a versions array.", sourcePath);
-        var versions = new List<NuGetVersion>();
-        foreach (var item in items.EnumerateArray())
+        JsonDocument document;
+        try { document = JsonDocument.Parse(stream); }
+        catch (JsonException error)
         {
-            if (item.ValueKind != JsonValueKind.String || !NuGetVersion.TryParse(item.GetString(), out var version))
-                throw new InspectionException("invalid-artifact", "The package index contains an invalid NuGet version.", sourcePath);
-            versions.Add(version);
+            throw new InspectionException("invalid-artifact", "The package index is not valid JSON: " + error.Message, sourcePath);
         }
-        var ordered = versions.Distinct(VersionComparer.VersionRelease)
-            .OrderBy(version => version, VersionComparer.VersionRelease).ToArray();
-        var stable = ordered.LastOrDefault(version => !version.IsPrerelease);
-        var preview = ordered.LastOrDefault(version => version.IsPrerelease);
-        var latest = ordered.LastOrDefault(version => Counts(version, installed, prerelease));
-        ReleaseDecision decision = latest is not null && VersionComparer.VersionRelease.Compare(latest, installed) > 0
-            ? new UpgradeRelease(latest.ToNormalizedString(), latest.IsPrerelease)
-            : new KeepRelease(installed.ToNormalizedString());
-        return new(sourcePath, installed.ToNormalizedString(), stable?.ToNormalizedString(),
-            preview?.ToNormalizedString(), decision.Version, decision.Reason);
+        using (document)
+        {
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("versions", out var items) || items.ValueKind != JsonValueKind.Array)
+                throw new InspectionException("invalid-artifact", "Expected a NuGet flat-container index with a versions array.", sourcePath);
+            var versions = new List<NuGetVersion>();
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String || !NuGetVersion.TryParse(item.GetString(), out var version))
+                    throw new InspectionException("invalid-artifact", "The package index contains an invalid NuGet version.", sourcePath);
+                versions.Add(version);
+            }
+            var ordered = versions.Distinct(VersionComparer.VersionRelease)
+                .OrderBy(version => version, VersionComparer.VersionRelease).ToArray();
+            var stable = ordered.LastOrDefault(version => !version.IsPrerelease);
+            var preview = ordered.LastOrDefault(version => version.IsPrerelease);
+            var latest = ordered.LastOrDefault(version => Counts(version, installed, prerelease));
+            ReleaseDecision decision = latest is not null && VersionComparer.VersionRelease.Compare(latest, installed) > 0
+                ? new UpgradeRelease(latest.ToNormalizedString(), latest.IsPrerelease)
+                : new KeepRelease(installed.ToNormalizedString());
+            return new(sourcePath, installed.ToNormalizedString(), stable?.ToNormalizedString(),
+                preview?.ToNormalizedString(), decision.Version, decision.Reason);
+        }
     }
 
     // The newest of the versions that `current` is compared with, as the source spells it; null when there is
@@ -88,8 +96,10 @@ public static class ReleaseCatalog
         var trimmed = requested.Trim();
         if (VersionRange.TryParse(trimmed, out var range))
             return range.MinVersion?.ToNormalizedString();
-        if ((trimmed.StartsWith(">=", StringComparison.Ordinal) || trimmed.StartsWith('>'))
-            && NuGetVersion.TryParse(trimmed.TrimStart('>', '=').Trim(), out var parsed))
+        var suffix = trimmed.StartsWith(">=", StringComparison.Ordinal) ? trimmed[2..]
+            : trimmed.StartsWith('>') ? trimmed[1..]
+            : null;
+        if (suffix is not null && NuGetVersion.TryParse(suffix.Trim(), out var parsed))
             return parsed.ToNormalizedString();
         return null;
     }
