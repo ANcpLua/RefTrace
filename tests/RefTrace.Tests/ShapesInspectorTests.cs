@@ -274,8 +274,8 @@ namespace RefTrace.Tests
             ]);
             Assert.IsFalse(cliReport.UnreachableMethods.Any(m => m.Type == "RefTrace.Cli.RefTraceJsonContext"),
                 "STJ source-generated JsonSerializerContext members must not be reported as unreachable.");
-            Assert.IsFalse(cliReport.UnreachableMethods.Any(m => m.Type == "Fprog.FunctionalCoreAttribute"),
-                "Applied internal [Fprog.FunctionalCore] attribute constructor must not be reported as unreachable.");
+            Assert.IsFalse(cliReport.UnreachableMethods.Any(m => m.Type == "Ward.FunctionalCoreAttribute"),
+                "Applied internal [Ward.FunctionalCore] attribute constructor must not be reported as unreachable.");
         }
 
         [TestMethod]

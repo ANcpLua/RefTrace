@@ -114,7 +114,9 @@ public sealed class ModernConstraints<TUnmanaged, TRefLike>
 // A closed class with a direct sealed subtype, a direct open subtype and an indirect subtype.
 public closed class Shape;
 public sealed class Circle : Shape;
+#pragma warning disable WD7004 // fixture: direct open subtype of closed class Shape is the case the metadata tests read.
 public class Polygon : Shape;
+#pragma warning restore WD7004
 public sealed class Square : Polygon;
 
 public sealed class Buffer(int[] values)

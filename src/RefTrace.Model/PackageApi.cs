@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
-using Fprog;
+using Ward;
 
 namespace RefTrace.Core;
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PackageIdentity(string Package, string Version, string Source, string Sha256,
     string Framework, EquatableArray<string> Frameworks)
 {
@@ -11,24 +11,24 @@ public sealed record PackageIdentity(string Package, string Version, string Sour
     public bool? Listed { get; init; }
 }
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PackageAssembly(string Path, AssemblyIdentity Identity, string? TargetFramework,
     string? InformationalVersion, bool IsReferenceAssembly, EquatableArray<ApiType> Types)
 {
     public string? ReferencedBy { get; init; }
 }
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PackageApiReport(PackageIdentity Package, EquatableArray<PackageAssembly> Assemblies);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record ApiTypeChange(string Name, string Change, string? Before, string? After,
     EquatableArray<string> Removed, EquatableArray<string> Added);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PackageApiChangeReport(PackageIdentity Before, PackageIdentity After, EquatableArray<ApiTypeChange> Types);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public static class ApiText
 {
     public static string Describe(ApiType type) => Head(type) + Facts(type);
@@ -76,7 +76,7 @@ public static class ApiText
     }
 }
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public static class ApiComparison
 {
     public static EquatableArray<ApiTypeChange> Compare(EquatableArray<PackageAssembly> before, EquatableArray<PackageAssembly> after)

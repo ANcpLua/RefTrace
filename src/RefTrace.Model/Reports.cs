@@ -1,19 +1,19 @@
 using System.Collections.Immutable;
-using Fprog;
+using Ward;
 
 namespace RefTrace.Core;
 
 // AnalyzerAssets is null when the restore did not record analyzer assets (NuGet 8.0, RestoreEnableAnalyzerAssets).
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record DependencyNode(
     string Id, string Version, string Kind, string? ProjectPath,
     EquatableArray<string> CompileAssets, EquatableArray<string> RuntimeAssets,
     EquatableArray<string>? AnalyzerAssets = null);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record DependencyEdge(string From, string To, string RequestedVersion);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record DependencyGraph(
     string SourcePath, string ProjectPath, string Target, string Framework,
     string? RuntimeIdentifier, string RootId,
@@ -23,33 +23,33 @@ public sealed record DependencyGraph(
     public bool AnalyzerAssetsRecorded { get; init; }
 }
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record DependencyTrace(string Dependency, bool Found, EquatableArray<DependencyNode> Path);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PolicyViolation(string Pattern, DependencyNode Dependency, EquatableArray<DependencyNode> Path);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PolicyReport(string SourcePath, string Target, bool Passed,
     EquatableArray<PolicyViolation> Violations, EquatableArray<string> UnresolvedDependencies);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PublishAgeSetting(string Source, string? SourceName, int MinimumHours,
     EquatableArray<string> ExceptionPatterns, EquatableArray<string> ConfigFiles);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PublishAgeCheck(string Result, string? Published, double? AgeHours, int MinimumHours, string? ExceptionPattern);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record AssemblyIdentity(string Name, string Version, string? Culture, string? PublicKeyToken);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record ApiParameter(string Name, string Type, string Passing, bool Optional, string? DefaultValue);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record ApiGenericParameter(string Name, EquatableArray<string> Constraints);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record ApiMember(string Name, string Kind, string Accessibility, bool IsStatic,
     string Type, EquatableArray<ApiParameter> Parameters, EquatableArray<ApiGenericParameter> GenericParameters,
     EquatableArray<string> Accessors, string Signature)
@@ -62,7 +62,7 @@ public sealed record ApiMember(string Name, string Kind, string Accessibility, b
     public bool? ObsoleteIsError { get; init; }
 }
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record ApiType(string Name, string Kind, EquatableArray<ApiGenericParameter> GenericParameters,
     string? BaseType, EquatableArray<string> Interfaces, EquatableArray<ApiMember> Members)
 {
@@ -76,7 +76,7 @@ public sealed record ApiType(string Name, string Kind, EquatableArray<ApiGeneric
     public bool? ObsoleteIsError { get; init; }
 }
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed class AssemblyReport(
     string sourcePath,
     AssemblyIdentity identity,

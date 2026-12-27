@@ -1101,7 +1101,7 @@ enabled via `Directory.Build.props` and `ANcpLua.NET.Sdk`), runs the .NET and Py
 judges Rider's warnings with `ref warnings RefTrace.slnx --gate -c Release --rider-only` built
 from the working tree, which runs the version of jb pinned in `dotnet-tools.json` without repeating
 the separate build, and holds `RefTrace.Model` to `effects --pure` with the tool it just built
-(`make purity`, which also fails when a tracked `*.cs` file holds `"FP0901`; CI does the same after its
+(`make purity`, which also fails when a tracked `*.cs` file holds `"WD8901`; CI does the same after its
 build on all three systems). `make warnings` runs `build`,
 `tools`, and that step on its own, from a copy of the tool in `artifacts/warnings-tool`, because the command's build in place writes to the folder
 the tool is built in. Linux CI runs `make warnings` in a parallel `warnings` job whenever code,
@@ -1132,7 +1132,7 @@ is a published release, not your changes.
 Layout:
 
 * `RefTrace.Model`: typed reports, graph queries and policies; no runtime package dependencies (build-time
-  `ANcpLua.Fprog.Analyzers` with `PrivateAssets="all"`).
+  `ANcpLua.Ward` from `ANcpLua.NET.Sdk` with `<WardTypes>true</WardTypes>`).
 * `RefTrace.Metadata`: PE/IL readers, SDK evidence and static reflection/AOT inspection.
 * `RefTrace.Assets`: NuGet restore-file adapter, and the package source and `.nupkg` reader of `ref api`.
 * `RefTrace.Runtime`: EventPipe observation and runtime event aggregation.

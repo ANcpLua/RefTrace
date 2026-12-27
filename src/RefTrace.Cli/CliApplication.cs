@@ -108,8 +108,8 @@ public static partial class CliApplication
             var graph = await ReadGraphAsync(parse.GetValue(checkFile)!, parse.GetValue(checkTarget), token).ConfigureAwait(false);
             var report = GraphQueries.Check(graph, [.. parse.GetValue(packages) ?? []], [.. parse.GetValue(projects) ?? []], OperatingSystem.IsWindows()) switch
             {
-                Fprog.Ok<PolicyReport> ok => ok.Value,
-                Fprog.Error<PolicyFailure> failure => throw new InspectionException(failure.Reason.Code, failure.Reason.Message),
+                Ward.Ok<PolicyReport> ok => ok.Value,
+                Ward.Error<PolicyFailure> failure => throw new InspectionException(failure.Reason.Code, failure.Reason.Message),
             };
             return (report, report.Passed ? 0 : 1, report.Passed
                 ? $"PASS: no forbidden dependencies in {report.Target}."
@@ -490,7 +490,7 @@ public static partial class CliApplication
         return string.Join(Environment.NewLine, lines);
     }
 
-    private static string RenderPath(Fprog.EquatableArray<DependencyNode> path)
+    private static string RenderPath(Ward.EquatableArray<DependencyNode> path)
         => string.Join(" -> ", path.Select(n => n.Kind == "root" ? n.ProjectPath ?? n.Id : $"{n.Id}/{n.Version}"));
 
     private static string RenderAssembly(AssemblyReport report)

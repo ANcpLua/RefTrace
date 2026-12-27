@@ -21,8 +21,8 @@ flowchart TD
     Build -. hands to MSBuild .-> Logger[BuildLogger: MSBuild logger]
 ```
 
-`Model` has no runtime package dependencies (only build-time `ANcpLua.Fprog.Analyzers` with
-`PrivateAssets="all"`). `Metadata` uses the BCL and Model; it has no NuGet,
+`Model` has no runtime package dependencies (`ANcpLua.Ward` runs at build time via `ANcpLua.NET.Sdk`,
+and `<WardTypes>true</WardTypes>` compiles `Ward.Option<T>`, `Ward.Result<T, TError>`, and `Ward.EquatableArray<T>`). `Metadata` uses the BCL and Model; it has no NuGet,
 TraceEvent or Spectre dependency. `Assets` owns the NuGet client dependency (`NuGet.ProjectModel`
 and `System.Security.Cryptography.Pkcs`). `Runtime`
 owns the diagnostic client and TraceEvent. `Build` owns subprocess execution, and asks `Assets`
@@ -105,7 +105,7 @@ solution-wide analysis: `build` fails on any warning or error of the build, and 
 fails on any warning or error of Rider. `make purity` then runs the built CLI
 (`artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll effects
 artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure`) over the compiled model assembly
-and checks that no tracked `*.cs` file holds `"FP0901`.
+and checks that no tracked `*.cs` file holds `"WD8901`.
 
 ## Different questions require different evidence
 
