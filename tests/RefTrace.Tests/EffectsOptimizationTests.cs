@@ -1,5 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using RefTrace.Metadata;
 
@@ -79,9 +82,69 @@ namespace RefTrace.Tests
         [TestMethod]
         public void NegatedIntLiteral_IsNotMisreadAsCurrentCultureComparison()
         {
-            var summary = Inspect("UnaryLiteralSamples", "CompareWithNegatedOne");
+            using var pe = CreateNegatedStringComparisonPe();
+            var report = EffectsInspector.Read([(pe, "NegatedLiteral.dll")], new EffectsQuery { Types = ["Fixture.NegatedSample"], Method = "Compare" });
+            var summary = report.Methods.Single();
             Assert.IsFalse(summary.Findings.Any(f => f.Category == "environment"),
                 "ldc.i4.1; neg produces -1, not StringComparison.CurrentCultureIgnoreCase (1).");
+        }
+
+        private static MemoryStream CreateNegatedStringComparisonPe()
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("NegatedLiteral.dll"),
+                metadata.GetOrAddGuid(new Guid("a7e2c144-84b3-4f1b-82de-990112233445")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("NegatedLiteral"), new Version(1, 0, 0, 0),
+                default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0),
+                default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objectType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            var stringType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("String"));
+            var comparisonType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("StringComparison"));
+
+            var equalsSigBuilder = new BlobBuilder();
+            new BlobEncoder(equalsSigBuilder).MethodSignature().Parameters(3,
+                ret => ret.Type().Boolean(),
+                p =>
+                {
+                    p.AddParameter().Type().String();
+                    p.AddParameter().Type().String();
+                    p.AddParameter().Type().Type(comparisonType, isValueType: true);
+                });
+            var stringEquals = metadata.AddMemberReference(stringType, metadata.GetOrAddString("Equals"), metadata.GetOrAddBlob(equalsSigBuilder));
+
+            var compareSigBuilder = new BlobBuilder();
+            new BlobEncoder(compareSigBuilder).MethodSignature().Parameters(2,
+                ret => ret.Type().Boolean(),
+                p =>
+                {
+                    p.AddParameter().Type().String();
+                    p.AddParameter().Type().String();
+                });
+
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("NegatedSample"),
+                objectType, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var bodies = new BlobBuilder();
+            var encoder = new MethodBodyStreamEncoder(bodies);
+            var il = new InstructionEncoder(new BlobBuilder());
+            il.OpCode(ILOpCode.Ldarg_0);
+            il.OpCode(ILOpCode.Ldarg_1);
+            il.OpCode(ILOpCode.Ldc_i4_1);
+            il.OpCode(ILOpCode.Neg);
+            il.Call(stringEquals);
+            il.OpCode(ILOpCode.Ret);
+            var bodyOffset = encoder.AddMethodBody(il);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("Compare"), metadata.GetOrAddBlob(compareSigBuilder), bodyOffset, MetadataTokens.ParameterHandle(1));
+
+            var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll),
+                new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly);
+            var output = new BlobBuilder();
+            pe.Serialize(output);
+            return new(output.ToArray());
         }
 
         [TestMethod]
@@ -196,16 +259,6 @@ namespace RefTrace.EffectsSoundnessFixtures
     public static class BaseDelegateSamples
     {
         public static int InvokeBaseDelegate(BaseDelegateChild child, int x) => child.InvokeBase(x);
-    }
-
-    public static class UnaryLiteralSamples
-    {
-        public static bool CompareWithNegatedOne(string a, string b)
-        {
-            var one = 1;
-            var neg = -one;
-            return string.Equals(a, b, neg == -1 ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
-        }
     }
 
     public static class OwnerResolutionSample
