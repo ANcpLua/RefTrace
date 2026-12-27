@@ -188,6 +188,7 @@ public static partial class SuppressionBaseline
         if (name.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
             || extension is ".globalconfig" or ".editorconfig")
         {
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
             var lines = text.ReplaceLineEndings("\n").Split('\n');
             return ProjectSuppressions.Keys(file, text).Select(key => new Suppression(ProjectSuppressions.EditorConfig, shown, key.Line, key.Id, lines[key.Line - 1].Trim())
             {

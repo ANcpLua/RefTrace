@@ -190,7 +190,7 @@ public static partial class UnusedInspector
 
                 var definingLine = xmlCache.FindPackageReferenceLine(effectiveDefining, pkgRef.Id, isGlobalRef);
                 var realDefining = string.IsNullOrWhiteSpace(effectiveDefining) ? snapshot.RealProjectPath : realPaths.Get(effectiveDefining);
-                var shownDefining = SolutionFolder.Shown(effectiveDefining, root);
+                var shownDefining = SolutionFolder.Shown(realDefining, root);
 
                 PackageUsageOutcome outcome;
                 if (snapshot.AssemblyUsage is null)
@@ -204,7 +204,7 @@ public static partial class UnusedInspector
                         packageMetaCache, functionalBuildCache, sourceCache);
                 }
 
-                allEvaluatedRefs.Add(new(snapshot, pkgRef, pkgAssets, origin, effectiveDefining, realDefining, shownDefining, definingLine, isGlobalRef, outcome));
+                allEvaluatedRefs.Add(new(snapshot, pkgRef, pkgAssets, origin, realDefining, shownDefining, definingLine, isGlobalRef, outcome));
 
                 // Record non-IL / conditional-attribute classifications transparently in the report.
                 switch (outcome)
@@ -1862,7 +1862,6 @@ public static partial class UnusedInspector
         EvaluatedPackageReference PackageRef,
         PackageAssetInfo PackageAssets,
         RefOrigin Origin,
-        string DefiningFile,
         string RealDefiningFile,
         string ShownDefiningFile,
         int DefiningLine,
