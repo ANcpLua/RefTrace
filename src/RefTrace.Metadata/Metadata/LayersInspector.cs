@@ -1,4 +1,4 @@
-using System.IO.Enumeration;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -113,14 +113,14 @@ public static class LayersInspector
         var assemblies = new List<string>(inputs.Count);
         var edgeSet = new HashSet<LayerEdge>();
         var definedNamespaces = new HashSet<string>(StringComparer.Ordinal);
-        var definedTypes = new HashSet<string>(StringComparer.Ordinal);
+        var definedTypes = new HashSet<(string Assembly, string Type)>();
         var typesScanned = 0;
         var methodsScanned = 0;
 
         foreach (var (stream, sourcePath) in inputs)
         {
             sourcePaths.Add(sourcePath);
-            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            using var pe = OpenPeReader(stream);
             if (!pe.HasMetadata)
                 throw new InspectionException("unsupported-artifact", $"Layer inspection requires a managed PE with metadata: {sourcePath}");
             var reader = pe.GetMetadataReader();
@@ -146,7 +146,7 @@ public static class LayersInspector
                     {
                         typesScanned++;
                         definedNamespaces.Add(ns);
-                        definedTypes.Add(logical);
+                        definedTypes.Add((names.AssemblyName, logical));
                     }
                 }
             }
@@ -162,7 +162,7 @@ public static class LayersInspector
                     if (logicalTarget is null) return;
                     resolvedTarget = logicalTarget;
                 }
-                if (resolvedTarget == sourceType) return;
+                if (targetAssembly == names.AssemblyName && resolvedTarget == sourceType) return;
                 if (resolvedTarget is "<Module>" or "<PrivateImplementationDetails>") return;
                 if (kind == "inheritance" && ImplicitBaseTypes.Contains(resolvedTarget)) return;
                 if (kind == "attribute" && CompilerAttributes.Contains(resolvedTarget)) return;
@@ -207,9 +207,10 @@ public static class LayersInspector
                             foreach (var (asm, tgt) in collector.CollectFromHandle(constraint.Type))
                                 Record(sourceType, null, asm, tgt, "signature");
                         }
+                        RecordAttributes(reader, names, collector, gp.GetCustomAttributes(), sourceType, null, Record);
                     }
 
-                    RecordAttributes(reader, names, typeDef.GetCustomAttributes(), sourceType, null, Record);
+                    RecordAttributes(reader, names, collector, typeDef.GetCustomAttributes(), sourceType, null, Record);
                 }
 
                 foreach (var fieldHandle in typeDef.GetFields())
@@ -219,7 +220,7 @@ public static class LayersInspector
                     foreach (var (asm, tgt) in collector.CollectFromField(field))
                         Record(sourceType, fieldName, asm, tgt, "field");
                     if (isDeclaredType)
-                        RecordAttributes(reader, names, field.GetCustomAttributes(), sourceType, fieldName, Record);
+                        RecordAttributes(reader, names, collector, field.GetCustomAttributes(), sourceType, fieldName, Record);
                 }
 
                 if (isDeclaredType)
@@ -227,12 +228,12 @@ public static class LayersInspector
                     foreach (var propHandle in typeDef.GetProperties())
                     {
                         var prop = reader.GetPropertyDefinition(propHandle);
-                        RecordAttributes(reader, names, prop.GetCustomAttributes(), sourceType, reader.GetString(prop.Name), Record);
+                        RecordAttributes(reader, names, collector, prop.GetCustomAttributes(), sourceType, reader.GetString(prop.Name), Record);
                     }
                     foreach (var eventHandle in typeDef.GetEvents())
                     {
                         var evt = reader.GetEventDefinition(eventHandle);
-                        RecordAttributes(reader, names, evt.GetCustomAttributes(), sourceType, reader.GetString(evt.Name), Record);
+                        RecordAttributes(reader, names, collector, evt.GetCustomAttributes(), sourceType, reader.GetString(evt.Name), Record);
                     }
                 }
 
@@ -250,22 +251,40 @@ public static class LayersInspector
                             Record(sourceType, memberName, asm, tgt, "signature");
                         foreach (var gpHandle in method.GetGenericParameters())
                         {
-                            foreach (var constraintHandle in reader.GetGenericParameter(gpHandle).GetConstraints())
+                            var gp = reader.GetGenericParameter(gpHandle);
+                            foreach (var constraintHandle in gp.GetConstraints())
                             {
                                 var constraint = reader.GetGenericParameterConstraint(constraintHandle);
                                 foreach (var (asm, tgt) in collector.CollectFromHandle(constraint.Type))
                                     Record(sourceType, memberName, asm, tgt, "signature");
                             }
+                            RecordAttributes(reader, names, collector, gp.GetCustomAttributes(), sourceType, memberName, Record);
                         }
-                        RecordAttributes(reader, names, method.GetCustomAttributes(), sourceType, memberName, Record);
+                        foreach (var paramHandle in method.GetParameters())
+                        {
+                            var param = reader.GetParameter(paramHandle);
+                            RecordAttributes(reader, names, collector, param.GetCustomAttributes(), sourceType, memberName, Record);
+                        }
+                        RecordAttributes(reader, names, collector, method.GetCustomAttributes(), sourceType, memberName, Record);
                     }
 
-                    if (method.RelativeVirtualAddress == 0) continue;
+                    if (method.RelativeVirtualAddress == 0
+                        || (method.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL)
+                        continue;
                     methodsScanned++;
                     var body = pe.GetMethodBody(method.RelativeVirtualAddress);
 
                     foreach (var (asm, tgt) in collector.CollectFromLocalSignature(body.LocalSignature))
                         Record(sourceType, memberName, asm, tgt, "local");
+
+                    foreach (var region in body.ExceptionRegions)
+                    {
+                        if (region.Kind == ExceptionRegionKind.Catch && !region.CatchType.IsNil)
+                        {
+                            foreach (var (asm, tgt) in collector.CollectFromHandle(region.CatchType))
+                                Record(sourceType, memberName, asm, tgt, "il-type");
+                        }
+                    }
 
                     foreach (var instruction in IlReader.Read(body.GetILContent().AsSpan()))
                     {
@@ -341,10 +360,21 @@ public static class LayersInspector
                 .Select(d => (d.SourceNamespace, d.TargetNamespace))));
         if (includeTypeCycles)
         {
-            cycles.AddRange(FindCycles("type", definedTypes,
-                edges.Where(e => definedTypes.Contains(e.SourceType) && definedTypes.Contains(e.TargetType)
-                        && !string.Equals(e.SourceType, e.TargetType, StringComparison.Ordinal))
-                    .Select(e => (e.SourceType, e.TargetType))));
+            var collidingTypes = definedTypes
+                .GroupBy(t => t.Type, StringComparer.Ordinal)
+                .Where(g => g.Count() > 1)
+                .Select(g => g.Key)
+                .ToHashSet(StringComparer.Ordinal);
+            string FormatTypeNode((string Assembly, string Type) key)
+                => collidingTypes.Contains(key.Type) ? $"{key.Type} ({key.Assembly})" : key.Type;
+
+            var typeNodeSet = definedTypes.Select(FormatTypeNode).ToHashSet(StringComparer.Ordinal);
+            cycles.AddRange(FindCycles("type", typeNodeSet,
+                edges.Where(e => definedTypes.Contains((e.SourceAssembly, e.SourceType))
+                        && definedTypes.Contains((e.TargetAssembly, e.TargetType))
+                        && !(string.Equals(e.SourceAssembly, e.TargetAssembly, StringComparison.Ordinal)
+                            && string.Equals(e.SourceType, e.TargetType, StringComparison.Ordinal)))
+                    .Select(e => (FormatTypeNode((e.SourceAssembly, e.SourceType)), FormatTypeNode((e.TargetAssembly, e.TargetType))))));
         }
 
         var violations = new List<LayerViolation>();
@@ -371,6 +401,7 @@ public static class LayersInspector
     private static void RecordAttributes(
         MetadataReader reader,
         MetadataNames names,
+        TypeCollector collector,
         CustomAttributeHandleCollection attributes,
         string sourceType,
         string? sourceMember,
@@ -380,7 +411,21 @@ public static class LayersInspector
         {
             var attribute = reader.GetCustomAttribute(handle);
             var ctor = names.Method(attribute.Constructor);
+            if (CompilerAttributes.Contains(ctor.Type)) continue;
             record(sourceType, sourceMember, ctor.Assembly, ctor.Type, "attribute");
+
+            // Collect generic attribute type arguments (e.g. [MyAttr<Infra.SqlClient>]) and constructor signature types.
+            if (attribute.Constructor.Kind == HandleKind.MemberReference)
+            {
+                foreach (var (asm, tgt) in collector.CollectFromMemberReference(reader.GetMemberReference((MemberReferenceHandle)attribute.Constructor)))
+                    record(sourceType, sourceMember, asm, tgt, "attribute");
+            }
+            else if (attribute.Constructor.Kind == HandleKind.MethodDefinition)
+            {
+                var def = reader.GetMethodDefinition((MethodDefinitionHandle)attribute.Constructor);
+                foreach (var (asm, tgt) in collector.CollectFromMethodSignature(def))
+                    record(sourceType, sourceMember, asm, tgt, "attribute");
+            }
         }
     }
 
@@ -400,11 +445,19 @@ public static class LayersInspector
             if (called.Member == ".ctor" && ImplicitBaseTypes.Contains(called.Type))
                 return;
         }
+        if (handle.Kind == HandleKind.MethodDefinition)
+        {
+            var def = reader.GetMethodDefinition((MethodDefinitionHandle)handle);
+            foreach (var (asm, tgt) in collector.CollectFromHandle(def.GetDeclaringType()))
+                record(sourceType, sourceMember, asm, tgt, kind);
+            foreach (var (asm, tgt) in collector.CollectFromMethodSignature(def))
+                record(sourceType, sourceMember, asm, tgt, kind);
+            return;
+        }
         IReadOnlyList<(string Assembly, string Type)> targets = handle.Kind switch
         {
             HandleKind.MethodSpecification => collector.CollectFromMethodSpecification(reader.GetMethodSpecification((MethodSpecificationHandle)handle)),
             HandleKind.MemberReference => collector.CollectFromMemberReference(reader.GetMemberReference((MemberReferenceHandle)handle)),
-            HandleKind.MethodDefinition => collector.CollectFromHandle(reader.GetMethodDefinition((MethodDefinitionHandle)handle).GetDeclaringType()),
             _ => []
         };
         foreach (var (asm, tgt) in targets)
@@ -419,9 +472,17 @@ public static class LayersInspector
         string? sourceMember,
         Action<string, string?, string, string, string> record)
     {
+        if (handle.Kind == HandleKind.FieldDefinition)
+        {
+            var def = reader.GetFieldDefinition((FieldDefinitionHandle)handle);
+            foreach (var (asm, tgt) in collector.CollectFromHandle(def.GetDeclaringType()))
+                record(sourceType, sourceMember, asm, tgt, "il-field");
+            foreach (var (asm, tgt) in collector.CollectFromField(def))
+                record(sourceType, sourceMember, asm, tgt, "il-field");
+            return;
+        }
         IReadOnlyList<(string Assembly, string Type)> targets = handle.Kind switch
         {
-            HandleKind.FieldDefinition => collector.CollectFromHandle(reader.GetFieldDefinition((FieldDefinitionHandle)handle).GetDeclaringType()),
             HandleKind.MemberReference => collector.CollectFromMemberReference(reader.GetMemberReference((MemberReferenceHandle)handle)),
             _ => []
         };
@@ -429,24 +490,78 @@ public static class LayersInspector
             record(sourceType, sourceMember, asm, tgt, "il-field");
     }
 
+    internal static PEReader OpenPeReader(Stream stream)
+    {
+        if (stream.CanSeek)
+            return new PEReader(stream, PEStreamOptions.LeaveOpen);
+        var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        buffer.Position = 0;
+        return new PEReader(buffer);
+    }
+
+    // Exact linear-time glob matcher supporting only '*' and '?' wildcards (so '<', '>', '"' in generic names stay literal).
+    internal static bool MatchesGlob(string pattern, string text)
+    {
+        var pi = 0;
+        var ti = 0;
+        var starIndex = -1;
+        var matchIndex = 0;
+
+        while (ti < text.Length)
+        {
+            if (pi < pattern.Length && (pattern[pi] == '?' || pattern[pi] == text[ti]))
+            {
+                pi++;
+                ti++;
+            }
+            else if (pi < pattern.Length && pattern[pi] == '*')
+            {
+                starIndex = pi++;
+                matchIndex = ti;
+            }
+            else if (starIndex >= 0)
+            {
+                pi = starIndex + 1;
+                ti = ++matchIndex;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (pi < pattern.Length && pattern[pi] == '*')
+            pi++;
+
+        return pi == pattern.Length;
+    }
+
     private static bool MatchesNamespaceFilter(string ns, string? filter)
-        => filter is null || FileSystemName.MatchesSimpleExpression(filter, ns, ignoreCase: false);
+        => filter is null || MatchesGlob(filter, ns);
 
     private static bool MatchesLayerTarget(string pattern, string ns, string type)
-        => FileSystemName.MatchesSimpleExpression(pattern, type, ignoreCase: false)
-           || (ns.Length > 0 && FileSystemName.MatchesSimpleExpression(pattern, ns, ignoreCase: false));
+        => MatchesGlob(pattern, type)
+           || (ns.Length > 0 && MatchesGlob(pattern, ns));
 
     // Iterative Tarjan SCC so deep graphs never overflow the call stack.
     internal static IReadOnlyList<DependencyCycle> FindCycles(
         string scope,
         IReadOnlyCollection<string> nodes,
-        IEnumerable<(string From, string To)> edges)
+        IEnumerable<(string From, string To)> edges,
+        bool includeSelfLoops = false)
     {
         var adjacency = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var node in nodes) adjacency[node] = [];
+        var selfLoops = includeSelfLoops ? new HashSet<string>(StringComparer.Ordinal) : null;
         foreach (var (from, to) in edges)
         {
-            if (from == to) continue;
+            if (from == to)
+            {
+                if (selfLoops is not null && adjacency.ContainsKey(from))
+                    selfLoops.Add(from);
+                continue;
+            }
             if (adjacency.TryGetValue(from, out var list) && adjacency.ContainsKey(to))
                 list.Add(to);
         }
@@ -507,7 +622,7 @@ public static class LayersInspector
                             component.Add(popped);
                             if (popped == current) break;
                         }
-                        if (component.Count >= 2)
+                        if (component.Count >= 2 || (selfLoops is not null && component.Count == 1 && selfLoops.Contains(component[0])))
                         {
                             component.Sort(StringComparer.Ordinal);
                             cycles.Add(new(scope, component));
