@@ -144,22 +144,24 @@ public sealed class BuildRuntimeToolingAuditTests(TestContext context)
         };
         var attribution = new Attribution([assemblyAttr, noWarn, lowered], []);
 
+        var repoRoot = Path.Combine(context.TestTempDirectory!, "repo");
         var record = new SuppressionsInspector.BuildRecord(
-            "/repo/App/App.csproj", "net11.0",
+            Path.Combine(repoRoot, "App", "App.csproj"), "net11.0",
             new HashSet<string>(StringComparer.Ordinal) { "CA1824" }, null, [], [],
             [
                 new CompilerResult("CA1014", "warning", null, 0, "Mark assemblies with CLSCompliant", "SuppressMessageAttribute", null),
                 new CompilerResult("CA1824", "warning", null, 0, "Mark assemblies with NeutralResourcesLanguageAttribute", null, null)
             ]);
-        attribution.FromBuild(new SuppressionsInspector.BuildMeasurement([record], []), "/repo");
+        attribution.FromBuild(new SuppressionsInspector.BuildMeasurement([record], []), repoRoot);
 
         Assert.AreEqual("App/App.csproj", Assert.ContainsSingle(attribution.Silenced(assemblyAttr)).Path);
         Assert.AreEqual("App/App.csproj", Assert.ContainsSingle(attribution.Silenced(noWarn)).Path);
 
+        var copyRoot = Path.Combine(context.TestTempDirectory!, "copy");
         var copyRecord = new SuppressionsInspector.BuildRecord(
-            "/copy/App/App.csproj", "net11.0", new HashSet<string>(StringComparer.Ordinal), null, [], [],
+            Path.Combine(copyRoot, "App", "App.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal), null, [], [],
             [new CompilerResult("CA1014", "warning", null, 0, "Mark assemblies with CLSCompliant", null, null)]);
-        attribution.FromCopy(new SuppressionsInspector.BuildMeasurement([copyRecord], []), "/copy");
+        attribution.FromCopy(new SuppressionsInspector.BuildMeasurement([copyRecord], []), copyRoot);
         Assert.AreEqual("App/App.csproj", Assert.ContainsSingle(attribution.Silenced(lowered)).Path);
 
         // SARIF reader must emit every entry in results[].suppressions rather than stopping at index 0.
