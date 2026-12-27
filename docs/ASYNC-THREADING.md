@@ -12,7 +12,7 @@ the installed RC3 SDK. Unchanged rows date from 2026-10-29; the RefTrace validat
 record keeps its own date and was not rerun.
 .NET 11.0.0 (SDK 11.0.100) was released on 2026-11-10 ([release notes][release-ga]);
 on 2026-11-23 `global.json` selected SDK 11.0.100 (since updated to `11.0.101`,
-`rollForward: "patch"`, `allowPrerelease: false`, `ANcpLua.NET.Sdk` `6.2.30`, `MSTest.Sdk` `4.5.3`).
+`rollForward: "patch"`, `allowPrerelease: false`, `ANcpLua.NET.Sdk` `7.0.0`, `MSTest.Sdk` `4.5.3`).
 On 2026-11-23 the version
 baseline was re-observed from the installed SDK, and every checklist row and correction
 that cites runtime source was rechecked against the `v11.0.0` runtime source (see the
@@ -112,7 +112,7 @@ Observed on 2026-11-23 on macOS ARM64 unless a row names another date.
 
 | Evidence | Observed value | Meaning |
 | --- | --- | --- |
-| Repository `global.json` and `dotnet --version` | `11.0.100`, roll-forward disabled, prereleases not allowed (historical 2026-11-23 baseline; current `global.json` pins `11.0.101` with `rollForward: "patch"`, `allowPrerelease: false`, `ANcpLua.NET.Sdk` `6.2.30`, `MSTest.Sdk` `4.5.3`) | Selected build SDK |
+| Repository `global.json` and `dotnet --version` | `11.0.100`, roll-forward disabled, prereleases not allowed (historical 2026-11-23 baseline; current `global.json` pins `11.0.101` with `rollForward: "patch"`, `allowPrerelease: false`, `ANcpLua.NET.Sdk` `7.0.0`, `MSTest.Sdk` `4.5.3`) | Selected build SDK |
 | Official .NET 11 release feed | SDK `11.0.100`; runtime `11.0.0`; release date `2026-11-10`; support phase `active`, release type `sts` | Latest published .NET 11 entry when checked on 2026-11-23, not a permanent pin recommendation |
 | Installed CoreCLR and ASP.NET Core shared framework | `11.0.0` | Available local runtime; its `System.Diagnostics.Process.dll` reports informational version `11.0.0+297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f` |
 | Selected Roslyn compiler | `5.12.0-1.26529.118+297acf930fb0f5c07fd4e51d78e521b4ad2e5d1f` (`ref sdk`) | Actual compiler, rather than an inference from C# syntax. RefTrace references no Roslyn package; it only reads this version |
@@ -472,7 +472,7 @@ dotnet_diagnostic.MA0032.severity = none
 
 Note: the repository's `.editorconfig` also appends a `[src/RefTrace.Model/*.cs]` section
 setting `dotnet_analyzer_diagnostic.category-Unions.severity = error` and
-`fprog_pure_apis = System.IO.Enumeration.FileSystemName` for `ANcpLua.Fprog.Analyzers`.
+`ward_pure_apis = System.IO.Enumeration.FileSystemName` for `ANcpLua.Ward`.
 
 ### Annotations are explicit exceptions
 

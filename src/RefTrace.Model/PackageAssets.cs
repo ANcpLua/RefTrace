@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
-using Fprog;
+using Ward;
 
 namespace RefTrace.Core;
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PackageAssetInfo(
     string Id,
     string Version,
@@ -18,7 +18,7 @@ public sealed record PackageAssetInfo(
     EquatableArray<string> NativeAssets,
     EquatableArray<string> ContentFiles);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed class TargetAssetsSnapshot(
     DependencyGraph graph,
     EquatableArray<string> packageFolders,

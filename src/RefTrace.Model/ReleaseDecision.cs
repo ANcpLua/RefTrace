@@ -1,12 +1,12 @@
 namespace RefTrace.Core;
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record KeepRelease(string Version);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record UpgradeRelease(string Version, bool IsPrerelease);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public readonly union ReleaseDecision(KeepRelease, UpgradeRelease)
 {
     public string Version => this switch

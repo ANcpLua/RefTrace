@@ -126,7 +126,7 @@ jobs:
           set -euo pipefail
           dotnet artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll effects artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure
           rc=0
-          git grep -n '"FP0901' -- '*.cs' || rc=$?
+          git grep -n '"WD8901' -- '*.cs' || rc=$?
           test "$rc" -eq 1
       - name: Test
         if: needs.changes.outputs.code == 'true'

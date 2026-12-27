@@ -1,13 +1,13 @@
 using System.Collections.Immutable;
 using System.IO.Enumeration;
-using Fprog;
+using Ward;
 
 namespace RefTrace.Core;
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public sealed record PolicyFailure(string Code, string Message);
 
-[Fprog.FunctionalCore]
+[Ward.FunctionalCore]
 public static class GraphQueries
 {
     public static DependencyTrace Explain(DependencyGraph graph, string dependency)
