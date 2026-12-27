@@ -2,8 +2,8 @@
 
 ## 0.26.4
 
-* **Build:** moves from `ANcpLua.Fprog.Analyzers`, which `ANcpLua.Ward` absorbed, to Ward 1.0.2 through
-  `ANcpLua.NET.Sdk` 7.0.2 (#123). The types compiled into `RefTrace.Model` and the marker attributes are now in the
+* **Build:** moves from `ANcpLua.Fprog.Analyzers`, which `ANcpLua.Ward` absorbed, to Ward 1.0.3 through
+  `ANcpLua.NET.Sdk` 7.0.5 (#123). The types compiled into `RefTrace.Model` and the marker attributes are now in the
   namespace `Ward` instead of `Fprog`. No command, option, output or `schemaVersion` changes.
 
 ## 0.26.3
