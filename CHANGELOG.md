@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.26.3
+
+* **`ref effects` soundness and metadata pipeline performance:**
+  * Fixes soundness and edge-case bugs: treats `[Out]` as replacing only on `ByReference` parameters, merges
+    `Literal` and `Function` in `MethodEffects.Flow` so conditional format strings (`iso ? "O" : "G"`) do not stay
+    frozen as pure, flags `null`, nullable, or unknown `IFormatProvider`/`CultureInfo` arguments on `string`
+    (`ToUpper`, `ToLower`, `Compare`, `StartsWith`, `EndsWith`) and `MemoryExtensions` (`ToLower`, `ToUpper`), flags
+    `Guid.CreateVersion7(DateTimeOffset)` as `non-determinism`, forbids `NewSlot` shadowing matches for class virtual
+    dispatch while preserving interface implementations, tracks `FunctionIsVirtual` to separate `ldftn` from
+    `ldvirtftn` delegates, invalidates nullability in `StoreThrough`, requires `.All` exact settled handlers in
+    `isInterpolated`, pushes `([], System.Int32)` for comparison opcodes (preserving `NullTest` on `Ceq`/`Cgt_un` and
+    clearing it on `Cgt`/`Clt`/`Clt_un`), clears stale literals on `Neg`/`Not`, recognizes `System.IO.BinaryWriter` as
+    a sink and propagates receiver elements on `Array.CopyTo`, evaluates `--since` old assemblies with their own
+    `.runtimeconfig.json` and tolerates malformed `.runtimeconfig.json` files, caps `Supertypes()` breadth-first
+    traversal at 256 collected supertypes, guards `EffectLocations` against stale PDBs and resolves `/_/` paths from the assembly directory first, and
+    resolves readable field/property/event/parameter names in `MetadataNames.Owner` (also improving `AotInspector`
+    annotation owners) (#116).
+  * Speeds up `IlReader`, `MetadataNames`, `TypeCollector`, `EffectProgram`, `EffectSolver`, and `MethodEffects` with
+    opcode lookup tables, decoded-name caching, single-pass signature loading, cached `MethodCfg`, indexed frame arrays,
+    and zero-allocation write sites (#116).
+* **`ref shapes`, `ref layers`, `ref reflection`, `ref aot`, `ref api`, `ref assembly`, and `ref sdk`:**
+  * Preserves cross-assembly same-name edges and isolates multi-assembly type collisions across `LayersInspector` and
+    `ShapesInspector`, detects 1-node self-referential DI constructor cycles while excluding `private`/`protected`/
+    `private protected` constructors, separates `op_Implicit`/`op_Explicit` overloads by return type in
+    `CallGraphBuilder`, skips non-IL methods with non-zero RVAs across inspectors, replaces `ShapesInspector` heuristic
+    `recentTypes`/`recentStrings` windows with single-pass abstract IL stack tracking (exact DI/keyed/factory/instance
+    parsing, gate-call tracking, and non-`this` decorator receiver checks), records generic attribute type arguments,
+    parameter/return/generic-param attributes, intra-assembly signature types, and `catch` types in `LayersInspector`,
+    fixes multi-dimensional array and nested generic override matching, replaces DOS wildcard globbing with exact
+    `*`/`?` matching, and handles generic base conditional attributes and malformed streams in `AssemblyUsageInspector`
+    (#118).
+  * Walks `ExportedType.Implementation` chains in `AssemblyInspector` so nested type forwarders are no longer dropped,
+    trims trailing separators in `SdkInspector`, guards `AotInspector` against malformed `ManagedNativeHeaderDirectory`
+    sections and reports `mixed-mode` images without `CorFlags.ILOnly`, attributes all helper methods on async/iterator
+    state-machine types (including `<>m__Finally*` and explicit interface `MoveNext`) to `DeclaredMethod` and expands
+    `ReflectionInspector.Classify` (adding assembly scopes `System.Reflection.Emit.ILGeneration`,
+    `System.Reflection.TypeExtensions` — also matched as a declaring type alongside `System.Type` — and
+    `System.Runtime.Serialization.Formatters`, plus `Delegate.CreateDelegate`/`DynamicInvoke`, `Assembly.CreateInstance`/`GetForwardedTypes`/`get_DefinedTypes`/
+    `get_ExportedTypes`/`ReflectionOnlyLoad*`, `Type.GetEvent*`/`GetNestedType*`/`GetInterface*`/`MakeArrayType`/
+    `MakeByRefType`/`MakePointerType`/`GetTypeFromProgID`/`GetTypeFromCLSID`/`GetDefaultMembers`,
+    `RuntimeHelpers.GetUninitializedObject`, `FormatterServices.GetUninitializedObject`/`GetSafeUninitializedObject`,
+    `FieldInfo.GetValueDirect`/`SetValueDirect`, `EventInfo.AddEventHandler`/`RemoveEventHandler`, and
+    `LambdaExpression.CompileToMethod`), and consolidates `ApiSurface` attribute scanning while fixing
+    `ByReferencePassing` (`[In] ref` / `[In, Out] ref`), `ref` vs `ref readonly` return formatting, `[Union]` ctor
+    fallback, `ExtendedLayout` (`TypedReference`/`IsByRefLikeAttribute`/local generic fields/reference-constrained type
+    parameters), `DecimalConstantAttribute`, `unmanaged`/`allows ref struct` constraints, exact
+    `modreq(IsExternalInit)` matching, and crashes on duplicate parameters, duplicate extension markers, `null`
+    `DerivedTypes`, and orphan `NestedPublic` types (#117).
+* **`ref suppressions`, `ref warnings`, `ref cleanup`, `ref unused`, `ref outdated`, `ref runtime`, `ref assets`, CLI, and audit tooling:**
+  * Hardens `ProjectSuppressions` (cached non-backtracking globs, safe `[...]` escapes, BOM stripping, accurate
+    `accepted-warnings.json` line tracking), `SourceSuppressions` (`==`/`!=`/`<=`/`>=` and generic attribute skipping),
+    `CSharpText` (BOM, unclosed char literals, interpolation format specifiers, trailing quotes in raw strings, empty
+    multiline raw strings), `SuppressionBaseline` (`.fsproj`/`.vbproj`, UTF-8 BOM stripping), `SuppressionAttribution`
+    (assembly-level SARIF diagnostics, multi-entry `suppressions[]`, case-aware path comparisons), `SuppressionScope`,
+    `ConditionalAttributeScanner`, `DiagnosticRows` (merging duplicate build/Rider rows without clobbering),
+    `JudgedProjects`, `CleanupInspector`, `PathSpelling` (symlink depth guard & `ELOOP` handling), `ProcessCapture`
+    (UTF-8 encoding, `Win32Exception`/cancel-drain handling), `DiagnosticLogger` (synchronized shutdown & unpaired
+    surrogate replacement), `IssueTrackers`/`SuppressionAnnotation` (YouTrack digits/underscores, GitHub traversal
+    rejection, timeout handling), `OutdatedInspector`, `AotPublishInspector`, `ProjectInputs`, `InspectCodeNotes`,
+    `ReleaseCatalog`, `DotNetReleases`, `PackageFeed` (bounded downloads, NuGet ID validation) and `PackageArchive`
+    (`DtdProcessing.Prohibit`), `RuntimeInspector`/`RuntimeObservationBuilder`, `RefTrace.Model` (`ApiComparison`,
+    `GraphQueries`), `RefTrace.Cli` (`ApiVersionAsOption`, `ref api <nupkg> --since <version>`, `ref help <unknown> --json`,
+    `ref suppressions --gate` unmeasured+problem output, shared `CliText`), and `UnusedInspector`/`AssetsInspector`
+    performance (#115, #119).
+  * Hardens `tooling/reftrace_audit` and `smoke_update.py` (bounded gzip decompression, JSONC `global.json`, case-only
+    directory dedupe, failed-row filtering, UTF-8 I/O), ensures `plugins/*` triggers `SkillTests` in CI, updates build
+    pins (`ANcpLua.NET.Sdk` `6.2.28` to `6.2.30`, `ANcpLua.Fprog.Analyzers` `0.21.0` to `0.22.0`, `Meziantou.Analyzer`
+    `3.0.362` to `3.0.363`), and syncs documentation accuracy across `README.md`, `ARCHITECTURE.md`, `CLAUDE.md`,
+    `GEMINI.md`, and `docs/` (#106, #113, #114, #115, #119).
+
 ## 0.26.2
 
 * **`ref effects` and `ref reflection` soundness:**
