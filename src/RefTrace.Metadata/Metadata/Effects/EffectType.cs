@@ -46,6 +46,25 @@ internal sealed class EffectType(EffectTypeKind kind, string name, string assemb
         _ => Arguments.IsEmpty ? Name : Name + "<" + string.Join(",", Arguments.Select(a => a.Display)) + ">"
     };
 
+    public bool HasPointer()
+    {
+        if (Kind is EffectTypeKind.Pointer or EffectTypeKind.FunctionPointer) return true;
+        for (var i = 0; i < Arguments.Length; i++)
+            if (Arguments[i].HasPointer()) return true;
+        return false;
+    }
+
+    // Matches MetadataNames's signature formatting so EffectMethod.Signature needs no separate signature decode.
+    public string ReportName => field ??= Kind switch
+    {
+        EffectTypeKind.Primitive => Name.StartsWith("System.", StringComparison.Ordinal) ? Name["System.".Length..] : Name,
+        EffectTypeKind.Array => Arguments[0].ReportName + "[]",
+        EffectTypeKind.ByReference => Arguments[0].ReportName + "&",
+        EffectTypeKind.Pointer => Arguments[0].ReportName + "*",
+        EffectTypeKind.FunctionPointer => "method-pointer",
+        _ => Name
+    };
+
     public static EffectType SystemArray { get; } = new(EffectTypeKind.Named, "System.Array", "System.Runtime");
     public static EffectType Primitive(string name) => new(EffectTypeKind.Primitive, name);
     // Two different types met where branches of the code join: any type can be behind the value.

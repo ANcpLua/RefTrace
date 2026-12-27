@@ -44,6 +44,7 @@ internal sealed class EffectNode(int id, EffectNodeKind kind)
     // Struct values copied into this object as a whole.
     public int[] Copied { get; set; } = [];
     public EffectMethodReference? Function { get; set; }
+    public bool FunctionIsVirtual { get; set; }
     public int[] FunctionTarget { get; set; } = [];
 
     public int[] this[string field] => Fields is not null && Fields.TryGetValue(field, out var nodes) ? nodes : [];
@@ -65,14 +66,29 @@ internal static class NodeSets
     // Sorted sets of node numbers. A large set keeps the first ones: the rest are of the same making.
     private const int Limit = 32;
 
+    public static int[] Add(int[] set, int item)
+    {
+        if (set.Length == 0) return [item];
+        if (set.Length >= Limit) return set;
+        var index = Array.BinarySearch(set, item);
+        if (index >= 0) return set;
+        var insertAt = ~index;
+        var result = new int[set.Length + 1];
+        if (insertAt > 0) Array.Copy(set, 0, result, 0, insertAt);
+        result[insertAt] = item;
+        if (insertAt < set.Length) Array.Copy(set, insertAt, result, insertAt + 1, set.Length - insertAt);
+        return result;
+    }
+
     public static int[] Union(int[] left, int[] right)
     {
         if (right.Length == 0 || ReferenceEquals(left, right)) return left;
         if (left.Length == 0) return right;
+        if (left.Length >= Limit) return left;
         var extra = 0;
         foreach (var item in right)
             if (Array.BinarySearch(left, item) < 0) extra++;
-        if (extra == 0 || left.Length >= Limit) return left;
+        if (extra == 0) return left;
         var result = new int[left.Length + extra];
         int l = 0, r = 0, n = 0;
         while (l < left.Length || r < right.Length)
@@ -119,7 +135,7 @@ internal sealed class TypeRelations(EffectProgram program)
         if (storedDefinition is not null && wantedDefinition is not null)
         {
             if (program.IsSubtype(storedDefinition, wanted.Name) || !isExact && program.IsSubtype(wantedDefinition, stored.Name)) return false;
-            return !storedDefinition.IsInterface && !wantedDefinition.IsInterface || isExact || storedDefinition.IsSealed && !wantedDefinition.IsInterface
+            return !storedDefinition.IsInterface && !wantedDefinition.IsInterface || isExact
                 || storedDefinition.IsSealed || wantedDefinition.IsSealed;
         }
         if (storedDefinition is not null)

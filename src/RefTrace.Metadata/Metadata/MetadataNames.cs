@@ -8,6 +8,13 @@ namespace RefTrace.Metadata;
 
 internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvider<string, object?>
 {
+    private readonly Dictionary<TypeDefinitionHandle, string> _typeDefs = [];
+    private readonly Dictionary<TypeReferenceHandle, string> _typeRefs = [];
+    private readonly Dictionary<TypeSpecificationHandle, string> _typeSpecs = [];
+    private readonly Dictionary<TypeReferenceHandle, string> _refScopes = [];
+    private readonly Dictionary<TypeSpecificationHandle, string> _specScopes = [];
+    private readonly Dictionary<AssemblyReferenceHandle, string> _asmRefs = [];
+
     public string AssemblyName { get; } = reader.GetString(reader.GetAssemblyDefinition().Name);
 
     public string Type(EntityHandle handle) => handle.Kind switch
@@ -55,32 +62,110 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
     {
         if (handle.Kind == HandleKind.TypeReference)
         {
-            var scope = reader.GetTypeReference((TypeReferenceHandle)handle).ResolutionScope;
-            return scope.Kind switch
+            var tr = (TypeReferenceHandle)handle;
+            if (_refScopes.TryGetValue(tr, out var cached)) return cached;
+            var scope = reader.GetTypeReference(tr).ResolutionScope;
+            string result;
+            if (scope.Kind == HandleKind.AssemblyReference)
             {
-                HandleKind.AssemblyReference => reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)scope).Name),
-                HandleKind.TypeReference => Scope(scope),
-                _ => AssemblyName
-            };
+                var ar = (AssemblyReferenceHandle)scope;
+                if (!_asmRefs.TryGetValue(ar, out result!))
+                    _asmRefs[ar] = result = reader.GetString(reader.GetAssemblyReference(ar).Name);
+            }
+            else if (scope.Kind == HandleKind.TypeReference)
+            {
+                result = Scope(scope);
+            }
+            else
+            {
+                result = AssemblyName;
+            }
+            return _refScopes[tr] = result;
         }
         if (handle.Kind == HandleKind.TypeSpecification)
         {
-            var blob = reader.GetBlobReader(reader.GetTypeSpecification((TypeSpecificationHandle)handle).Signature);
-            var code = blob.ReadSignatureTypeCode();
-            if (code == SignatureTypeCode.GenericTypeInstance) code = blob.ReadSignatureTypeCode();
-            if (code == SignatureTypeCode.TypeHandle) return Scope(blob.ReadTypeHandle());
-            return "unknown";
+            var ts = (TypeSpecificationHandle)handle;
+            if (_specScopes.TryGetValue(ts, out var cached)) return cached;
+            var blob = reader.GetBlobReader(reader.GetTypeSpecification(ts).Signature);
+            var result = "unknown";
+            while (blob.RemainingBytes > 0)
+            {
+                var code = blob.ReadSignatureTypeCode();
+                if (code is SignatureTypeCode.RequiredModifier or SignatureTypeCode.OptionalModifier)
+                {
+                    _ = blob.ReadTypeHandle();
+                    continue;
+                }
+                if (code is SignatureTypeCode.GenericTypeInstance or SignatureTypeCode.SZArray or SignatureTypeCode.Array
+                    or SignatureTypeCode.ByReference or SignatureTypeCode.Pointer or SignatureTypeCode.Pinned)
+                {
+                    continue;
+                }
+                if (code == SignatureTypeCode.TypeHandle)
+                    result = Scope(blob.ReadTypeHandle());
+                break;
+            }
+            return _specScopes[ts] = result;
         }
         return AssemblyName;
     }
 
-    public string Owner(EntityHandle handle) => handle.Kind switch
+    private Dictionary<EntityHandle, string>? _memberOwners;
+
+    public string Owner(EntityHandle handle)
     {
-        HandleKind.AssemblyDefinition => AssemblyName,
-        HandleKind.TypeDefinition => Type(handle),
-        HandleKind.MethodDefinition => Method(handle).Type + "." + Method(handle).Member,
-        _ => handle.Kind + "#" + MetadataTokens.GetToken(handle).ToString("x8", CultureInfo.InvariantCulture)
-    };
+        switch (handle.Kind)
+        {
+            case HandleKind.AssemblyDefinition:
+                return AssemblyName;
+            case HandleKind.TypeDefinition:
+                return Type(handle);
+            case HandleKind.MethodDefinition:
+                var method = Method(handle);
+                return method.Type + "." + method.Member;
+            case HandleKind.FieldDefinition:
+                var field = Field(handle);
+                return field.Type + "." + field.Name;
+            case HandleKind.PropertyDefinition or HandleKind.EventDefinition or HandleKind.Parameter:
+                return ResolveMemberOwner(handle);
+            default:
+                return handle.Kind + "#" + MetadataTokens.GetToken(handle).ToString("x8", CultureInfo.InvariantCulture);
+        }
+    }
+
+    private string ResolveMemberOwner(EntityHandle handle)
+    {
+        if (_memberOwners is null)
+        {
+            var map = new Dictionary<EntityHandle, string>();
+            foreach (var typeHandle in reader.TypeDefinitions)
+            {
+                var typeDef = reader.GetTypeDefinition(typeHandle);
+                var typeName = Type(typeHandle);
+                foreach (var propHandle in typeDef.GetProperties())
+                    map[propHandle] = typeName + "." + reader.GetString(reader.GetPropertyDefinition(propHandle).Name);
+                foreach (var eventHandle in typeDef.GetEvents())
+                    map[eventHandle] = typeName + "." + reader.GetString(reader.GetEventDefinition(eventHandle).Name);
+                foreach (var methodHandle in typeDef.GetMethods())
+                {
+                    var methodDef = reader.GetMethodDefinition(methodHandle);
+                    var methodPrefix = typeName + "." + reader.GetString(methodDef.Name);
+                    foreach (var paramHandle in methodDef.GetParameters())
+                    {
+                        var param = reader.GetParameter(paramHandle);
+                        var paramName = reader.GetString(param.Name);
+                        map[paramHandle] = param.SequenceNumber == 0
+                            ? methodPrefix + ".return"
+                            : paramName.Length > 0 ? methodPrefix + "(" + paramName + ")" : methodPrefix + "(#" + param.SequenceNumber.ToString(CultureInfo.InvariantCulture) + ")";
+                    }
+                }
+            }
+            _memberOwners = map;
+        }
+        return _memberOwners.TryGetValue(handle, out var owner)
+            ? owner
+            : handle.Kind + "#" + MetadataTokens.GetToken(handle).ToString("x8", CultureInfo.InvariantCulture);
+    }
 
     public static string NamespaceOf(string metadataTypeName)
     {
@@ -92,21 +177,29 @@ internal sealed class MetadataNames(MetadataReader reader) : ISignatureTypeProvi
 
     public string GetTypeFromDefinition(MetadataReader metadata, TypeDefinitionHandle handle, byte rawTypeKind)
     {
+        if (_typeDefs.TryGetValue(handle, out var cached)) return cached;
         var type = metadata.GetTypeDefinition(handle);
         var declaring = type.GetDeclaringType();
-        if (!declaring.IsNil) return Type(declaring) + "+" + metadata.GetString(type.Name);
-        return PeMetadata.Qualified(metadata.GetString(type.Namespace), metadata.GetString(type.Name));
+        var name = !declaring.IsNil
+            ? GetTypeFromDefinition(metadata, declaring, 0) + "+" + metadata.GetString(type.Name)
+            : PeMetadata.Qualified(metadata.GetString(type.Namespace), metadata.GetString(type.Name));
+        return _typeDefs[handle] = name;
     }
 
     public string GetTypeFromReference(MetadataReader metadata, TypeReferenceHandle handle, byte rawTypeKind)
     {
+        if (_typeRefs.TryGetValue(handle, out var cached)) return cached;
         var type = metadata.GetTypeReference(handle);
-        if (type.ResolutionScope.Kind == HandleKind.TypeReference) return Type(type.ResolutionScope) + "+" + metadata.GetString(type.Name);
-        return PeMetadata.Qualified(metadata.GetString(type.Namespace), metadata.GetString(type.Name));
+        var name = type.ResolutionScope.Kind == HandleKind.TypeReference
+            ? GetTypeFromReference(metadata, (TypeReferenceHandle)type.ResolutionScope, 0) + "+" + metadata.GetString(type.Name)
+            : PeMetadata.Qualified(metadata.GetString(type.Namespace), metadata.GetString(type.Name));
+        return _typeRefs[handle] = name;
     }
 
     public string GetTypeFromSpecification(MetadataReader metadata, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind)
-        => metadata.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
+        => _typeSpecs.TryGetValue(handle, out var cached)
+            ? cached
+            : _typeSpecs[handle] = metadata.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
     public string GetArrayType(string elementType, ArrayShape shape) => elementType + "[]";
     public string GetByReferenceType(string elementType) => elementType + "&";
     public string GetFunctionPointerType(MethodSignature<string> signature) => "method-pointer";

@@ -24,14 +24,56 @@ internal readonly record struct IlOperation(int Offset, ILOpCode Code, int Opera
 
 internal static class IlReader
 {
+    private const ushort ValidFlag = 1;
+    private const ushort BranchFlag = 1 << 8;
+
+    private static readonly ushort[] SingleByteTable = BuildTable(twoByte: false);
+    private static readonly ushort[] TwoByteTable = BuildTable(twoByte: true);
+
+    private static ushort[] BuildTable(bool twoByte)
+    {
+        var table = new ushort[256];
+        foreach (var op in Enum.GetValues<ILOpCode>())
+        {
+            var code = (int)op;
+            int index;
+            if (twoByte)
+            {
+                if ((code & 0xff00) != 0xfe00) continue;
+                index = code & 0xff;
+            }
+            else
+            {
+                if ((code & ~0xff) != 0) continue;
+                index = code;
+            }
+            var size = OperandSize(code);
+            var kind = (int)ClassifyOperand(code);
+            var branch = IsBranch(code) ? BranchFlag : (ushort)0;
+            table[index] = (ushort)(ValidFlag | (size << 1) | (kind << 5) | branch);
+        }
+        return table;
+    }
+
     public static IReadOnlyList<IlCall> Calls(ReadOnlySpan<byte> bytes)
     {
-        var instructions = Read(bytes);
         var calls = new List<IlCall>();
-        foreach (var item in instructions)
+        var position = 0;
+        while (position < bytes.Length)
         {
-            if (item.Kind == IlOperandKind.Method)
-                calls.Add(new(item.Offset, item.Instruction, item.Token));
+            var offset = position;
+            var info = ReadOp(bytes, ref position, offset, out var code);
+            if (code == 0x45)
+            {
+                SkipSwitch(bytes, ref position, offset);
+                continue;
+            }
+            var size = (info >> 1) & 0xf;
+            Require(bytes, position, size);
+            var kind = (IlOperandKind)((info >> 5) & 0x7);
+            if (kind == IlOperandKind.Method)
+                calls.Add(new(offset, (ILOpCode)code, BinaryPrimitives.ReadInt32LittleEndian(bytes[position..])));
+            position += size;
         }
         return calls;
     }
@@ -39,30 +81,36 @@ internal static class IlReader
     public static IReadOnlyList<IlInstruction> Read(ReadOnlySpan<byte> bytes)
     {
         var instructions = new List<IlInstruction>();
-        foreach (var operation in Decode(bytes))
+        var position = 0;
+        while (position < bytes.Length)
         {
-            var kind = ClassifyOperand((int)operation.Code);
+            var offset = position;
+            var info = ReadOp(bytes, ref position, offset, out var code);
+            if (code == 0x45)
+            {
+                SkipSwitch(bytes, ref position, offset);
+                continue;
+            }
+            var size = (info >> 1) & 0xf;
+            Require(bytes, position, size);
+            var kind = (IlOperandKind)((info >> 5) & 0x7);
             if (kind != IlOperandKind.None)
-                instructions.Add(new(operation.Offset, operation.Code, kind, kind == IlOperandKind.Unsafe ? 0 : operation.Operand));
+                instructions.Add(new(offset, (ILOpCode)code, kind, kind == IlOperandKind.Unsafe ? 0 : BinaryPrimitives.ReadInt32LittleEndian(bytes[position..])));
+            position += size;
         }
         return instructions;
     }
 
     public static IReadOnlyList<IlOperation> Decode(ReadOnlySpan<byte> bytes)
     {
+        if (bytes.Length == 0) return [];
         var operations = new List<IlOperation>(bytes.Length / 2);
         var position = 0;
         while (position < bytes.Length)
         {
             var offset = position;
-            var code = (int)bytes[position++];
-            if (code == 0xfe)
-            {
-                Require(bytes, position, 1);
-                code = 0xfe00 | bytes[position++];
-            }
+            var info = ReadOp(bytes, ref position, offset, out var code);
             var instruction = (ILOpCode)code;
-            if (!Enum.IsDefined(instruction)) throw new BadImageFormatException($"Unknown IL opcode at IL_{offset:x4}.");
             if (code == 0x45)
             {
                 Require(bytes, position, 4);
@@ -78,19 +126,51 @@ internal static class IlReader
                 operations.Add(new(offset, instruction, 0, targets));
                 continue;
             }
-            var size = OperandSize(code);
+            var size = (info >> 1) & 0xf;
             Require(bytes, position, size);
+            var isBranch = (info & BranchFlag) != 0;
             var operand = size switch
             {
-                1 => IsBranch(code) || code == 0x1f ? (sbyte)bytes[position] : bytes[position],
+                1 => isBranch || code == 0x1f ? (sbyte)bytes[position] : bytes[position],
                 2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes[position..]),
                 4 or 8 => BinaryPrimitives.ReadInt32LittleEndian(bytes[position..]),
                 _ => 0
             };
             position += size;
-            operations.Add(new(offset, instruction, IsBranch(code) ? position + operand : operand, null));
+            operations.Add(new(offset, instruction, isBranch ? position + operand : operand, null));
         }
         return operations;
+    }
+
+    private static ushort ReadOp(ReadOnlySpan<byte> bytes, ref int position, int offset, out int code)
+    {
+        var b = bytes[position++];
+        ushort info;
+        if (b == 0xfe)
+        {
+            Require(bytes, position, 1);
+            var b2 = bytes[position++];
+            code = 0xfe00 | b2;
+            info = TwoByteTable[b2];
+        }
+        else
+        {
+            code = b;
+            info = SingleByteTable[b];
+        }
+        if ((info & ValidFlag) == 0)
+            throw new BadImageFormatException($"Unknown IL opcode at IL_{offset:x4}.");
+        return info;
+    }
+
+    private static void SkipSwitch(ReadOnlySpan<byte> bytes, ref int position, int offset)
+    {
+        Require(bytes, position, 4);
+        var count = BinaryPrimitives.ReadInt32LittleEndian(bytes[position..]);
+        position += 4;
+        if (count < 0 || count > (bytes.Length - position) / 4)
+            throw new BadImageFormatException($"Invalid switch operand at IL_{offset:x4}.");
+        position += count * 4;
     }
 
     // br.s to blt.un.s, br to blt.un, leave and leave.s.

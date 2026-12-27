@@ -1,4 +1,3 @@
-using System.IO.Enumeration;
 using System.Text.Json;
 using RefTrace.Core;
 
@@ -32,22 +31,7 @@ public static class EffectsInspector
     private static readonly HashSet<string> ValidCategories = new(Categories, StringComparer.Ordinal);
 
     public static EffectsReport Read(IReadOnlyList<string> paths, EffectsQuery query)
-    {
-        var opened = new List<(Stream Stream, string Path)>(paths.Count);
-        try
-        {
-            foreach (var path in paths)
-            {
-                var fullPath = Path.GetFullPath(path);
-                opened.Add((File.OpenRead(fullPath), fullPath));
-            }
-            return Read(opened, query);
-        }
-        finally
-        {
-            foreach (var (stream, _) in opened) stream.Dispose();
-        }
-    }
+        => PeMetadata.WithOpenFiles(paths, opened => Read(opened, query));
 
     public static EffectsReport Read(IReadOnlyList<(Stream Stream, string SourcePath)> inputs, EffectsQuery query)
     {
@@ -62,13 +46,13 @@ public static class EffectsInspector
         // A gate over a misspelled name would pass without having looked at anything.
         if (forbidden.Count > 0)
         {
-            foreach (var glob in query.Types.Where(glob => !methods.Any(m => MatchesFilter(m.Summary.Type, glob))))
+            foreach (var glob in query.Types.Where(glob => !methods.Any(m => PeMetadata.MatchesGlob(m.Summary.Type, glob))))
                 throw new InspectionException("invalid-argument", $"No scanned method matches --type '{glob}'{(query.Method is null ? "" : $" and --method '{query.Method}'")}.");
             if (methods.Count == 0)
                 throw new InspectionException("invalid-argument", query.Method is null ? "The scanned assemblies have no methods." : $"No scanned method matches --method '{query.Method}'.");
         }
 
-        var (changes, changed) = query.Since.Count == 0 ? (null, null) : Compare(program, inputs, methods, cultureIsFixed, query);
+        var (changes, changed) = query.Since.Count == 0 ? (null, null) : Compare(program, inputs, methods, query);
         var judged = changes is null
             ? methods.Select(m => m.Summary).SelectMany(m => m.Findings, (m, f) => (m.Assembly, m.Type, m.Method, m.Signature, Finding: f))
             : changes.Methods.SelectMany(m => m.Gained, (m, f) => (m.Assembly, m.Type, m.Method, m.Signature, Finding: f));
@@ -117,19 +101,23 @@ public static class EffectsInspector
         return [.. known];
     }
 
-    private static bool MatchesFilter(string value, string? pattern)
-        => pattern is null || FileSystemName.MatchesSimpleExpression(pattern, value, ignoreCase: false);
-
     // App.runtimeconfig.json beside App.dll: with InvariantGlobalization every culture is the invariant one.
     private static bool IsCultureInvariant(string sourcePath)
     {
         var configuration = Path.ChangeExtension(sourcePath, ".runtimeconfig.json");
         if (!File.Exists(configuration)) return false;
-        using var json = JsonDocument.Parse(File.ReadAllBytes(configuration), new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-        return json.RootElement.TryGetProperty("runtimeOptions", out var options)
-            && options.TryGetProperty("configProperties", out var properties)
-            && properties.TryGetProperty("System.Globalization.Invariant", out var invariant)
-            && invariant.ValueKind is JsonValueKind.True;
+        try
+        {
+            using var json = JsonDocument.Parse(File.ReadAllBytes(configuration), new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            return json.RootElement.TryGetProperty("runtimeOptions", out var options)
+                && options.TryGetProperty("configProperties", out var properties)
+                && properties.TryGetProperty("System.Globalization.Invariant", out var invariant)
+                && invariant.ValueKind is JsonValueKind.True;
+        }
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static List<(string Identity, MethodEffectSummary Summary)> Summaries(EffectProgram program, bool cultureIsFixed, EffectsQuery query, EffectLocations? locations)
@@ -138,7 +126,7 @@ public static class EffectsInspector
         return
         [
             .. program.Methods.Where(IsReported)
-                .Where(m => (query.Types.Count == 0 || query.Types.Any(t => MatchesFilter(m.Type.Name, t))) && MatchesFilter(m.Name, query.Method))
+                .Where(m => (query.Types.Count == 0 || query.Types.Any(t => PeMetadata.MatchesGlob(m.Type.Name, t))) && PeMetadata.MatchesGlob(m.Name, query.Method))
                 .OrderBy(m => m.Assembly.Name, StringComparer.Ordinal).ThenBy(m => m.Type.Name, StringComparer.Ordinal)
                 .ThenBy(m => m.Name, StringComparer.Ordinal).ThenBy(m => m.Key, StringComparer.Ordinal)
                 .Select(m => (m.Identity, Summarize(m, solver.EffectsOf(m), query.DirectOnly, locations)))
@@ -209,7 +197,7 @@ public static class EffectsInspector
     // --- Since -------------------------------------------------------------------------------------------------
 
     private static (EffectChanges Changes, HashSet<string> Changed) Compare(EffectProgram program, IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
-        List<(string Identity, MethodEffectSummary Summary)> methods, bool cultureIsFixed, EffectsQuery query)
+        List<(string Identity, MethodEffectSummary Summary)> methods, EffectsQuery query)
     {
         var scanned = program.Assemblies.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
         var files = OldAssemblies(query.Since, scanned);
@@ -219,9 +207,11 @@ public static class EffectsInspector
             foreach (var file in files.Values) opened.Add((File.OpenRead(file), file));
             // An assembly without an old build is read as it is now: without it every call into it would seem to have
             // gained what the method there does.
-            using var old = new EffectProgram([.. opened, .. inputs.Where((_, i) => !files.ContainsKey(program.Assemblies[i].Name))]);
+            IReadOnlyList<(Stream Stream, string SourcePath)> oldInputs = [.. opened, .. inputs.Where((_, i) => !files.ContainsKey(program.Assemblies[i].Name))];
+            var oldCultureIsFixed = oldInputs.Any(i => IsCultureInvariant(i.SourcePath));
+            using var old = new EffectProgram(oldInputs);
             var before = new Dictionary<string, MethodEffectSummary>(StringComparer.Ordinal);
-            foreach (var (identity, summary) in Summaries(old, cultureIsFixed, query, locations: null))
+            foreach (var (identity, summary) in Summaries(old, oldCultureIsFixed, query, locations: null))
                 if (files.ContainsKey(summary.Assembly)) before.TryAdd(identity, summary);
             var changes = new List<MethodEffectChange>();
             var changed = new HashSet<string>(StringComparer.Ordinal);

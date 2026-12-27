@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Reflection.Metadata;
 
 namespace RefTrace.Metadata;
@@ -10,6 +11,25 @@ internal sealed record StateMachineOwner(string Type, string MethodName, MethodD
 
 internal static class MetadataOwners
 {
+    // Top-level types must be Public; nested types must be NestedPublic (or also NestedFamily/NestedFamORAssem when includeProtected is true).
+    public static bool IsVisible(MetadataReader reader, TypeDefinitionHandle handle, bool includeProtected = true)
+    {
+        var current = handle;
+        while (!current.IsNil)
+        {
+            var def = reader.GetTypeDefinition(current);
+            var visibility = def.Attributes & TypeAttributes.VisibilityMask;
+            var declaring = def.GetDeclaringType();
+            if (declaring.IsNil)
+                return visibility == TypeAttributes.Public;
+            var allowed = visibility == TypeAttributes.NestedPublic
+                || (includeProtected && visibility is TypeAttributes.NestedFamily or TypeAttributes.NestedFamORAssem);
+            if (!allowed) return false;
+            current = declaring;
+        }
+        return false;
+    }
+
     // An async or iterator method compiled to a state machine keeps its body in a generated MoveNext.
     // The declaring method names that type in AsyncStateMachine, IteratorStateMachine or
     // AsyncIteratorStateMachine; runtime-async methods have no state machine and keep their own body.
@@ -24,11 +44,12 @@ internal static class MetadataOwners
                 if (names.Method(attribute.Constructor).Type is not ("System.Runtime.CompilerServices.AsyncStateMachineAttribute"
                     or "System.Runtime.CompilerServices.IteratorStateMachineAttribute"
                     or "System.Runtime.CompilerServices.AsyncIteratorStateMachineAttribute")) continue;
-                var blob = reader.GetBlobReader(attribute.Value);
-                if (blob.ReadUInt16() != 1) throw new BadImageFormatException("Invalid state-machine attribute prolog.");
-                var owner = names.Method(handle);
-                if (blob.ReadSerializedString() is { } stateMachine)
-                    owners[stateMachine] = new(owner.Type, owner.Member, handle);
+                var stateMachine = PeMetadata.ReadFirstStringArgument(reader, attribute, "Invalid state-machine attribute prolog.");
+                if (stateMachine is not null)
+                {
+                    var owner = names.Method(handle);
+                    owners.TryAdd(stateMachine, new(owner.Type, owner.Member, handle));
+                }
             }
         }
         return owners;
@@ -107,52 +128,47 @@ internal static class MetadataOwners
 
 // Collects every named TypeDefinition / TypeReference reachable inside a metadata signature
 // (generic arguments, arrays, pointers, byrefs, function pointers, custom modifiers), ignoring PrimitiveTypeCode.
+// The returned list is reused across calls to avoid per-item allocations; callers consume it immediately.
 internal sealed class TypeCollector(MetadataReader reader, MetadataNames names) : ISignatureTypeProvider<byte, object?>
 {
     private readonly List<(string Assembly, string Type)> _collected = [];
-    public bool SawPointerType { get; private set; }
 
     public IReadOnlyList<(string Assembly, string Type)> CollectFromHandle(EntityHandle handle)
     {
         _collected.Clear();
-        SawPointerType = false;
         VisitEntity(handle);
-        return [.. _collected];
+        return _collected;
     }
 
     public IReadOnlyList<(string Assembly, string Type)> CollectFromField(FieldDefinition field)
     {
         _collected.Clear();
-        SawPointerType = false;
         _ = field.DecodeSignature(this, null);
-        return [.. _collected];
+        return _collected;
     }
 
     public IReadOnlyList<(string Assembly, string Type)> CollectFromMethodSignature(MethodDefinition method)
     {
         _collected.Clear();
-        SawPointerType = false;
         _ = method.DecodeSignature(this, null);
-        return [.. _collected];
+        return _collected;
     }
 
     public IReadOnlyList<(string Assembly, string Type)> CollectFromMemberReference(MemberReference member)
     {
         _collected.Clear();
-        SawPointerType = false;
         VisitEntity(member.Parent);
         var kind = member.GetKind();
         if (kind == MemberReferenceKind.Method)
             _ = member.DecodeMethodSignature(this, null);
         else if (kind == MemberReferenceKind.Field)
             _ = member.DecodeFieldSignature(this, null);
-        return [.. _collected];
+        return _collected;
     }
 
     public IReadOnlyList<(string Assembly, string Type)> CollectFromMethodSpecification(MethodSpecification specification)
     {
         _collected.Clear();
-        SawPointerType = false;
         _ = specification.DecodeSignature(this, null);
         if (specification.Method.Kind == HandleKind.MemberReference)
         {
@@ -166,16 +182,15 @@ internal sealed class TypeCollector(MetadataReader reader, MetadataNames names) 
             VisitEntity(def.GetDeclaringType());
             _ = def.DecodeSignature(this, null);
         }
-        return [.. _collected];
+        return _collected;
     }
 
     public IReadOnlyList<(string Assembly, string Type)> CollectFromLocalSignature(StandaloneSignatureHandle handle)
     {
         _collected.Clear();
-        SawPointerType = false;
         if (!handle.IsNil)
             _ = reader.GetStandaloneSignature(handle).DecodeLocalSignature(this, null);
-        return [.. _collected];
+        return _collected;
     }
 
     private void VisitEntity(EntityHandle handle)
@@ -212,13 +227,13 @@ internal sealed class TypeCollector(MetadataReader reader, MetadataNames names) 
 
     public byte GetArrayType(byte elementType, ArrayShape shape) => 0;
     public byte GetByReferenceType(byte elementType) => 0;
-    public byte GetFunctionPointerType(MethodSignature<byte> signature) { SawPointerType = true; return 0; }
+    public byte GetFunctionPointerType(MethodSignature<byte> signature) => 0;
     public byte GetGenericInstantiation(byte genericType, ImmutableArray<byte> typeArguments) => 0;
     public byte GetGenericMethodParameter(object? genericContext, int index) => 0;
     public byte GetGenericTypeParameter(object? genericContext, int index) => 0;
     public byte GetModifiedType(byte modifier, byte unmodifiedType, bool isRequired) => 0;
     public byte GetPinnedType(byte elementType) => 0;
-    public byte GetPointerType(byte elementType) { SawPointerType = true; return 0; }
+    public byte GetPointerType(byte elementType) => 0;
     public byte GetPrimitiveType(PrimitiveTypeCode typeCode) => 0;
     public byte GetSZArrayType(byte elementType) => 0;
 }

@@ -59,8 +59,15 @@ internal sealed partial class MethodEffects
             : _cells[(holder.Id, field)] = NewNode(id => new(id, EffectNodeKind.Cell) { Holder = holder, Field = field, IsAddress = true, Type = type });
 
     private EffectNode FieldsOfCell(EffectNode holder, string field)
-        => _cellFields.TryGetValue((holder.Id, field), out var known) ? known
-            : _cellFields[(holder.Id, field)] = NewNode(id => new(id, EffectNodeKind.CellFields) { Holder = holder, Field = field });
+    {
+        if (_cellFields.TryGetValue((holder.Id, field), out var known)) return known;
+        var created = NewNode(id => new(id, EffectNodeKind.CellFields) { Holder = holder, Field = field });
+        _cellFields[(holder.Id, field)] = created;
+        if (!_cellFieldsByHolder.TryGetValue(holder.Id, out var list))
+            _cellFieldsByHolder[holder.Id] = list = [];
+        list.Add(created);
+        return created;
+    }
 
     private void AddField(EffectNode node, string field, int[] values) => _heapChanged |= node.Add(field, values);
 
@@ -96,7 +103,7 @@ internal sealed partial class MethodEffects
                 if (node.IsAddress && field != EffectFields.Target)
                     foreach (var id in node[EffectFields.Target]) result = NodeSets.Union(result, LoadOne(_nodes[id], field, type, depth + 1));
                 var held = type ?? (field == EffectFields.Contents ? ExternalCalls.ElementOf(node.Type) : null);
-                if (!node.StartsEmpty && held is not { IsImmutableLeaf: true }) result = NodeSets.Union(result, [Owned(_paths.Field(node.Path!, field, held)).Id]);
+                if (!node.StartsEmpty && held is not { IsImmutableLeaf: true }) result = NodeSets.Add(result, Owned(_paths.Field(node.Path!, field, held)).Id);
                 break;
             default:
                 result = node[field];
@@ -104,19 +111,19 @@ internal sealed partial class MethodEffects
                 if (result.Length == 0 && node.IsOpaque) return [node.Id];
                 break;
         }
-        return _cellFields.TryGetValue((node.Id, field), out var written) ? NodeSets.Union(result, [written.Id]) : result;
+        return _cellFields.TryGetValue((node.Id, field), out var written) ? NodeSets.Add(result, written.Id) : result;
     }
 
     private int[] VariableValue(int variable)
         => _variableFields.TryGetValue(variable, out var fields) && fields.Fields is not null
-            ? NodeSets.Union(_frame.Variables[variable], [fields.Id]) : _frame.Variables[variable];
+            ? NodeSets.Add(_frame.Variables[variable], fields.Id) : _frame.Variables[variable];
 
     // What an address points at; a value that is no address is itself.
     private int[] Dereference(int[] nodes, EffectType? type)
     {
         int[] result = [];
         foreach (var id in nodes)
-            result = NodeSets.Union(result, _nodes[id].IsAddress ? LoadOne(_nodes[id], EffectFields.Target, type, 0) : [id]);
+            result = _nodes[id].IsAddress ? NodeSets.Union(result, LoadOne(_nodes[id], EffectFields.Target, type, 0)) : NodeSets.Add(result, id);
         return Matching(result, type);
     }
 
@@ -124,12 +131,46 @@ internal sealed partial class MethodEffects
     {
         if (type is null || nodes.Length == 0) return nodes;
         if (type.IsImmutableLeaf) return [];
-        return nodes.Any(id => _types.Excludes(_nodes[id].Type, _nodes[id].IsExact, type))
-            ? [.. nodes.Where(id => !_types.Excludes(_nodes[id].Type, _nodes[id].IsExact, type))]
-            : nodes;
+        var excluded = false;
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var node = _nodes[nodes[i]];
+            if (_types.Excludes(node.Type, node.IsExact, type))
+            {
+                excluded = true;
+                break;
+            }
+        }
+        if (!excluded) return nodes;
+        var kept = new List<int>(nodes.Length);
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var node = _nodes[nodes[i]];
+            if (!_types.Excludes(node.Type, node.IsExact, type))
+                kept.Add(nodes[i]);
+        }
+        return kept.Count == 0 ? [] : [.. kept];
     }
 
-    private void Store(int[] into, string field, int[] values, Action<EffectNode>? write)
+    private readonly record struct WriteSite(
+        ILOpCode Instruction,
+        string Assembly,
+        string Type,
+        string Member,
+        string? Verb,
+        bool FormatFieldVerb = false,
+        bool FormatExternalVerb = false)
+    {
+        public bool IsActive => Verb is not null;
+
+        public static WriteSite Field(ILOpCode instruction, EffectFieldReference written)
+            => new(instruction, written.Assembly, written.DeclaringType, written.Name, "Writes", FormatFieldVerb: true);
+
+        public static WriteSite External(ILOpCode instruction, EffectMethodReference called, EffectType on)
+            => new(instruction, called.Assembly, on.Name, called.Name, "changes", FormatExternalVerb: true);
+    }
+
+    private void Store(int[] into, string field, int[] values, in WriteSite write)
     {
         foreach (var id in into)
         {
@@ -143,17 +184,17 @@ internal sealed partial class MethodEffects
                     break;
                 case EffectNodeKind.Cell:
                     AddField(FieldsOfCell(node.Holder!, node.Field), field, values);
-                    write?.Invoke(node);
+                    if (write.IsActive) RecordWrite(node, in write);
                     break;
                 default:
                     AddField(node, field, values);
-                    write?.Invoke(node);
+                    if (write.IsActive) RecordWrite(node, in write);
                     break;
             }
         }
     }
 
-    private void StoreThrough(int[] addresses, int[] values, Action<EffectNode>? write, bool replaces = true)
+    private void StoreThrough(int[] addresses, int[] values, in WriteSite write, bool replaces = true)
     {
         foreach (var id in addresses)
         {
@@ -161,16 +202,21 @@ internal sealed partial class MethodEffects
             switch (node.Kind)
             {
                 case EffectNodeKind.Variable:
-                    _frame.Variables[node.Variable] = addresses.Length == 1 && replaces ? values : NodeSets.Union(_frame.Variables[node.Variable], values);
+                    var v = node.Variable;
+                    _frame.Variables[v] = addresses.Length == 1 && replaces ? values : NodeSets.Union(_frame.Variables[v], values);
+                    _frame.VariableNullTest[v] = null;
+                    InvalidateNullTestsFor(v);
+                    if (!_variableTypes[v].IsValueType && !(replaces && values.Length > 0 && AllExactMade(values)))
+                        _frame.VariableMayBeNull[v] = true;
                     FlowToHandlers(_index);
                     break;
                 case EffectNodeKind.Cell:
-                    Store([node.Holder!.Id], node.Field, values, null);
-                    write?.Invoke(node);
+                    Store([node.Holder!.Id], node.Field, values, default);
+                    if (write.IsActive) RecordWrite(node, in write);
                     break;
                 case EffectNodeKind.Owned:
                     AddField(node, node.IsAddress ? EffectFields.Target : EffectFields.Contents, values);
-                    write?.Invoke(node);
+                    if (write.IsActive) RecordWrite(node, in write);
                     break;
                 case EffectNodeKind.Made:
                     var copied = NodeSets.Union(node.Copied, values);
@@ -179,6 +225,13 @@ internal sealed partial class MethodEffects
                     break;
             }
         }
+    }
+
+    private bool AllExactMade(int[] values)
+    {
+        for (var i = 0; i < values.Length; i++)
+            if (_nodes[values[i]] is not { Kind: EffectNodeKind.Made, IsExact: true }) return false;
+        return true;
     }
 
     private string Describe(EffectNode node)
@@ -199,14 +252,18 @@ internal sealed partial class MethodEffects
             if (node.Field == EffectFields.Target && node.Holder!.Path?.Static is { } field) _facts.StaticWrites.Add((field.Assembly, field.Key));
     }
 
-    private Action<EffectNode> DirectWrite(ILOpCode instruction, EffectTarget target, string verb) => node =>
+    private void RecordWrite(EffectNode node, in WriteSite write)
     {
         if (OwnerOf(node) is not { } owner || !IsReported(owner)) return;
         NoteStaticWrite(node);
         _ownWrites.Add(owner.Id);
-        _facts.Add(new DirectFact(EffectKind.MutableStatic, owner.IsStatic ? null : owner, _offset, instruction.ToString(), target,
+        var verb = write.FormatFieldVerb ? $"Writes {FieldName(write.Member)} of"
+            : write.FormatExternalVerb ? $"{ShortName(write.Type)}.{write.Member} {write.Verb}"
+            : write.Verb ?? "";
+        _facts.Add(new DirectFact(EffectKind.MutableStatic, owner.IsStatic ? null : owner, _offset, write.Instruction.ToString(),
+            new(write.Assembly, write.Type, write.Member),
             $"{verb} {(owner.IsStatic ? "static " : "")}{Describe(node)}."));
-    };
+    }
 
     // A type's own initializer may fill its static fields: nothing has read them yet.
     private bool IsReported(OwnerPath owner)
@@ -215,11 +272,16 @@ internal sealed partial class MethodEffects
     private EffectSummary Summarize()
     {
         var returned = _returned;
-        var resultFields = new SortedDictionary<string, SortedSet<SummaryTarget>>(StringComparer.Ordinal);
-        var interiorFields = new SortedDictionary<string, SortedSet<SummaryTarget>>(StringComparer.Ordinal);
-        var visited = new HashSet<int>();
-        var pending = new Queue<int>();
-        var results = new HashSet<int>(returned.Where(id => IsOwn(_nodes[id])));
+        var hasOwnedStores = !_settleObjects && HasOwnedStores();
+        if (returned.Length == 0 && _ownWrites.Count == 0 && !hasOwnedStores)
+            return EffectSummary.Empty;
+
+        var results = new HashSet<int>();
+        foreach (var id in returned)
+            if (IsOwn(_nodes[id])) results.Add(id);
+
+        var visited = _settleObjects ? null : new HashSet<int>();
+        var pending = _settleObjects ? null : new Queue<int>();
 
         SummaryTarget TargetOf(int id)
         {
@@ -231,20 +293,45 @@ internal sealed partial class MethodEffects
                 return new(SummaryTargetKind.Owned, owner, node.Kind == EffectNodeKind.Cell ? node.Field : null);
             }
             if (node.Kind == EffectNodeKind.Unknown) return new(SummaryTargetKind.Unknown);
-            if (visited.Add(id)) pending.Enqueue(id);
+            if (visited is not null && visited.Add(id)) pending!.Enqueue(id);
             return new(results.Contains(id) ? SummaryTargetKind.Result : SummaryTargetKind.Interior);
         }
 
-        var returnedTargets = InOrder(returned.Select(TargetOf));
+        var returnedTargets = returned.Length == 0 ? ImmutableArray<SummaryTarget>.Empty : InOrder(returned.Select(TargetOf));
+        var types = results.Select(id => _nodes[id]).Select(n => n.IsExact ? n.Type : null).DistinctBy(t => t?.Display).ToArray();
+        var returnedType = types is [{ } type] && results.Count == returned.Length ? type : null;
+        ImmutableArray<OwnerPath> mutated = _ownWrites.Count == 0
+            ? []
+            : [
+                .. _ownWrites.Select(id => _owned[id].Path!).GroupBy(p => p.Origin.Argument).OrderBy(g => g.Key)
+                    .SelectMany(g => g.OrderBy(p => p.Depth).ThenBy(p => p.Id).Take(EffectSummary.MaxWrittenPathsPerArgument))
+            ];
+
+        if (_settleObjects)
+        {
+            return new()
+            {
+                Mutated = mutated,
+                Returned = returnedTargets,
+                ReturnedType = returnedType
+            };
+        }
+
+        var resultFields = new SortedDictionary<string, SortedSet<SummaryTarget>>(StringComparer.Ordinal);
+        var interiorFields = new SortedDictionary<string, SortedSet<SummaryTarget>>(StringComparer.Ordinal);
         var stores = new List<SummaryStore>();
-        foreach (var node in _nodes.Where(n => n.Kind == EffectNodeKind.Owned && !n.Path!.IsStatic && n.Fields is not null).OrderBy(n => n.Path!.Depth).ThenBy(n => n.Path!.Id).ToArray())
-            foreach (var (field, values) in node.Fields!.OrderBy(f => f.Key, StringComparer.Ordinal))
-                stores.Add(new(node.Path!, null, field, InOrder(values.Select(TargetOf))));
-        foreach (var ((holder, structField), fields) in _cellFields.Where(c => _nodes[c.Key.Holder].Path is { IsStatic: false } && c.Value.Fields is not null)
-            .OrderBy(c => _nodes[c.Key.Holder].Path!.Depth).ThenBy(c => _nodes[c.Key.Holder].Path!.Id).ThenBy(c => c.Key.Field, StringComparer.Ordinal).ToArray())
-            foreach (var (field, values) in fields.Fields!.OrderBy(f => f.Key, StringComparer.Ordinal))
-                stores.Add(new(_nodes[holder].Path!, structField, field, InOrder(values.Select(TargetOf))));
-        while (pending.TryDequeue(out var id))
+        if (hasOwnedStores)
+        {
+            foreach (var node in _nodes.Where(n => n.Kind == EffectNodeKind.Owned && !n.Path!.IsStatic && n.Fields is not null).OrderBy(n => n.Path!.Depth).ThenBy(n => n.Path!.Id).ToArray())
+                foreach (var (field, values) in node.Fields!.OrderBy(f => f.Key, StringComparer.Ordinal))
+                    stores.Add(new(node.Path!, null, field, InOrder(values.Select(TargetOf))));
+            foreach (var ((holder, structField), fields) in _cellFields.Where(c => _nodes[c.Key.Holder].Path is { IsStatic: false } && c.Value.Fields is not null)
+                .OrderBy(c => _nodes[c.Key.Holder].Path!.Depth).ThenBy(c => _nodes[c.Key.Holder].Path!.Id).ThenBy(c => c.Key.Field, StringComparer.Ordinal).ToArray())
+                foreach (var (field, values) in fields.Fields!.OrderBy(f => f.Key, StringComparer.Ordinal))
+                    stores.Add(new(_nodes[holder].Path!, structField, field, InOrder(values.Select(TargetOf))));
+        }
+
+        while (pending!.TryDequeue(out var id))
         {
             var node = _nodes[id];
             var into = results.Contains(id) ? resultFields : interiorFields;
@@ -253,32 +340,46 @@ internal sealed partial class MethodEffects
                 if (!into.TryGetValue(field, out var set)) into[field] = set = new(TargetOrder);
                 foreach (var value in values) set.Add(TargetOf(value));
             }
-            foreach (var (field, values) in node.Fields ?? []) Export(field, values);
+            if (node.Fields is not null)
+                foreach (var (field, values) in node.Fields) Export(field, values);
             // A struct written field by field: its parts belong to whoever holds it.
-            foreach (var ((holder, field), _) in _cellFields.Where(c => c.Key.Holder == id && c.Value.Fields is not null).ToArray()) Export(field, [_cellFields[(holder, field)].Id]);
+            if (_cellFieldsByHolder.TryGetValue(id, out var holderCells))
+            {
+                for (var i = 0; i < holderCells.Count; i++)
+                {
+                    var cell = holderCells[i];
+                    if (cell.Fields is not null) Export(cell.Field, [cell.Id]);
+                }
+            }
             foreach (var copied in node.Copied)
             {
                 var source = _nodes[copied];
-                foreach (var (field, values) in source.Fields ?? []) Export(field, values);
+                if (source.Fields is not null)
+                    foreach (var (field, values) in source.Fields) Export(field, values);
                 if (source.Path is not { } path || (node.Type ?? path.Type) is not { } shared) continue;
                 foreach (var field in _program.InstanceFields(shared))
                     Export(field.Name, LoadOne(source, field.Name, field.Type, 0));
             }
         }
-        var types = results.Select(id => _nodes[id]).Select(n => n.IsExact ? n.Type : null).DistinctBy(t => t?.Display).ToArray();
+
         return new()
         {
-            Mutated =
-            [
-                .. _ownWrites.Select(id => _owned[id].Path!).GroupBy(p => p.Origin.Argument).OrderBy(g => g.Key)
-                    .SelectMany(g => g.OrderBy(p => p.Depth).ThenBy(p => p.Id).Take(EffectSummary.MaxWrittenPathsPerArgument))
-            ],
+            Mutated = mutated,
             Stores = [.. stores.Take(EffectSummary.MaxStores)],
             Returned = returnedTargets,
-            ReturnedType = types is [{ } type] && results.Count == returned.Length ? type : null,
+            ReturnedType = returnedType,
             ResultFields = Bounded(resultFields),
             InteriorFields = Bounded(interiorFields)
         };
+    }
+
+    private bool HasOwnedStores()
+    {
+        foreach (var node in _owned.Values)
+            if (!node.Path!.IsStatic && node.Fields is not null) return true;
+        foreach (var (key, value) in _cellFields)
+            if (_nodes[key.Holder].Path is { IsStatic: false } && value.Fields is not null) return true;
+        return false;
     }
 
     private static ImmutableArray<SummaryField> Bounded(SortedDictionary<string, SortedSet<SummaryTarget>> fields)

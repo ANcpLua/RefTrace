@@ -8,22 +8,21 @@ internal sealed partial class MethodEffects
     private int[] External(EffectMethodReference called, EffectType on, EffectValue[] arguments, bool receiverIsStruct)
     {
         if (Builder(called, arguments) is { } built) return built.Nodes;
-        var target = new EffectTarget(called.Assembly, on.Name, called.Name);
-        var write = DirectWrite(_operations[_index].Code, target, $"{ShortName(on.Name)}.{called.Name} changes");
         var first = called.HasThis ? 1 : 0;
         var receiver = called.HasThis ? Dereference(arguments[0].Nodes, null) : arguments.Length > 0 ? Dereference(arguments[0].Nodes, null) : [];
         if (called.Name == ".ctor") return Construct(called, on, arguments, receiverIsStruct);
 
+        var write = WriteSite.External(_operations[_index].Code, called, on);
         var known = KnownOf(called, on);
         var projected = InvokePassedFunctions(arguments, receiver);
         if (receiverIsStruct ? known.MutatesStruct : known.MutatesReceiver)
         {
-            Changed(receiverIsStruct ? arguments[0].Nodes : receiver, write);
-            Store(receiver, EffectFields.Contents, NodeSets.Union(Contributed(called, arguments, first), projected), null);
+            Changed(receiverIsStruct ? arguments[0].Nodes : receiver, in write);
+            Store(receiver, EffectFields.Contents, NodeSets.Union(Contributed(called, arguments, first), projected), default);
         }
         if (receiverIsStruct && known.MutatesThroughStruct)
         {
-            Changed(receiver, write);
+            Changed(receiver, in write);
             // s_spin.SpinOnce() may change the struct in the field as well.
             foreach (var id in arguments[0].Nodes)
                 if (OwnerOf(_nodes[id]) is { } owner && IsReported(owner)) NoteStaticWrite(_nodes[id]);
@@ -31,22 +30,25 @@ internal sealed partial class MethodEffects
         foreach (var index in known.MutatedParameters)
         {
             var changed = Dereference(arguments[index + first].Nodes, null);
-            Changed(changed, write);
-            Store(changed, EffectFields.Contents, Contributed(called, arguments, first + (index == 0 ? 1 : 0)), null);
+            Changed(changed, in write);
+            var added = Contributed(called, arguments, first + (index == 0 ? 1 : 0));
+            if (called.HasThis && index == 0 && ExternalCalls.HoldsElements(on))
+                added = NodeSets.Union(added, Load(receiver, EffectFields.Contents, null));
+            Store(changed, EffectFields.Contents, added, default);
         }
-        if (!known.OnlyReadsReferences) WriteReferences(called, on, arguments, first, receiver, write);
+        if (!known.OnlyReadsReferences) WriteReferences(called, on, arguments, first, receiver, in write);
         return ResultOf(called, on, arguments, receiver, projected);
     }
 
     private static string FieldName(string name) => name.StartsWith('<') && name.IndexOf('>', StringComparison.Ordinal) is > 1 and var end ? "property " + name[1..end] : "field " + name;
     private static string ShortName(string type) => type[(type.LastIndexOf('.') + 1)..];
 
-    private void Changed(int[] nodes, Action<EffectNode> write, int depth = 0)
+    private void Changed(int[] nodes, in WriteSite write, int depth = 0)
     {
         foreach (var id in nodes)
         {
-            write(_nodes[id]);
-            if (depth < 2 && _nodes[id][EffectFields.Wrapped] is { Length: > 0 } wrapped) Changed(wrapped, write, depth + 1);
+            RecordWrite(_nodes[id], in write);
+            if (depth < 2 && _nodes[id][EffectFields.Wrapped] is { Length: > 0 } wrapped) Changed(wrapped, in write, depth + 1);
         }
     }
 
@@ -65,7 +67,7 @@ internal sealed partial class MethodEffects
         return result;
     }
 
-    private void WriteReferences(EffectMethodReference called, EffectType on, EffectValue[] arguments, int first, int[] receiver, Action<EffectNode> write)
+    private void WriteReferences(EffectMethodReference called, EffectType on, EffectValue[] arguments, int first, int[] receiver, in WriteSite write)
     {
         for (var i = 0; i < called.Parameters.Length; i++)
         {
@@ -77,7 +79,7 @@ internal sealed partial class MethodEffects
                 : on.Name.StartsWith("System.Threading.", StringComparison.Ordinal) ? Matching(Contributed(called, arguments, first), type) : [];
             if (values.Length == 0 && type is { IsImmutableLeaf: false }) values = [Made(Reference + i, type, isOpaque: true).Id];
             // The out arguments of these; a reference does not say whether an argument is out or ref.
-            StoreThrough(arguments[i + first].Nodes, values, write, replaces: called.Name == "Deconstruct" || called.Name.StartsWith("Try", StringComparison.Ordinal));
+            StoreThrough(arguments[i + first].Nodes, values, in write, replaces: called.Name == "Deconstruct" || called.Name.StartsWith("Try", StringComparison.Ordinal));
         }
     }
 
@@ -88,8 +90,8 @@ internal sealed partial class MethodEffects
         {
             // S s = new(x) runs the constructor on the variable itself.
             var made = Made(Constructed, on, isExact: true, isOpaque: true);
-            StoreThrough(self, on.Name is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1" ? Covered(arguments[1..]) : [made.Id],
-                DirectWrite(_operations[_index].Code, new(called.Assembly, on.Name, called.Name), "Assigns"));
+            StoreThrough(self, IsSpanOrMemory(on.Name) ? Covered(arguments[1..]) : [made.Id],
+                new WriteSite(_operations[_index].Code, called.Assembly, on.Name, called.Name, "Assigns"));
             self = [made.Id];
         }
         for (var i = 1; i < arguments.Length; i++)
@@ -99,11 +101,11 @@ internal sealed partial class MethodEffects
                 foreach (var id in self) _nodes[id].IsSettled = true;
             if (ExternalCalls.IsFunction(declared)) InvokePassedFunctions(arguments, []);
             else if (on.Name.StartsWith("System.ValueTuple`", StringComparison.Ordinal) || on.Name.StartsWith("System.Tuple`", StringComparison.Ordinal))
-                Store(self, "Item" + i.ToString(CultureInfo.InvariantCulture), arguments[i].Nodes, null);
-            if (ExternalCalls.Wraps(declared)) Store(self, EffectFields.Wrapped, arguments[i].Nodes, null);
+                Store(self, "Item" + i.ToString(CultureInfo.InvariantCulture), arguments[i].Nodes, default);
+            if (ExternalCalls.Wraps(declared)) Store(self, EffectFields.Wrapped, arguments[i].Nodes, default);
         }
         if (ExternalCalls.HoldsElements(on) || on.Name.StartsWith("System.ValueTuple`", StringComparison.Ordinal) || on.Name.StartsWith("System.Tuple`", StringComparison.Ordinal))
-            Store(self, EffectFields.Contents, Contributed(called, arguments, 1), null);
+            Store(self, EffectFields.Contents, Contributed(called, arguments, 1), default);
         return [];
     }
 
@@ -215,7 +217,7 @@ internal sealed partial class MethodEffects
         if (called.Name == "MemberwiseClone")
         {
             // A shallow copy: its fields hold the same objects.
-            StoreThrough([made.Id], receiver, null);
+            StoreThrough([made.Id], receiver, default);
             made.Type = arguments[0].Type;
         }
         return [made.Id];

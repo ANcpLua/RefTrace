@@ -18,6 +18,8 @@ internal sealed class EffectAssembly(PEReader pe, MetadataReader reader, Metadat
     public string SourcePath { get; } = sourcePath;
     public bool IsDebugBuild { get; } = HasDisableOptimizations(reader, names);
     public EffectTypeProvider Types { get; } = new(names);
+    public Dictionary<string, StateMachineOwner> StateMachines { get; } = MetadataOwners.StateMachineOwners(reader, names);
+    public List<EffectTypeDefinition> TypeDefinitions { get; } = [];
     public Dictionary<MethodDefinitionHandle, EffectMethod> Methods { get; } = [];
     public Dictionary<int, EffectMethodReference> MethodReferences { get; } = [];
     public Dictionary<int, EffectFieldReference> FieldReferences { get; } = [];
@@ -102,8 +104,101 @@ internal sealed class EffectTypeDefinition(EffectAssembly assembly, TypeDefiniti
     public bool? HasUnknownBase { get; set; }
 }
 
+internal sealed class MethodCfg
+{
+    public required IReadOnlyList<IlOperation> Operations { get; init; }
+    public required ImmutableArray<EffectType> VariableTypes { get; init; }
+    public required bool HasPointerLocal { get; init; }
+    public required Dictionary<int, int> IndexOf { get; init; }
+    public required List<int>?[] HandlersAt { get; init; }
+    public required Dictionary<int, EffectType?> Caught { get; init; }
+    public required bool[] IsJumpTarget { get; init; }
+    public required bool HasExceptionRegions { get; init; }
+
+    public int IndexAt(EffectMethod method, int offset)
+        => IndexOf.TryGetValue(offset, out var index)
+            ? index
+            : throw new BadImageFormatException($"{method.DisplayName} jumps into the middle of an instruction at {MethodFacts.At(offset)}.");
+
+    public static MethodCfg Build(EffectMethod method)
+    {
+        var assembly = method.Assembly;
+        var operations = method.Operations;
+        var body = method.Body;
+        var locals = body.LocalSignature.IsNil
+            ? ImmutableArray<EffectType>.Empty
+            : assembly.Reader.GetStandaloneSignature(body.LocalSignature).DecodeLocalSignature(assembly.Types, null);
+        var hasPointerLocal = false;
+        for (var i = 0; i < locals.Length; i++)
+        {
+            if (locals[i].HasPointer())
+            {
+                hasPointerLocal = true;
+                break;
+            }
+        }
+
+        var argCount = method.ArgumentCount;
+        var varBuilder = ImmutableArray.CreateBuilder<EffectType>(argCount + locals.Length);
+        for (var i = 0; i < argCount; i++)
+        {
+            var argType = method.ArgumentType(i);
+            varBuilder.Add(i == 0 && method.HasThis && method.Type.IsValueType ? EffectType.ReferenceTo(argType) : argType);
+        }
+        varBuilder.AddRange(locals);
+
+        var indexOf = new Dictionary<int, int>(operations.Count);
+        for (var i = 0; i < operations.Count; i++) indexOf[operations[i].Offset] = i;
+
+        int IndexAtOffset(int offset)
+            => indexOf.TryGetValue(offset, out var idx)
+                ? idx
+                : throw new BadImageFormatException($"{method.DisplayName} jumps into the middle of an instruction at {MethodFacts.At(offset)}.");
+
+        var handlersAt = new List<int>?[operations.Count];
+        var caught = new Dictionary<int, EffectType?>();
+        var hasRegions = body.ExceptionRegions.Length > 0;
+        foreach (var region in body.ExceptionRegions)
+        {
+            var handlers = new List<int>(region.Kind == ExceptionRegionKind.Filter ? 2 : 1) { IndexAtOffset(region.HandlerOffset) };
+            caught[handlers[0]] = region.Kind == ExceptionRegionKind.Catch && !region.CatchType.IsNil ? assembly.TypeOf(region.CatchType) : null;
+            if (region.Kind == ExceptionRegionKind.Filter)
+            {
+                handlers.Add(IndexAtOffset(region.FilterOffset));
+                caught[handlers[1]] = null;
+            }
+            for (var i = IndexAtOffset(region.TryOffset); i < operations.Count && operations[i].Offset < region.TryOffset + region.TryLength; i++)
+                (handlersAt[i] ??= []).AddRange(handlers);
+        }
+
+        var isJumpTarget = new bool[operations.Count];
+        foreach (var operation in operations)
+        {
+            if (operation.Targets is { } many)
+                foreach (var target in many) isJumpTarget[IndexAtOffset(target)] = true;
+            else if (operation.Code is >= ILOpCode.Br_s and <= ILOpCode.Blt_un or ILOpCode.Leave or ILOpCode.Leave_s)
+                isJumpTarget[IndexAtOffset(operation.Operand)] = true;
+        }
+        for (var i = 1; i < handlersAt.Length; i++)
+            if (!ReferenceEquals(handlersAt[i], handlersAt[i - 1]) && handlersAt[i]?.Count != handlersAt[i - 1]?.Count)
+                isJumpTarget[i] = true;
+
+        return new()
+        {
+            Operations = operations,
+            VariableTypes = varBuilder.MoveToImmutable(),
+            HasPointerLocal = hasPointerLocal,
+            IndexOf = indexOf,
+            HandlersAt = handlersAt,
+            Caught = caught,
+            IsJumpTarget = isJumpTarget,
+            HasExceptionRegions = hasRegions
+        };
+    }
+}
+
 internal sealed partial class EffectMethod(int index, EffectTypeDefinition type, MethodDefinitionHandle handle, string name, MethodDefinition definition,
-    MethodSignature<EffectType> signature, string reportSignature, IReadOnlySet<string> attributes, bool hasPointerSignature, ImmutableArray<string?> parameterNames,
+    MethodSignature<EffectType> signature, IReadOnlySet<string> attributes, bool hasPointerSignature, ImmutableArray<string?> parameterNames,
     IReadOnlySet<int> outParameters)
 {
     private const int RuntimeAsyncFlag = 0x2000;
@@ -125,7 +220,7 @@ internal sealed partial class EffectMethod(int index, EffectTypeDefinition type,
     public string Key { get; } = EffectProgram.MethodKey(name, signature);
 
     public string DisplayName => Type.Name + "." + Name;
-    public string Signature { get; } = $"{type.Name}.{name}({reportSignature})";
+    public string Signature => field ??= $"{Type.Name}.{Name}({string.Join(",", Parameters.Select(static p => p.ReportName))})";
     // Tells overloads apart that Signature spells alike, because it leaves out generic arguments.
     public string Identity => Type.Assembly.Name + "|" + Type.Name + "|" + Key;
 
@@ -135,7 +230,8 @@ internal sealed partial class EffectMethod(int index, EffectTypeDefinition type,
     [GeneratedRegex("(?<=<[^<>|]*>F)[0-9A-Fa-f]{16,}(?=__)")]
     private static partial Regex FileHash();
 
-    public bool HasBody => BodyAddress != 0;
+    public bool HasBody { get; } = definition.RelativeVirtualAddress != 0
+        && (definition.ImplAttributes & MethodImplAttributes.CodeTypeMask) == MethodImplAttributes.IL;
     public bool IsPInvoke => Attributes.HasFlag(MethodAttributes.PinvokeImpl);
     public bool IsVirtual => Attributes.HasFlag(MethodAttributes.Virtual);
     public bool IsFinal => Attributes.HasFlag(MethodAttributes.Final);
@@ -171,12 +267,15 @@ internal sealed partial class EffectMethod(int index, EffectTypeDefinition type,
 
     public IReadOnlyList<IlOperation> Operations => field ??= IlReader.Decode(Body.GetILContent().AsSpan());
     public MethodBodyBlock Body => field ??= Assembly.Pe.GetMethodBody(BodyAddress);
+    public MethodCfg Cfg => field ??= MethodCfg.Build(this);
 }
 
 // A method as a call names it: the declaring type with its arguments, the signature in the definition's terms.
 internal sealed class EffectMethodReference(string assembly, EffectType declaringType, string name, MethodSignature<EffectType> signature,
     ImmutableArray<EffectType> methodArguments, EffectMethod? definition)
 {
+    private Dictionary<string, ExternalCall>? _constrainedKnown;
+
     public string Assembly { get; } = assembly;
     public EffectType DeclaringType { get; } = declaringType;
     public string Name { get; } = name;
@@ -188,8 +287,18 @@ internal sealed class EffectMethodReference(string assembly, EffectType declarin
     public ImmutableArray<EffectType> Parameters { get; } = [.. signature.ParameterTypes.Select(p => p.Substitute(declaringType.Arguments, methodArguments))];
     public EffectType Return { get; } = signature.ReturnType.Substitute(declaringType.Arguments, methodArguments);
     public string DisplayName => DeclaringType.Name + "." + Name;
+    public string DeclaredKey => field ??= Name
+        + (GenericArity == 0 ? "" : "``" + GenericArity.ToString(CultureInfo.InvariantCulture))
+        + "(" + string.Join(",", DeclaredParameters.Select(static p => p.Display)) + ")";
     // What is known of the method when it lies outside the scan, for a call on its declaring type.
     public ExternalCall Known => field ??= new(this, DeclaringType);
+    public ExternalCall KnownOn(EffectType on)
+    {
+        if (ReferenceEquals(on, DeclaringType)) return Known;
+        _constrainedKnown ??= new(StringComparer.Ordinal);
+        if (_constrainedKnown.TryGetValue(on.Display, out var known)) return known;
+        return _constrainedKnown[on.Display] = new(this, on);
+    }
     // Reference assemblies and the ones that ship with .NET and ASP.NET Core.
     public bool IsFramework { get; } = assembly is "mscorlib" or "netstandard" or "System" or "WindowsBase"
         || assembly.StartsWith("System.", StringComparison.Ordinal) || assembly.StartsWith("Microsoft.", StringComparison.Ordinal);
@@ -252,12 +361,10 @@ internal sealed class EffectProgram : IDisposable
         // Read as a whole, because --since reads an assembly without an old build a second time from the same stream.
         var pe = new PEReader(stream, PEStreamOptions.LeaveOpen | PEStreamOptions.PrefetchEntireImage);
         _readers.Add(pe);
-        if (!pe.HasMetadata)
-            throw new InspectionException("unsupported-artifact", $"IL analysis requires a managed PE with metadata: {path}");
-        var reader = pe.GetMetadataReader();
-        if (!reader.IsAssembly)
-            throw new InspectionException("unsupported-artifact", $"Expected an assembly manifest: {path}");
-        var names = new MetadataNames(reader);
+        var (reader, names) = PeMetadata.OpenMetadata(
+            pe,
+            $"IL analysis requires a managed PE with metadata: {path}",
+            $"Expected an assembly manifest: {path}");
         if (_assemblies.Find(a => string.Equals(a.Name, names.AssemblyName, StringComparison.Ordinal)) is { } twin)
             throw new InspectionException("invalid-argument", $"Two inputs are the same assembly {names.AssemblyName}: {twin.SourcePath} and {path}.");
         _assemblies.Add(new(pe, reader, names, path));
@@ -265,22 +372,23 @@ internal sealed class EffectProgram : IDisposable
 
     internal static string MethodKey(string name, MethodSignature<EffectType> signature)
         => name + (signature.GenericParameterCount == 0 ? "" : "``" + signature.GenericParameterCount.ToString(CultureInfo.InvariantCulture))
-           + "(" + string.Join(",", signature.ParameterTypes.Select(p => p.Display)) + ")" + signature.ReturnType.Display;
+           + "(" + string.Join(",", signature.ParameterTypes.Select(static p => p.Display)) + ")" + signature.ReturnType.Display;
 
     private void LoadTypes(EffectAssembly assembly)
     {
         var reader = assembly.Reader;
-        var stateMachines = MetadataOwners.StateMachineOwners(reader, assembly.Names);
-        var collector = new TypeCollector(reader, assembly.Names);
+        var stateMachines = assembly.StateMachines;
+        var isGeneratedCache = new Dictionary<TypeDefinitionHandle, bool>();
         foreach (var handle in reader.TypeDefinitions)
         {
             var definition = reader.GetTypeDefinition(handle);
             var name = assembly.Names.Type(handle);
             var baseType = definition.BaseType.IsNil ? null : assembly.TypeOf(definition.BaseType);
             var type = new EffectTypeDefinition(assembly, handle, name, definition.Attributes, baseType?.Name is "System.ValueType" or "System.Enum",
-                IsGenerated(reader, assembly.Names, handle, stateMachines) || EffectTypeDefinition.IsCoverage(name), baseType,
+                IsGenerated(reader, assembly.Names, handle, stateMachines, isGeneratedCache) || EffectTypeDefinition.IsCoverage(name), baseType,
                 [.. definition.GetInterfaceImplementations().Select(i => assembly.TypeOf(reader.GetInterfaceImplementation(i).Interface))]);
             _types[(assembly.Name, name)] = type;
+            assembly.TypeDefinitions.Add(type);
             foreach (var methodHandle in definition.GetMethods())
             {
                 var method = reader.GetMethodDefinition(methodHandle);
@@ -288,20 +396,21 @@ internal sealed class EffectProgram : IDisposable
                 var signature = method.DecodeSignature(assembly.Types, null);
                 var attributes = method.GetCustomAttributes()
                     .Select(a => assembly.Names.Method(reader.GetCustomAttribute(a).Constructor).Type).ToHashSet(StringComparer.Ordinal);
-                _ = collector.CollectFromMethodSignature(method);
+                var hasPointerSignature = signature.ReturnType.HasPointer() || signature.ParameterTypes.Any(static p => p.HasPointer());
                 var parameterNames = new string?[signature.ParameterTypes.Length];
                 var outParameters = new HashSet<int>();
                 foreach (var parameterHandle in method.GetParameters())
                 {
                     var parameter = reader.GetParameter(parameterHandle);
                     if (parameter.SequenceNumber < 1 || parameter.SequenceNumber > parameterNames.Length) continue;
-                    parameterNames[parameter.SequenceNumber - 1] = reader.GetString(parameter.Name);
-                    if (parameter.Attributes.HasFlag(ParameterAttributes.Out) && !parameter.Attributes.HasFlag(ParameterAttributes.In))
-                        outParameters.Add(parameter.SequenceNumber - 1);
+                    var paramIndex = parameter.SequenceNumber - 1;
+                    parameterNames[paramIndex] = reader.GetString(parameter.Name);
+                    if (parameter.Attributes.HasFlag(ParameterAttributes.Out) && !parameter.Attributes.HasFlag(ParameterAttributes.In)
+                        && signature.ParameterTypes[paramIndex].Kind == EffectTypeKind.ByReference)
+                        outParameters.Add(paramIndex);
                 }
                 var item = new EffectMethod(Methods.Count, type, methodHandle, methodName, method, signature,
-                    string.Join(",", method.DecodeSignature(assembly.Names, null).ParameterTypes), attributes, collector.SawPointerType,
-                    [.. parameterNames], outParameters);
+                    attributes, hasPointerSignature, [.. parameterNames], outParameters);
                 Methods.Add(item);
                 type.Methods.Add(item);
                 type.MethodsByKey[item.Key] = item;
@@ -311,19 +420,24 @@ internal sealed class EffectProgram : IDisposable
     }
 
     // Written by the compiler, or nested in something that is.
-    private static bool IsGenerated(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle, Dictionary<string, StateMachineOwner> stateMachines)
+    private static bool IsGenerated(
+        MetadataReader reader,
+        MetadataNames names,
+        TypeDefinitionHandle handle,
+        Dictionary<string, StateMachineOwner> stateMachines,
+        Dictionary<TypeDefinitionHandle, bool> cache)
     {
-        for (var current = handle; !current.IsNil; current = reader.GetTypeDefinition(current).GetDeclaringType())
-        {
-            if (stateMachines.ContainsKey(names.Type(current))) return true;
-            if (MetadataOwners.IsCompilerGenerated(reader, names, current)) return true;
-        }
-        return false;
+        if (cache.TryGetValue(handle, out var cached)) return cached;
+        var declaring = reader.GetTypeDefinition(handle).GetDeclaringType();
+        var generated = stateMachines.ContainsKey(names.Type(handle))
+            || MetadataOwners.IsCompilerGenerated(reader, names, handle)
+            || (!declaring.IsNil && IsGenerated(reader, names, declaring, stateMachines, cache));
+        return cache[handle] = generated;
     }
 
     private void LinkStateMachines(EffectAssembly assembly)
     {
-        foreach (var (stateMachine, owner) in MetadataOwners.StateMachineOwners(assembly.Reader, assembly.Names))
+        foreach (var (stateMachine, owner) in assembly.StateMachines)
         {
             if (FindType(assembly.Name, stateMachine)?.Methods.Find(m => m.Name == "MoveNext") is not { } body) continue;
             body.StateMachineOwner = assembly.Methods[owner.Handle];
@@ -333,7 +447,7 @@ internal sealed class EffectProgram : IDisposable
 
     private void LoadExplicitImplementations(EffectAssembly assembly)
     {
-        foreach (var type in _types.Values.Where(t => t.Assembly == assembly))
+        foreach (var type in assembly.TypeDefinitions)
         {
             foreach (var implementationHandle in assembly.Reader.GetTypeDefinition(type.Handle).GetMethodImplementations())
             {
@@ -405,13 +519,17 @@ internal sealed class EffectProgram : IDisposable
             var member = assembly.Reader.GetMemberReference((MemberReferenceHandle)handle);
             var declaring = assembly.TypeOf(member.Parent);
             type = member.DecodeFieldSignature(assembly.Types, null).Substitute(declaring.Arguments, []);
-            if (declaringType is not null)
+            for (var current = declaringType; current is not null && definition is null; current = FindType(current.BaseType))
             {
-                owner = declaringType.Assembly;
-                foreach (var candidate in owner.Reader.GetTypeDefinition(declaringType.Handle).GetFields())
+                owner = current.Assembly;
+                foreach (var candidate in owner.Reader.GetTypeDefinition(current.Handle).GetFields())
                 {
                     var field = owner.Reader.GetFieldDefinition(candidate);
-                    if (owner.Reader.StringComparer.Equals(field.Name, name)) definition = field;
+                    if (owner.Reader.StringComparer.Equals(field.Name, name))
+                    {
+                        definition = field;
+                        break;
+                    }
                 }
             }
         }
@@ -435,15 +553,8 @@ internal sealed class EffectProgram : IDisposable
     }
 
     private static bool IsVisible(MetadataReader reader, FieldDefinition field)
-    {
-        if ((field.Attributes & FieldAttributes.FieldAccessMask) is not (FieldAttributes.Public or FieldAttributes.Family or FieldAttributes.FamORAssem)) return false;
-        for (var type = field.GetDeclaringType(); !type.IsNil; type = reader.GetTypeDefinition(type).GetDeclaringType())
-        {
-            if ((reader.GetTypeDefinition(type).Attributes & TypeAttributes.VisibilityMask)
-                is not (TypeAttributes.Public or TypeAttributes.NestedPublic or TypeAttributes.NestedFamily or TypeAttributes.NestedFamORAssem)) return false;
-        }
-        return true;
-    }
+        => (field.Attributes & FieldAttributes.FieldAccessMask) is FieldAttributes.Public or FieldAttributes.Family or FieldAttributes.FamORAssem
+           && MetadataOwners.IsVisible(reader, field.GetDeclaringType(), includeProtected: true);
 
     // A static field that nothing changes once its type is initialized: readonly, or out of reach for code outside the
     // scan and written by nothing in it but its own type's initializer.
@@ -454,6 +565,8 @@ internal sealed class EffectProgram : IDisposable
         => method.IsStaticConstructor
            && string.Equals(method.Assembly.Name, field.Assembly, StringComparison.Ordinal)
            && string.Equals(method.Type.Name, field.DeclaringType, StringComparison.Ordinal);
+
+    private const int MaxSupertypes = 256;
 
     // Every base type and interface, with the arguments this type gives them.
     private IReadOnlyList<EffectType> Supertypes(EffectTypeDefinition type)
@@ -468,7 +581,7 @@ internal sealed class EffectProgram : IDisposable
             foreach (var item in of.Interfaces) pending.Enqueue(item.Substitute(arguments, []));
         }
         Add(type, []);
-        while (pending.TryDequeue(out var next))
+        while (pending.TryDequeue(out var next) && found.Count < MaxSupertypes)
         {
             if (!seen.Add(next.Display)) continue;
             found.Add(next);
@@ -495,14 +608,21 @@ internal sealed class EffectProgram : IDisposable
             asSuper = supertypes.FirstOrDefault(s => string.Equals(s.Display, called.DeclaringType.Display, StringComparison.Ordinal))
                 ?? supertypes.FirstOrDefault(s => EffectType.CanBeSame(s, called.DeclaringType));
         }
+        var declaringDef = called.Definition?.Type ?? FindType(called.DeclaringType);
+        var isScannedClassCall = declaringDef is { IsInterface: false };
         for (var current = type; current is not null; current = FindType(current.BaseType))
         {
-            if (DeclaredImplementation(current, asSuper ?? called.DeclaringType, called) is { } found) return found;
+            if (DeclaredImplementation(current, asSuper ?? called.DeclaringType, called, declaringDef, isScannedClassCall) is { } found) return found;
         }
         return called.Definition is { HasBody: true } own ? own : null;
     }
 
-    private static EffectMethod? DeclaredImplementation(EffectTypeDefinition type, EffectType asSuper, EffectMethodReference called)
+    private static EffectMethod? DeclaredImplementation(
+        EffectTypeDefinition type,
+        EffectType asSuper,
+        EffectMethodReference called,
+        EffectTypeDefinition? declaringDef,
+        bool isScannedClassCall)
     {
         foreach (var (declaration, body) in type.ExplicitImplementations)
         {
@@ -512,12 +632,22 @@ internal sealed class EffectProgram : IDisposable
                 return body;
         }
         if (type.IsInterface) return null;
+        var allowNewSlot = !isScannedClassCall || !called.HasThis || ReferenceEquals(type, declaringDef);
+        ImmutableArray<EffectType> substituted = default;
         foreach (var method in type.Methods)
         {
             if ((method.IsVirtual || !called.HasThis) && method.HasThis == called.HasThis && method.GenericArity == called.GenericArity
-                && string.Equals(method.Name, called.Name, StringComparison.Ordinal)
-                && SameParameters(method.Parameters, [.. called.DeclaredParameters.Select(p => p.Substitute(asSuper.Arguments, []))]))
-                return method;
+                && (allowNewSlot || !method.Attributes.HasFlag(MethodAttributes.NewSlot))
+                && method.Parameters.Length == called.DeclaredParameters.Length
+                && string.Equals(method.Name, called.Name, StringComparison.Ordinal))
+            {
+                if (substituted.IsDefault)
+                    substituted = asSuper.Arguments.IsEmpty
+                        ? called.DeclaredParameters
+                        : [.. called.DeclaredParameters.Select(p => p.Substitute(asSuper.Arguments, []))];
+                if (SameParameters(method.Parameters, substituted))
+                    return method;
+            }
         }
         return null;
     }
@@ -531,18 +661,24 @@ internal sealed class EffectProgram : IDisposable
     }
 
     // The scanned methods that a virtual or interface call can reach, seen from the receiver's declared type.
+    // Stops at MaxImplementations + 1 because callers ignore calls that fan out beyond MaxImplementations.
     public IReadOnlyList<EffectMethod> Implementations(EffectMethodReference called, EffectTypeDefinition? receiver)
     {
-        var key = (called.Assembly, called.DeclaringType.Display, called.Name + "``" + called.GenericArity.ToString(CultureInfo.InvariantCulture)
-            + "(" + string.Join(",", called.DeclaredParameters.Select(p => p.Display)) + ")", receiver?.Assembly.Name, receiver?.Name);
+        var key = (called.Assembly, called.DeclaringType.Display, called.DeclaredKey, receiver?.Assembly.Name, receiver?.Name);
         if (_implementations.TryGetValue(key, out var known)) return known;
         var found = new List<EffectMethod>();
-        if (receiver is not null && Implementation(receiver, called) is { } own) found.Add(own);
+        var seen = new HashSet<EffectMethod>();
+        if (receiver is not null && Implementation(receiver, called) is { } own && seen.Add(own))
+            found.Add(own);
         foreach (var (type, asSuper) in _subtypes.GetValueOrDefault(called.DeclaringType.Name) ?? [])
         {
             if (!EffectType.CanBeSame(asSuper, called.DeclaringType)) continue;
             if (receiver is not null && !IsSubtype(type, receiver.Name)) continue;
-            if (Implementation(type, called, asSuper) is { } method && !found.Contains(method)) found.Add(method);
+            if (Implementation(type, called, asSuper) is { } method && seen.Add(method))
+            {
+                found.Add(method);
+                if (found.Count > MaxImplementations) break;
+            }
         }
         return _implementations[key] = found;
     }
