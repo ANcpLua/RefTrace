@@ -103,3 +103,15 @@ jobs:
             --source https://api.nuget.org/v3/index.json \
             --api-key "$NUGET_API_KEY" \
             --skip-duplicate
+
+  doorbell:
+    needs: publish
+    uses: ANcpLua/ANcpLua.NET.Sdk/.github/workflows/doorbell.yml@main
+    with:
+      packages: RefTrace@${{ inputs.version }}
+      targets: ANcpLua/ANcpLua.NET.Sdk
+      include_sdk_consumers: true
+      respect_auto_cascade: true
+      observe: true
+    secrets:
+      RELEASE_TRAIN_TOKEN: ${{ secrets.RELEASE_TRAIN_TOKEN }}
