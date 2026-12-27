@@ -78,10 +78,10 @@ public static partial class OutdatedInspector
             {
                 using var document = SolutionFolder.ReadJson(globalJson);
                 var shown = SolutionFolder.Shown(globalJson, root);
-                if (Child(document.RootElement, "msbuild-sdks") is { ValueKind: JsonValueKind.Object } sdks)
+                if (SolutionFolder.Child(document.RootElement, "msbuild-sdks") is { ValueKind: JsonValueKind.Object } sdks)
                     pins.AddRange(sdks.EnumerateObject().Where(item => item.Value.ValueKind == JsonValueKind.String)
                         .Select(item => new Pin("msbuild-sdk", item.Name, item.Value.GetString()!, shown + " msbuild-sdks")));
-                (pinnedSdk, sdkSource) = (SolutionFolder.Text(Child(document.RootElement, "sdk") ?? default, "version"), shown + " sdk");
+                (pinnedSdk, sdkSource) = (SolutionFolder.Text(SolutionFolder.Child(document.RootElement, "sdk") ?? default, "version"), shown + " sdk");
             }
             var (manifests, unreadTools) = UnreadManifests(root);
             unread.AddRange(manifests);
@@ -223,12 +223,12 @@ public static partial class OutdatedInspector
             if (order == 0) order = string.CompareOrdinal(a.Resolved, b.Resolved);
             return order == 0 ? string.CompareOrdinal(a.Latest, b.Latest) : order;
         }));
-        foreach (var project in Items(Child(document.RootElement, "projects")))
+        foreach (var project in SolutionFolder.Items(SolutionFolder.Child(document.RootElement, "projects")))
         {
             var path = DiagnosticSources.Relative(SolutionFolder.Text(project, "path") ?? "", root);
-            foreach (var framework in Items(Child(project, "frameworks")))
-                foreach (var package in Items(Child(framework, "topLevelPackages")))
-                    if (Child(package, "autoReferenced") is not { ValueKind: JsonValueKind.True } && SolutionFolder.Text(package, "id") is { } id)
+            foreach (var framework in SolutionFolder.Items(SolutionFolder.Child(project, "frameworks")))
+                foreach (var package in SolutionFolder.Items(SolutionFolder.Child(framework, "topLevelPackages")))
+                    if (SolutionFolder.Child(package, "autoReferenced") is not { ValueKind: JsonValueKind.True } && SolutionFolder.Text(package, "id") is { } id)
                         found.Add((path, id, SolutionFolder.Text(package, "resolvedVersion") ?? "?", SolutionFolder.Text(package, "latestVersion") ?? "?"));
         }
         return found.Select(item => (item.Id, item.Resolved, item.Latest, item.Project)).ToArray();
@@ -239,7 +239,7 @@ public static partial class OutdatedInspector
     private static string[] PackageErrors(string json)
     {
         using var document = JsonDocument.Parse(json);
-        return Items(Child(document.RootElement, "problems"))
+        return SolutionFolder.Items(SolutionFolder.Child(document.RootElement, "problems"))
             .Where(problem => SolutionFolder.Text(problem, "level") == "error")
             .Select(problem => string.Join(' ', (SolutionFolder.Text(problem, "text") ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)))
             .Where(text => !text.Contains(NotAPackageReferenceProject, StringComparison.Ordinal)).ToArray();
@@ -258,7 +258,7 @@ public static partial class OutdatedInspector
                 var path = Path.Combine(folder, name);
                 if (!File.Exists(path)) continue;
                 using var manifest = SolutionFolder.ReadJson(path);
-                var tools = Child(manifest.RootElement, "tools") is { ValueKind: JsonValueKind.Object } listed ? listed.EnumerateObject().ToArray() : [];
+                var tools = SolutionFolder.Child(manifest.RootElement, "tools") is { ValueKind: JsonValueKind.Object } listed ? listed.EnumerateObject().ToArray() : [];
                 if (stop is not null && tools.Length != 0)
                 {
                     var shown = SolutionFolder.Shown(path, root);
@@ -266,7 +266,7 @@ public static partial class OutdatedInspector
                     pins.AddRange(tools.Where(tool => SolutionFolder.Text(tool.Value, "version") is not null)
                         .Select(tool => new Pin("tool", tool.Name, SolutionFolder.Text(tool.Value, "version")!, shown + " (not read)")));
                 }
-                else if (stop is null && Child(manifest.RootElement, "isRoot") is { ValueKind: JsonValueKind.True }) stop = path;
+                else if (stop is null && SolutionFolder.Child(manifest.RootElement, "isRoot") is { ValueKind: JsonValueKind.True }) stop = path;
             }
         return (manifests, pins);
     }
@@ -329,11 +329,11 @@ public static partial class OutdatedInspector
             using var document = JsonDocument.Parse(json);
             if (document.RootElement.ValueKind != JsonValueKind.Object) return null;
             List<string> versions = [];
-            var problems = Items(Child(document.RootElement, "problems")).Select(ProblemText).ToList();
-            foreach (var source in Items(Child(document.RootElement, "searchResult")))
+            var problems = SolutionFolder.Items(SolutionFolder.Child(document.RootElement, "problems")).Select(ProblemText).ToList();
+            foreach (var source in SolutionFolder.Items(SolutionFolder.Child(document.RootElement, "searchResult")))
             {
-                problems.AddRange(Items(Child(source, "problems")).Select(ProblemText));
-                versions.AddRange(Items(Child(source, "packages"))
+                problems.AddRange(SolutionFolder.Items(SolutionFolder.Child(source, "problems")).Select(ProblemText));
+                versions.AddRange(SolutionFolder.Items(SolutionFolder.Child(source, "packages"))
                     .Where(found => string.Equals(SolutionFolder.Text(found, "id"), package, StringComparison.OrdinalIgnoreCase))
                     .Select(found => SolutionFolder.Text(found, "version")).OfType<string>());
             }
@@ -357,7 +357,7 @@ public static partial class OutdatedInspector
     private static List<Row> SdkRows(string pinned, string source, bool prerelease, IReadOnlyList<SdkChannel> channels)
     {
         List<Row> rows = [];
-        var parts = pinned.Split('.');
+        var parts = pinned.Split('-', '+')[0].Split('.');
         var channel = parts.Length >= 2 ? parts[0] + "." + parts[1] : "";
         var inChannel = ReleaseCatalog.Newest(channels.Where(item => item.Channel == channel).Select(item => item.LatestSdk), pinned, prerelease);
         if (inChannel is not null && ReleaseCatalog.Compare(inChannel, pinned) > 0) rows.Add(new("sdk", ".NET SDK", pinned, inChannel, source));
@@ -371,17 +371,16 @@ public static partial class OutdatedInspector
     {
         var step = ReleaseCatalog.Step(current, latest);
         if (step != "patch") return step;
-        static int Band(string version) => int.TryParse(version.Split('.', '-', '+')[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var patch) ? patch / 100 : 0;
+        static int Band(string version)
+        {
+            var parts = version.Split('-', '+')[0].Split('.');
+            return parts.Length > 2 && int.TryParse(parts[2], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var patch)
+                ? patch / 100 : 0;
+        }
         return Band(current) == Band(latest) ? "patch" : "feature band";
     }
 
     private static bool IsJb(string packageId) => string.Equals(packageId, InspectCodeNotes.ToolPackage, StringComparison.OrdinalIgnoreCase);
-
-    private static JsonElement? Child(JsonElement? element, string name)
-        => element is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(name, out var child) ? child : null;
-
-    private static IEnumerable<JsonElement> Items(JsonElement? element)
-        => element is { ValueKind: JsonValueKind.Array } value ? value.EnumerateArray().ToArray() : [];
 
     [GeneratedRegex(@"^(MSTest\.|Microsoft\.Testing\.)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AddedByTestSdk();

@@ -6,7 +6,7 @@ namespace RefTrace.Cli;
 
 internal static class CliHelp
 {
-    internal static void Configure(RootCommand root, TextWriter output, TextWriter error)
+    internal static void Configure(RootCommand root, Option<bool> json, TextWriter output, TextWriter error)
     {
         var details = new HelpAction { MaxWidth = 88 };
         root.Options.OfType<HelpOption>().Single().Action = new InformationalAction(parse =>
@@ -26,7 +26,10 @@ internal static class CliHelp
                 var child = command.Subcommands.FirstOrDefault(candidate => candidate.Name == name);
                 if (child is null)
                 {
-                    error.WriteLine($"Unknown command '{name}'. Use 'ref help'.");
+                    var message = $"Unknown command '{name}'. Use 'ref help'.";
+                    if (parse.GetValue(json))
+                        return CliApplication.Error(message, json: true, output, error);
+                    error.WriteLine(message);
                     return 2;
                 }
                 command = child;

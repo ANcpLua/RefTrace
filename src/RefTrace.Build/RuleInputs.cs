@@ -16,9 +16,6 @@ public sealed record RuleInputState(string Key, IReadOnlyList<string> Projects, 
 // (measured on 2026-12-10). So `ref warnings` gives jb a cache that belongs to one state of these files.
 public static partial class RuleInputs
 {
-    private static readonly HashSet<string> SkippedFolders =
-        [with(StringComparer.OrdinalIgnoreCase), ".git", ".vs", ".idea", ".venv", "node_modules", "bin", "obj", "artifacts"];
-
     // In a parent folder only the files that MSBuild and the engines look up by name count.
     private static readonly string[] InheritedFiles =
         [".editorconfig", ".globalconfig", "global.json", "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"];
@@ -33,7 +30,7 @@ public static partial class RuleInputs
         {
             foreach (var file in Directory.EnumerateFiles(folder).Where(IsRuleInput)) files.Add(file);
             foreach (var child in Directory.EnumerateDirectories(folder))
-                if (!SkippedFolders.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
+                if (!SolutionFolder.SkippedDirectories.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
                     pending.Push(child);
         }
         for (var folder = Path.GetDirectoryName(root); folder is not null; folder = Path.GetDirectoryName(folder))
@@ -232,7 +229,9 @@ public static partial class RuleInputs
     private static bool IsRuleInput(string path)
     {
         var name = Path.GetFileName(path);
-        return name is ".editorconfig" or ".globalconfig" or "global.json"
+        return name.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
+            || name.Equals(".globalconfig", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("global.json", StringComparison.OrdinalIgnoreCase)
             || Path.GetExtension(name).ToLowerInvariant() is ".dotsettings" or ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj";
     }
 

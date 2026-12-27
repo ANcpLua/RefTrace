@@ -55,6 +55,7 @@ public static class AssetsInspector
         }
         var packageAssets = new Dictionary<string, PackageAssetInfo>(StringComparer.OrdinalIgnoreCase);
         var seenLibraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootId };
+        var resolvedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { rootId };
 
         foreach (var library in selected.Libraries.OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -65,6 +66,8 @@ public static class AssetsInspector
             var version = library.Version.ToNormalizedString();
             libraries.TryGetValue(Key(library.Name, version), out var metadata);
             var kind = library.Type ?? metadata?.Type ?? "unknown";
+            if (!string.Equals(kind, "unresolved", StringComparison.Ordinal))
+                resolvedIds.Add(library.Name);
             var compile = library.CompileTimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToImmutableArray();
             var runtime = library.RuntimeAssemblies.Select(a => a.Path).Order(StringComparer.Ordinal).ToImmutableArray();
             ImmutableArray<string>? analyzers = analyzersRecorded ? library.AnalyzerAssets.Select(a => a.Path).Order(StringComparer.Ordinal).ToImmutableArray() : null;
@@ -98,7 +101,7 @@ public static class AssetsInspector
                 edges.Add(new(library.Name, dependency.Id, dependency.VersionRange.ToNormalizedString()));
         }
 
-        var nodeIds = nodes.Select(n => n.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var nodeIds = new HashSet<string>(seenLibraries, StringComparer.OrdinalIgnoreCase);
         foreach (var edge in edges)
         {
             // NuGet can retain dependency constraints whose libraries were excluded
@@ -118,7 +121,7 @@ public static class AssetsInspector
         {
             var separator = declaration.IndexOf(' ');
             var id = separator < 0 ? declaration : declaration[..separator];
-            if (nodes.Any(n => n.Kind != "unresolved" && string.Equals(n.Id, id, StringComparison.OrdinalIgnoreCase)))
+            if (resolvedIds.Contains(id))
                 edges.Add(new(rootId, id, separator < 0 ? "" : declaration[(separator + 1)..]));
             else
                 unresolved.Add(declaration);

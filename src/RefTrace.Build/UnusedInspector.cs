@@ -25,9 +25,6 @@ public static partial class UnusedInspector
         UnusedPackage, UnusedCpmVersion, OverScopedPackage, FanOutBloat, SdkProfileBloat, TransitiveBloat
     ];
 
-    private static readonly HashSet<string> SkippedDirectories =
-        [with(StringComparer.OrdinalIgnoreCase), ".git", ".vs", ".idea", ".venv", "node_modules", "bin", "obj", "artifacts"];
-
     private static readonly HashSet<string> OsSpecificPackageExact =
         [with(StringComparer.OrdinalIgnoreCase),
             "System.Security.Permissions",
@@ -55,8 +52,9 @@ public static partial class UnusedInspector
         var target = WarningsInspector.ResolveTarget(options.Target, host.CurrentDirectory);
         var root = Path.GetDirectoryName(target)!;
         var isSolution = SolutionFolder.IsSolution(target);
-        var repoRoot = FindRepoRoot(root);
+        var repoRoot = SolutionFolder.FindRepositoryRoot(root) ?? root;
         var environment = SolutionFolder.Environment(root);
+        var realPaths = new RealPathCache();
 
         Task<ProcessResult> Start(string executable, IReadOnlyList<string> arguments, TimeSpan timeout)
             => host.Run(new(executable, arguments, root, timeout, environment), cancellationToken);
@@ -65,7 +63,7 @@ public static partial class UnusedInspector
         if (projects.Count == 0)
             throw new InspectionException("project-not-found", "No .NET project was found to inspect.", target);
 
-        var nonBuiltProjects = ReadNonBuiltSolutionProjects(target);
+        var nonBuiltProjects = ReadNonBuiltSolutionProjects(target, realPaths);
 
         if (options.Build)
         {
@@ -92,7 +90,8 @@ public static partial class UnusedInspector
         {
             cancellationToken.ThrowIfCancellationRequested();
             var shownProject = SolutionFolder.Shown(eval.ProjectPath, root);
-            var isNonBuilt = nonBuiltProjects.Contains(PathSpelling.RealPath(eval.ProjectPath));
+            var realProjectPath = realPaths.Get(eval.ProjectPath);
+            var isNonBuilt = nonBuiltProjects.Contains(realProjectPath);
 
             if (!File.Exists(eval.AssetsPath))
             {
@@ -107,7 +106,7 @@ public static partial class UnusedInspector
             }
 
             var assets = AssetsInspector.ReadTargetAssets(eval.AssetsPath, NonEmpty(eval.Framework), NonEmpty(eval.RuntimeIdentifier));
-            if (!SameRealPath(assets.Graph.ProjectPath, eval.ProjectPath))
+            if (!realPaths.Same(assets.Graph.ProjectPath, eval.ProjectPath))
                 throw new InspectionException("mismatched-assets",
                     $"The assets file for '{shownProject}' belongs to '{assets.Graph.ProjectPath}'. Restore the project again.",
                     eval.AssetsPath);
@@ -144,7 +143,7 @@ public static partial class UnusedInspector
                 notes.Add($"{shownProject} ({eval.Framework}): produces no managed output assembly; code-usage checks are skipped");
             }
 
-            snapshots.Add(new(eval, shownProject, assets, assemblyUsage, layers));
+            snapshots.Add(new(eval, realProjectPath, shownProject, assets, GraphIndex.Build(assets.Graph), assemblyUsage, layers));
         }
 
         if (snapshots.Count == 0)
@@ -168,7 +167,7 @@ public static partial class UnusedInspector
             {
                 if (!seenIds.Add(pkgRef.Id)) continue;
                 var effectiveDefining = ResolveEffectiveDefiningFile(pkgRef, globalById, out var isGlobalRef);
-                var origin = ClassifyOrigin(pkgRef, effectiveDefining, snapshot.Eval.ProjectPath, repoRoot);
+                var origin = ClassifyOrigin(pkgRef, effectiveDefining, snapshot.RealProjectPath, repoRoot, realPaths);
 
                 if (!snapshot.Assets.Packages.TryGetValue(pkgRef.Id, out var pkgAssets))
                 {
@@ -190,7 +189,8 @@ public static partial class UnusedInspector
                 }
 
                 var definingLine = xmlCache.FindPackageReferenceLine(effectiveDefining, pkgRef.Id, isGlobalRef);
-                var shownDefining = SolutionFolder.Shown(effectiveDefining, root);
+                var realDefining = string.IsNullOrWhiteSpace(effectiveDefining) ? snapshot.RealProjectPath : realPaths.Get(effectiveDefining);
+                var shownDefining = SolutionFolder.Shown(realDefining, root);
 
                 PackageUsageOutcome outcome;
                 if (snapshot.AssemblyUsage is null)
@@ -204,7 +204,7 @@ public static partial class UnusedInspector
                         packageMetaCache, functionalBuildCache, sourceCache);
                 }
 
-                allEvaluatedRefs.Add(new(snapshot, pkgRef, pkgAssets, origin, effectiveDefining, shownDefining, definingLine, isGlobalRef, outcome));
+                allEvaluatedRefs.Add(new(snapshot, pkgRef, pkgAssets, origin, realDefining, shownDefining, definingLine, isGlobalRef, outcome));
 
                 // Record non-IL / conditional-attribute classifications transparently in the report.
                 switch (outcome)
@@ -233,7 +233,7 @@ public static partial class UnusedInspector
         // Step 2: Category 1a — direct dead <PackageReference> declared in a project's own file.
         foreach (var group in allEvaluatedRefs
             .Where(item => item.Origin == RefOrigin.Project)
-            .GroupBy(item => (item.Snapshot.Eval.ProjectPath, item.PackageAssets.Id), new PathAndPackageComparer()))
+            .GroupBy(item => (item.Snapshot.RealProjectPath, item.PackageAssets.Id), PathAndPackageComparer.Instance))
         {
             var entries = group.ToArray();
             if (entries.Any(entry => entry.Outcome.CountsAsUsed)) continue;
@@ -269,10 +269,10 @@ public static partial class UnusedInspector
         // repo-wide when active, and reported with <GlobalPackageReference> only if completely dead (0/N projects).
         foreach (var group in allEvaluatedRefs
             .Where(item => item.Origin == RefOrigin.SharedProps)
-            .GroupBy(item => (item.DefiningFile, item.PackageAssets.Id), new PathAndPackageComparer()))
+            .GroupBy(item => (item.RealDefiningFile, item.PackageAssets.Id), PathAndPackageComparer.Instance))
         {
             var byProject = group
-                .GroupBy(item => item.Snapshot.Eval.ProjectPath, SolutionFolder.PathComparer)
+                .GroupBy(item => item.Snapshot.RealProjectPath, SolutionFolder.PathComparer)
                 .Select(projectGroup =>
                 {
                     var items = projectGroup.ToArray();
@@ -325,13 +325,13 @@ public static partial class UnusedInspector
         }
 
         // Step 4: Category 1b — dead CPM <PackageVersion> entries in Directory.Packages.props.
-        CheckUnusedCpmVersions(snapshots, isSolution, root, repoRoot, xmlCache, findings, notes);
+        CheckUnusedCpmVersions(snapshots, isSolution, root, repoRoot, realPaths, xmlCache, findings, notes);
 
         // Step 5: Category 3 — helper-library fan-out bloat (reusing LayersInspector + AssetsInspector).
-        CheckFanOutBloat(snapshots, allEvaluatedRefs, root, packageMetaCache, findings);
+        CheckFanOutBloat(snapshots, allEvaluatedRefs, root, realPaths, packageMetaCache, findings);
 
         // Step 6: Category 4 — SDK-injected profile bloat & transitive bloat with `ref why` paths.
-        CheckSdkAndTransitiveBloat(snapshots, root, repoRoot, xmlCache, findings);
+        CheckSdkAndTransitiveBloat(snapshots, root, repoRoot, realPaths, xmlCache, findings);
 
         var sortedFindings = findings
             .OrderBy(finding => finding.Fails ? 0 : 1)
@@ -401,8 +401,8 @@ public static partial class UnusedInspector
             return new DirectAssemblyUsage(directMatches);
 
         // 2. Transitive package closure (sole provider, same-family companion, or metapackage).
-        var transitivePackages = ReachablePackagesFrom(graph, pkgAssets.Id);
-        var reachableWithoutPkg = ReachableWithoutDirectEdge(graph, pkgAssets.Id);
+        var transitivePackages = ReachablePackagesFrom(snapshot.GraphIndex, pkgAssets.Id);
+        var reachableWithoutPkg = ReachableWithoutDirectEdge(snapshot.GraphIndex, pkgAssets.Id);
         var isMetapackage = pkgAssets.CompileAssets.IsEmpty && pkgAssets.RuntimeAssets.IsEmpty;
 
         foreach (var transitiveId in transitivePackages)
@@ -481,7 +481,7 @@ public static partial class UnusedInspector
         if (transitiveParents.Length > 0)
         {
             var sampleParent = transitiveParents[0];
-            var parentNode = graph.Nodes.FirstOrDefault(node => string.Equals(node.Id, sampleParent.From, StringComparison.OrdinalIgnoreCase));
+            snapshot.GraphIndex.NodesById.TryGetValue(sampleParent.From, out var parentNode);
             var parentLabel = parentNode is null || string.IsNullOrEmpty(parentNode.Version) ? sampleParent.From : $"{parentNode.Id}/{parentNode.Version}";
             var maxRequested = transitiveParents
                 .Select(edge => ReleaseCatalog.RangeMinimum(edge.RequestedVersion))
@@ -528,6 +528,7 @@ public static partial class UnusedInspector
         bool isSolution,
         string root,
         string repoRoot,
+        RealPathCache realPaths,
         XmlLocationCache xmlCache,
         List<UnusedFinding> findings,
         List<string> notes)
@@ -541,11 +542,11 @@ public static partial class UnusedInspector
             foreach (var pv in snapshot.Eval.PackageVersions)
             {
                 if (string.IsNullOrWhiteSpace(pv.DefiningFile)) continue;
-                var realFile = PathSpelling.RealPath(pv.DefiningFile);
+                var realFile = realPaths.Get(pv.DefiningFile);
                 if (!SolutionFolder.IsWithin(realFile, repoRoot)) continue;
 
                 // When inspecting a single project, only judge a CPM file located inside that project's own directory.
-                if (!isSolution && !SolutionFolder.IsWithin(realFile, Path.GetDirectoryName(snapshot.Eval.ProjectPath)!))
+                if (!isSolution && !SolutionFolder.IsWithin(realFile, Path.GetDirectoryName(snapshot.RealProjectPath)!))
                 {
                     notes.Add($"CPM dead-version check skipped for shared {SolutionFolder.Shown(realFile, root)} when inspecting a single project; pass the solution to check it");
                     continue;
@@ -566,7 +567,7 @@ public static partial class UnusedInspector
         if (cpmFiles.Count == 0) return;
 
         // Direct references across all evaluated projects.
-        var evaluatedProjectPaths = snapshots.Select(s => PathSpelling.RealPath(s.Eval.ProjectPath)).ToHashSet(SolutionFolder.PathComparer);
+        var evaluatedProjectPaths = snapshots.Select(s => s.RealProjectPath).ToHashSet(SolutionFolder.PathComparer);
         HashSet<string> allDirectRefs = [with(StringComparer.OrdinalIgnoreCase)];
         foreach (var snapshot in snapshots)
         {
@@ -574,10 +575,16 @@ public static partial class UnusedInspector
             foreach (var gpr in snapshot.Eval.GlobalPackageReferences) allDirectRefs.Add(gpr.Id);
         }
 
+        var repoScanCache = new Dictionary<string, (Dictionary<string, List<string>> Unlisted, Dictionary<string, List<string>> EvaluatedOrProps)>(SolutionFolder.PathComparer);
         foreach (var (cpmFile, entries) in cpmFiles.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             var cpmDir = Path.GetDirectoryName(cpmFile)!;
-            var (unlistedRefs, conditionalRefs) = ScanRepoXmlPackageRefs(cpmDir, evaluatedProjectPaths);
+            if (!repoScanCache.TryGetValue(cpmDir, out var scanned))
+            {
+                scanned = ScanRepoXmlPackageRefs(cpmDir, evaluatedProjectPaths, realPaths);
+                repoScanCache[cpmDir] = scanned;
+            }
+            var (unlistedRefs, conditionalRefs) = scanned;
             var shownCpm = SolutionFolder.Shown(cpmFile, root);
 
             foreach (var (pkgId, (version, consumers)) in entries.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
@@ -630,12 +637,13 @@ public static partial class UnusedInspector
         IReadOnlyList<ProjectSnapshot> snapshots,
         IReadOnlyList<EvaluatedPackageRef> allEvaluatedRefs,
         string root,
+        RealPathCache realPaths,
         Dictionary<string, PackageAssemblyMetadata?> packageMetaCache,
         List<UnusedFinding> findings)
     {
         // Map real project path -> snapshots (per TFM) and direct downstream consumers (ReferenceOutputAssembly != false).
         var snapshotsByProject = snapshots
-            .GroupBy(s => PathSpelling.RealPath(s.Eval.ProjectPath), SolutionFolder.PathComparer)
+            .GroupBy(s => s.RealProjectPath, SolutionFolder.PathComparer)
             .ToDictionary(g => g.Key, g => g.ToArray(), SolutionFolder.PathComparer);
 
         var directDownstreamByProject = new Dictionary<string, List<ProjectSnapshot>>(SolutionFolder.PathComparer);
@@ -646,7 +654,7 @@ public static partial class UnusedInspector
                 if (string.Equals(projRef.ReferenceOutputAssembly, "false", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(projRef.OutputItemType, "Analyzer", StringComparison.OrdinalIgnoreCase))
                     continue;
-                var targetReal = PathSpelling.RealPath(projRef.FullPath);
+                var targetReal = realPaths.Get(projRef.FullPath);
                 if (!snapshotsByProject.ContainsKey(targetReal)) continue;
                 if (!directDownstreamByProject.TryGetValue(targetReal, out var list))
                 {
@@ -658,7 +666,7 @@ public static partial class UnusedInspector
         }
 
         // Build solution-wide reverse type adjacency map from LayersInspector edges: (TargetAssembly, TargetType) -> [(SourceAssembly, SourceType)].
-        var reverseTypeGraph = new Dictionary<(string Assembly, string Type), List<(string Assembly, string Type)>>();
+        var reverseTypeGraph = new Dictionary<(string Assembly, string Type), List<(string Assembly, string Type)>>(AssemblyTypeComparer.Instance);
         foreach (var snapshot in snapshots)
         {
             if (snapshot.Layers is null) continue;
@@ -674,12 +682,12 @@ public static partial class UnusedInspector
             }
         }
 
-        HashSet<(string LibraryPath, string PackageId)> reported = new(new PathAndPackageComparer());
+        HashSet<(string LibraryPath, string PackageId)> reported = new(PathAndPackageComparer.Instance);
 
         foreach (var evalRef in allEvaluatedRefs)
         {
             var library = evalRef.Snapshot;
-            var libraryReal = PathSpelling.RealPath(library.Eval.ProjectPath);
+            var libraryReal = library.RealProjectPath;
             if (reported.Contains((libraryReal, evalRef.PackageAssets.Id))) continue;
 
             // Only inspect non-packable helper libraries with compiled metadata and at least 2 direct downstream projects.
@@ -693,13 +701,13 @@ public static partial class UnusedInspector
 
             if (!directDownstreamByProject.TryGetValue(libraryReal, out var rawDownstream)) continue;
             var directDownstream = rawDownstream
-                .GroupBy(s => PathSpelling.RealPath(s.Eval.ProjectPath), SolutionFolder.PathComparer)
+                .GroupBy(s => s.RealProjectPath, SolutionFolder.PathComparer)
                 .Select(g => g.ToArray())
                 .ToArray();
             if (directDownstream.Length < 2) continue;
 
             // Identify assemblies owned by this package and its exclusive/same-family transitive packages in L.
-            var pkgClosure = ExclusivePackageClosure(library.Assets.Graph, evalRef.PackageAssets.Id);
+            var pkgClosure = ExclusivePackageClosure(library.GraphIndex, evalRef.PackageAssets.Id);
             HashSet<string> pkgAssemblies = [with(StringComparer.OrdinalIgnoreCase)];
             foreach (var pkgId in pkgClosure)
             {
@@ -751,11 +759,11 @@ public static partial class UnusedInspector
 
             // Do not recommend moving L's callers into the single direct consumer if any other assembly
             // reaches those callers in L on a path that does not go through that sole consumer.
-            var usingProjectReal = PathSpelling.RealPath(usingDownstream[0].Eval.ProjectPath);
+            var usingProjectReal = usingDownstream[0].RealProjectPath;
             HashSet<string> soleUserAssemblies = [with(StringComparer.OrdinalIgnoreCase)];
             foreach (var tfms in downstreamReceiving)
             {
-                if (SolutionFolder.PathComparer.Equals(PathSpelling.RealPath(tfms[0].Eval.ProjectPath), usingProjectReal))
+                if (SolutionFolder.PathComparer.Equals(tfms[0].RealProjectPath, usingProjectReal))
                     foreach (var d in tfms) soleUserAssemblies.Add(d.AssemblyUsage!.AssemblyName);
             }
             var bypassingAssemblies = ReverseReachableAssemblies(
@@ -770,10 +778,10 @@ public static partial class UnusedInspector
 
             foreach (var leaked in leakedDownstream)
             {
-                var nodeId = FindLibraryNodeId(leaked.Assets.Graph, library.Eval.ProjectPath, library.AssemblyUsage.AssemblyName);
+                var nodeId = FindLibraryNodeId(leaked.Assets.Graph, libraryReal, library.AssemblyUsage.AssemblyName, realPaths);
                 var withoutEdge = nodeId is null
                     ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    : ReachableWithoutEdge(leaked.Assets.Graph, nodeId, evalRef.PackageAssets.Id);
+                    : ReachableWithoutEdge(leaked.GraphIndex, nodeId, evalRef.PackageAssets.Id);
                 foreach (var pkgId in pkgClosure)
                 {
                     if (!leaked.Assets.Packages.TryGetValue(pkgId, out var pa)) continue;
@@ -819,6 +827,7 @@ public static partial class UnusedInspector
         IReadOnlyList<ProjectSnapshot> snapshots,
         string root,
         string repoRoot,
+        RealPathCache realPaths,
         XmlLocationCache xmlCache,
         List<UnusedFinding> findings)
     {
@@ -826,7 +835,7 @@ public static partial class UnusedInspector
         var allMicrosoftProjects = snapshots
             .Where(s => s.Eval.UsingMsTestSdk
                 && string.Equals(s.Eval.TestingExtensionsProfile, "AllMicrosoft", StringComparison.OrdinalIgnoreCase))
-            .GroupBy(s => PathSpelling.RealPath(s.Eval.ProjectPath), SolutionFolder.PathComparer)
+            .GroupBy(s => s.RealProjectPath, SolutionFolder.PathComparer)
             .Select(g => g.First())
             .OrderBy(s => s.ShownProject, StringComparer.Ordinal)
             .ToArray();
@@ -881,7 +890,7 @@ public static partial class UnusedInspector
             foreach (var pkgRef in snapshot.Eval.PackageReferences)
             {
                 var effectiveDefining = ResolveEffectiveDefiningFile(pkgRef, globalById, out _);
-                if (ClassifyOrigin(pkgRef, effectiveDefining, snapshot.Eval.ProjectPath, repoRoot) != RefOrigin.Sdk)
+                if (ClassifyOrigin(pkgRef, effectiveDefining, snapshot.RealProjectPath, repoRoot, realPaths) != RefOrigin.Sdk)
                     userDeclaredDirectIds.Add(pkgRef.Id);
             }
 
@@ -1213,16 +1222,16 @@ public static partial class UnusedInspector
         return pkgRef.DefiningFile;
     }
 
-    private static RefOrigin ClassifyOrigin(EvaluatedPackageReference pkgRef, string definingFile, string projectPath, string repoRoot)
+    private static RefOrigin ClassifyOrigin(EvaluatedPackageReference pkgRef, string definingFile, string realProjectPath, string repoRoot, RealPathCache realPaths)
     {
         if (string.Equals(pkgRef.IsImplicitlyDefined, "true", StringComparison.OrdinalIgnoreCase)
             || !string.IsNullOrWhiteSpace(pkgRef.Sdk))
             return RefOrigin.Sdk;
         if (string.IsNullOrWhiteSpace(definingFile))
             return RefOrigin.Project;
-        if (SameRealPath(definingFile, projectPath))
+        var realDefining = realPaths.Get(definingFile);
+        if (SolutionFolder.PathComparer.Equals(realDefining, realProjectPath))
             return RefOrigin.Project;
-        var realDefining = PathSpelling.RealPath(definingFile);
         return SolutionFolder.IsWithin(realDefining, repoRoot) ? RefOrigin.SharedProps : RefOrigin.Sdk;
     }
 
@@ -1263,6 +1272,20 @@ public static partial class UnusedInspector
         return names.Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+    private static IEnumerable<PackageAssetInfo> ExclusiveTransitivePackages(
+        string rootPackageId,
+        IReadOnlyList<string> transitivePackages,
+        HashSet<string> reachableWithoutPkg,
+        TargetAssetsSnapshot snapshot)
+    {
+        foreach (var transId in transitivePackages)
+        {
+            if (reachableWithoutPkg.Contains(transId) && !IsSamePackageFamily(rootPackageId, transId)) continue;
+            if (snapshot.Packages.TryGetValue(transId, out var transAssets))
+                yield return transAssets;
+        }
+    }
+
     private static IReadOnlyList<ConditionalAttributeType> CollectConditionalAttributes(
         PackageAssetInfo pkgAssets,
         IReadOnlyList<string> transitivePackages,
@@ -1283,12 +1306,8 @@ public static partial class UnusedInspector
         }
 
         ScanPackage(pkgAssets);
-        foreach (var transId in transitivePackages)
-        {
-            if (reachableWithoutPkg.Contains(transId) && !IsSamePackageFamily(pkgAssets.Id, transId)) continue;
-            if (snapshot.Packages.TryGetValue(transId, out var transAssets))
-                ScanPackage(transAssets);
-        }
+        foreach (var transAssets in ExclusiveTransitivePackages(pkgAssets.Id, transitivePackages, reachableWithoutPkg, snapshot))
+            ScanPackage(transAssets);
         return found;
     }
 
@@ -1350,12 +1369,9 @@ public static partial class UnusedInspector
                 ?? info.PackageAnalyzerFiles.FirstOrDefault();
 
         if (OwnAnalyzer(pkgAssets) is { } direct) return direct;
-        foreach (var transId in transitivePackages)
-        {
-            if (reachableWithoutPkg.Contains(transId) && !IsSamePackageFamily(pkgAssets.Id, transId)) continue;
-            if (snapshot.Packages.TryGetValue(transId, out var transAssets) && OwnAnalyzer(transAssets) is { } trans)
-                return $"{transId}: {trans}";
-        }
+        foreach (var transAssets in ExclusiveTransitivePackages(pkgAssets.Id, transitivePackages, reachableWithoutPkg, snapshot))
+            if (OwnAnalyzer(transAssets) is { } trans)
+                return $"{transAssets.Id}: {trans}";
         return null;
     }
 
@@ -1391,12 +1407,9 @@ public static partial class UnusedInspector
         }
 
         if (OwnBuild(pkgAssets, isTransitivePackage: false) is { } direct) return direct;
-        foreach (var transId in transitivePackages)
-        {
-            if (reachableWithoutPkg.Contains(transId) && !IsSamePackageFamily(pkgAssets.Id, transId)) continue;
-            if (snapshot.Packages.TryGetValue(transId, out var transAssets) && OwnBuild(transAssets, isTransitivePackage: true) is { } trans)
-                return $"{transId}: {trans}";
-        }
+        foreach (var transAssets in ExclusiveTransitivePackages(pkgAssets.Id, transitivePackages, reachableWithoutPkg, snapshot))
+            if (OwnBuild(transAssets, isTransitivePackage: true) is { } trans)
+                return $"{transAssets.Id}: {trans}";
         return null;
     }
 
@@ -1406,11 +1419,8 @@ public static partial class UnusedInspector
     {
         if (cache.TryGetValue(path, out var cached)) return cached;
         var result = true;
-        try
+        if (SolutionFolder.TryLoadXml(path) is { } doc)
         {
-            using var stream = File.OpenRead(path);
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            var doc = XDocument.Load(reader);
             var children = doc.Root?.Elements().ToArray() ?? [];
             if (children.Length == 0)
             {
@@ -1422,10 +1432,6 @@ public static partial class UnusedInspector
             {
                 result = false;
             }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException)
-        {
-            result = true;
         }
         cache[path] = result;
         return result;
@@ -1442,28 +1448,24 @@ public static partial class UnusedInspector
                 ?? info.RuntimeTargetAssets.FirstOrDefault(path => path.Contains("/native/", StringComparison.OrdinalIgnoreCase));
 
         if (OwnNative(pkgAssets) is { } direct) return direct;
-        foreach (var transId in transitivePackages)
-        {
-            if (reachableWithoutPkg.Contains(transId) && !IsSamePackageFamily(pkgAssets.Id, transId)) continue;
-            if (snapshot.Packages.TryGetValue(transId, out var transAssets) && OwnNative(transAssets) is { } trans)
-                return $"{transId}: {trans}";
-        }
+        foreach (var transAssets in ExclusiveTransitivePackages(pkgAssets.Id, transitivePackages, reachableWithoutPkg, snapshot))
+            if (OwnNative(transAssets) is { } trans)
+                return $"{transAssets.Id}: {trans}";
         return null;
     }
 
-    private static IReadOnlyList<string> ReachablePackagesFrom(DependencyGraph graph, string startPackage)
+    private static IReadOnlyList<string> ReachablePackagesFrom(GraphIndex graph, string startPackage)
     {
-        var nodesById = graph.Nodes.ToDictionary(n => n.Id, StringComparer.OrdinalIgnoreCase);
-        var outgoing = graph.Edges.ToLookup(e => e.From, StringComparer.OrdinalIgnoreCase);
         HashSet<string> visited = [with(StringComparer.OrdinalIgnoreCase), startPackage];
         Queue<string> queue = new([startPackage]);
         List<string> result = [];
 
         while (queue.TryDequeue(out var current))
         {
-            foreach (var edge in outgoing[current])
+            if (!graph.Outgoing.TryGetValue(current, out var edges)) continue;
+            foreach (var edge in edges)
             {
-                if (!nodesById.TryGetValue(edge.To, out var target)) continue;
+                if (!graph.NodesById.TryGetValue(edge.To, out var target)) continue;
                 if (!string.Equals(target.Kind, "package", StringComparison.OrdinalIgnoreCase)) continue;
                 if (visited.Add(edge.To))
                 {
@@ -1475,18 +1477,18 @@ public static partial class UnusedInspector
         return result;
     }
 
-    private static HashSet<string> ReachableWithoutDirectEdge(DependencyGraph graph, string excludedDirectId)
+    private static HashSet<string> ReachableWithoutDirectEdge(GraphIndex graph, string excludedDirectId)
         => ReachableWithoutEdge(graph, graph.RootId, excludedDirectId);
 
-    private static HashSet<string> ReachableWithoutEdge(DependencyGraph graph, string skipFrom, string skipTo)
+    private static HashSet<string> ReachableWithoutEdge(GraphIndex graph, string skipFrom, string skipTo)
     {
-        var outgoing = graph.Edges.ToLookup(e => e.From, StringComparer.OrdinalIgnoreCase);
         HashSet<string> visited = [with(StringComparer.OrdinalIgnoreCase), graph.RootId];
         Queue<string> queue = new([graph.RootId]);
 
         while (queue.TryDequeue(out var current))
         {
-            foreach (var edge in outgoing[current])
+            if (!graph.Outgoing.TryGetValue(current, out var edges)) continue;
+            foreach (var edge in edges)
             {
                 if (string.Equals(edge.From, skipFrom, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(edge.To, skipTo, StringComparison.OrdinalIgnoreCase))
@@ -1498,7 +1500,7 @@ public static partial class UnusedInspector
         return visited;
     }
 
-    private static HashSet<string> ExclusivePackageClosure(DependencyGraph graph, string pkgId)
+    private static HashSet<string> ExclusivePackageClosure(GraphIndex graph, string pkgId)
     {
         var without = ReachableWithoutDirectEdge(graph, pkgId);
         HashSet<string> closure = [with(StringComparer.OrdinalIgnoreCase), pkgId];
@@ -1549,7 +1551,7 @@ public static partial class UnusedInspector
         HashSet<string> libraryTypes,
         HashSet<string>? stopAssemblies = null)
     {
-        HashSet<(string Assembly, string Type)> visited = [];
+        HashSet<(string Assembly, string Type)> visited = new(AssemblyTypeComparer.Instance);
         Queue<(string Assembly, string Type)> queue = new();
         foreach (var type in libraryTypes)
         {
@@ -1576,12 +1578,12 @@ public static partial class UnusedInspector
         return assemblies;
     }
 
-    private static string? FindLibraryNodeId(DependencyGraph graph, string libraryProjectPath, string libraryAssemblyName)
+    private static string? FindLibraryNodeId(DependencyGraph graph, string realLibraryProjectPath, string libraryAssemblyName, RealPathCache realPaths)
     {
         foreach (var node in graph.Nodes)
         {
             if (!string.Equals(node.Kind, "project", StringComparison.OrdinalIgnoreCase)) continue;
-            if (node.ProjectPath is not null && SameRealPath(node.ProjectPath, libraryProjectPath))
+            if (node.ProjectPath is not null && SolutionFolder.PathComparer.Equals(realPaths.Get(node.ProjectPath), realLibraryProjectPath))
                 return node.Id;
         }
         var byName = graph.Nodes.FirstOrDefault(n =>
@@ -1592,7 +1594,8 @@ public static partial class UnusedInspector
 
     private static (Dictionary<string, List<string>> Unlisted, Dictionary<string, List<string>> EvaluatedOrProps) ScanRepoXmlPackageRefs(
         string directory,
-        HashSet<string> evaluatedProjectPaths)
+        HashSet<string> evaluatedProjectPaths,
+        RealPathCache realPaths)
     {
         Dictionary<string, List<string>> unlisted = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, List<string>> evaluatedOrProps = new(StringComparer.OrdinalIgnoreCase);
@@ -1613,13 +1616,10 @@ public static partial class UnusedInspector
                     || string.Equals(fileName, "Directory.Packages.props", StringComparison.OrdinalIgnoreCase);
                 if (!isProject && !isSharedMsBuild) continue;
 
-                var real = PathSpelling.RealPath(file);
+                var real = realPaths.Get(file);
                 var targetMap = isProject && !evaluatedProjectPaths.Contains(real) ? unlisted : evaluatedOrProps;
-                try
+                if (SolutionFolder.TryLoadXml(file) is { } doc)
                 {
-                    using var stream = File.OpenRead(file);
-                    using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-                    var doc = XDocument.Load(reader);
                     foreach (var el in doc.Descendants().Where(e => e.Name.LocalName is "PackageReference" or "GlobalPackageReference"))
                     {
                         var include = el.Attribute("Include")?.Value;
@@ -1636,7 +1636,6 @@ public static partial class UnusedInspector
                         }
                     }
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { }
             }
 
             IEnumerable<string> dirs;
@@ -1645,36 +1644,30 @@ public static partial class UnusedInspector
 
             foreach (var child in dirs)
             {
-                if (!SkippedDirectories.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
+                if (!SolutionFolder.SkippedDirectories.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
                     pending.Push(child);
             }
         }
         return (unlisted, evaluatedOrProps);
     }
 
-    private static HashSet<string> ReadNonBuiltSolutionProjects(string target)
+    private static HashSet<string> ReadNonBuiltSolutionProjects(string target, RealPathCache realPaths)
     {
         HashSet<string> result = [with(SolutionFolder.PathComparer)];
         if (!string.Equals(Path.GetExtension(target), ".slnx", StringComparison.OrdinalIgnoreCase)) return result;
-        try
+        if (SolutionFolder.TryLoadXml(target) is not { } doc) return result;
+        var dir = Path.GetDirectoryName(target)!;
+        foreach (var proj in doc.Descendants("Project"))
         {
-            using var stream = File.OpenRead(target);
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            var doc = XDocument.Load(reader);
-            var dir = Path.GetDirectoryName(target)!;
-            foreach (var proj in doc.Descendants("Project"))
+            var path = proj.Attribute("Path")?.Value;
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            var buildEl = proj.Element("Build");
+            if (buildEl is not null && string.Equals(buildEl.Attribute("Project")?.Value, "false", StringComparison.OrdinalIgnoreCase))
             {
-                var path = proj.Attribute("Path")?.Value;
-                if (string.IsNullOrWhiteSpace(path)) continue;
-                var buildEl = proj.Element("Build");
-                if (buildEl is not null && string.Equals(buildEl.Attribute("Project")?.Value, "false", StringComparison.OrdinalIgnoreCase))
-                {
-                    var full = Path.GetFullPath(path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar), dir);
-                    result.Add(PathSpelling.RealPath(full));
-                }
+                var full = Path.GetFullPath(path.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar), dir);
+                result.Add(realPaths.Get(full));
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { }
         return result;
     }
 
@@ -1791,19 +1784,6 @@ public static partial class UnusedInspector
 
     private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
-    private static bool SameRealPath(string first, string second)
-        => string.Equals(PathSpelling.RealPath(first), PathSpelling.RealPath(second), SolutionFolder.PathComparison);
-
-    private static string FindRepoRoot(string startDirectory)
-    {
-        for (var folder = startDirectory; folder is not null; folder = Path.GetDirectoryName(folder))
-        {
-            var git = Path.Combine(folder, ".git");
-            if (Directory.Exists(git) || File.Exists(git)) return folder;
-        }
-        return startDirectory;
-    }
-
     public static int CategoryOrder(string category) => category switch
     {
         UnusedPackage => 0,
@@ -1870,8 +1850,10 @@ public static partial class UnusedInspector
 
     private sealed record ProjectSnapshot(
         ProjectEvaluation Eval,
+        string RealProjectPath,
         string ShownProject,
         TargetAssetsSnapshot Assets,
+        GraphIndex GraphIndex,
         AssemblyUsageInfo? AssemblyUsage,
         LayersReport? Layers);
 
@@ -1880,11 +1862,50 @@ public static partial class UnusedInspector
         EvaluatedPackageReference PackageRef,
         PackageAssetInfo PackageAssets,
         RefOrigin Origin,
-        string DefiningFile,
+        string RealDefiningFile,
         string ShownDefiningFile,
         int DefiningLine,
         bool IsGlobalRef,
         PackageUsageOutcome Outcome);
+
+    private sealed class GraphIndex(
+        string rootId,
+        Dictionary<string, DependencyNode> nodesById,
+        Dictionary<string, List<DependencyEdge>> outgoing)
+    {
+        public string RootId { get; } = rootId;
+        public Dictionary<string, DependencyNode> NodesById { get; } = nodesById;
+        public Dictionary<string, List<DependencyEdge>> Outgoing { get; } = outgoing;
+
+        public static GraphIndex Build(DependencyGraph graph)
+        {
+            Dictionary<string, DependencyNode> nodesById = new(graph.Nodes.Length, StringComparer.OrdinalIgnoreCase);
+            foreach (var node in graph.Nodes) nodesById[node.Id] = node;
+            Dictionary<string, List<DependencyEdge>> outgoing = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var edge in graph.Edges)
+            {
+                if (!outgoing.TryGetValue(edge.From, out var list)) outgoing[edge.From] = list = [];
+                list.Add(edge);
+            }
+            return new(graph.RootId, nodesById, outgoing);
+        }
+    }
+
+    private sealed class RealPathCache
+    {
+        private readonly Dictionary<string, string> _cache = new(SolutionFolder.PathComparer);
+
+        public string Get(string path)
+        {
+            if (_cache.TryGetValue(path, out var resolved)) return resolved;
+            resolved = PathSpelling.RealPath(path);
+            _cache[path] = resolved;
+            return resolved;
+        }
+
+        public bool Same(string first, string second)
+            => SolutionFolder.PathComparer.Equals(Get(first), Get(second));
+    }
 
     private sealed class BloatAccumulator(string reason, IReadOnlyList<string>? whyPath, string sampleFramework)
     {
@@ -1896,13 +1917,28 @@ public static partial class UnusedInspector
 
     private sealed class PathAndPackageComparer : IEqualityComparer<(string Path, string Package)>
     {
+        public static PathAndPackageComparer Instance { get; } = new();
+
         public bool Equals((string Path, string Package) x, (string Path, string Package) y)
-            => SolutionFolder.PathComparer.Equals(PathSpelling.RealPath(x.Path), PathSpelling.RealPath(y.Path))
+            => SolutionFolder.PathComparer.Equals(x.Path, y.Path)
                 && string.Equals(x.Package, y.Package, StringComparison.OrdinalIgnoreCase);
 
         public int GetHashCode((string Path, string Package) obj)
-            => HashCode.Combine(SolutionFolder.PathComparer.GetHashCode(PathSpelling.RealPath(obj.Path)),
+            => HashCode.Combine(SolutionFolder.PathComparer.GetHashCode(obj.Path),
                 StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Package));
+    }
+
+    private sealed class AssemblyTypeComparer : IEqualityComparer<(string Assembly, string Type)>
+    {
+        public static AssemblyTypeComparer Instance { get; } = new();
+
+        public bool Equals((string Assembly, string Type) x, (string Assembly, string Type) y)
+            => string.Equals(x.Assembly, y.Assembly, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(x.Type, y.Type, StringComparison.Ordinal);
+
+        public int GetHashCode((string Assembly, string Type) obj)
+            => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Assembly),
+                StringComparer.Ordinal.GetHashCode(obj.Type));
     }
 
     private sealed class XmlLocationCache
@@ -1972,19 +2008,7 @@ public static partial class UnusedInspector
         {
             if (string.IsNullOrWhiteSpace(path)) return null;
             return _docs.GetOrAdd(path, static file =>
-            {
-                if (!File.Exists(file)) return null;
-                try
-                {
-                    using var stream = File.OpenRead(file);
-                    using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-                    return XDocument.Load(reader, LoadOptions.SetLineInfo);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException)
-                {
-                    return null;
-                }
-            });
+                File.Exists(file) ? SolutionFolder.TryLoadXml(file, LoadOptions.SetLineInfo) : null);
         }
     }
 }

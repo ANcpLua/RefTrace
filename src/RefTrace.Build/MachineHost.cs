@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
 using RefTrace.Core;
 
 namespace RefTrace.Build;
@@ -53,6 +55,22 @@ internal static class SolutionFolder
         OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
     internal static readonly StringComparer PathComparer =
         OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+
+    internal static readonly HashSet<string> SkippedDirectories =
+        [with(StringComparer.OrdinalIgnoreCase), ".git", ".vs", ".idea", ".venv", "node_modules", "bin", "obj", "artifacts"];
+
+    // A project that treats warnings as errors stops its build at the first project with a warning, and the
+    // projects that reference it are never compiled: their findings would be missing. Given as global
+    // properties, these leave every warning a warning. Each one answers another way of asking for errors, and
+    // SDK 11.0.101 needs all five (measured on 2026-12-10, docs/REFERENCE.md): the first three reach the compiler
+    // and jb, the last two MSBuild's own log. A rule that a rule file sets to `error` is no warning and stays an error.
+    internal static readonly string[] WarningsStayWarningsProperties =
+    [
+        "TreatWarningsAsErrors=false", "WarningsAsErrors=", "CodeAnalysisTreatWarningsAsErrors=false",
+        "MSBuildTreatWarningsAsErrors=false", "MSBuildWarningsAsErrors="
+    ];
+    internal static readonly string[] WarningsStayWarningsArgs =
+        [.. WarningsStayWarningsProperties.Select(property => "-p:" + property)];
 
     // The team-shared layers (solution and project .DotSettings) count; what one machine saved does not.
     internal static readonly IReadOnlyList<string> DisabledSettingsLayers =
@@ -140,6 +158,46 @@ internal static class SolutionFolder
     internal static string? Text(JsonElement element, string name)
         => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
+
+    internal static JsonElement? Child(JsonElement? element, string name)
+        => element is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(name, out var child) ? child : null;
+
+    internal static JsonElement[] Items(JsonElement? element)
+        => element is { ValueKind: JsonValueKind.Array } value ? [.. value.EnumerateArray()] : [];
+
+    // MSBuild splits -p:Name=Value switches at commas and semicolons, which a folder's name can have
+    // (MSB1006, measured with SDK 11.0.101 on 2026-12-10).
+    internal static string EscapeMsBuildProperty(string text)
+        => text.Replace("%", "%25", StringComparison.Ordinal)
+            .Replace(";", "%3B", StringComparison.Ordinal)
+            .Replace(",", "%2C", StringComparison.Ordinal);
+
+    // The folder of the Git repository holding root, or null when root is outside Git.
+    internal static string? FindRepositoryRoot(string root)
+    {
+        for (var folder = root; folder is not null; folder = Path.GetDirectoryName(folder))
+            if (Path.Exists(Path.Combine(folder, ".git"))) return folder;
+        return null;
+    }
+
+    internal static XDocument LoadXml(Stream stream, LoadOptions options = LoadOptions.None)
+    {
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+        return XDocument.Load(reader, options);
+    }
+
+    internal static XDocument LoadXml(string path, LoadOptions options = LoadOptions.None)
+    {
+        // From a stream: XmlReader reads a path as a URI, in which # and % have a meaning of their own.
+        using var stream = File.OpenRead(path);
+        return LoadXml(stream, options);
+    }
+
+    internal static XDocument? TryLoadXml(string path, LoadOptions options = LoadOptions.None)
+    {
+        try { return LoadXml(path, options); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { return null; }
+    }
 
     // A path as the report names it: relative to the solution folder, with .. for a parent folder.
     internal static string Shown(string path, string root) => Path.GetRelativePath(root, path).Replace('\\', '/');

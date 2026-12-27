@@ -182,32 +182,20 @@ public static partial class SuppressionBaseline
         {
             case ".cs":
                 return SourceSuppressions.Read(shown, text).Suppressions;
-            case ".props" or ".targets" or ".csproj":
+            case ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj":
                 return ProjectSuppressions.NoWarnEntries(file, root, text);
         }
         if (name.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
             || extension is ".globalconfig" or ".editorconfig")
         {
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
             var lines = text.ReplaceLineEndings("\n").Split('\n');
             return ProjectSuppressions.Keys(file, text).Select(key => new Suppression(ProjectSuppressions.EditorConfig, shown, key.Line, key.Id, lines[key.Line - 1].Trim())
             {
-                Annotation = Above(lines, key.Line), Section = key.Section
+                Annotation = ProjectSuppressions.CommentsAbove(lines, key.Line), Section = key.Section
             });
         }
         return name.Equals(ProjectSuppressions.AcceptedFile, StringComparison.OrdinalIgnoreCase) ? ProjectSuppressions.AcceptedLines(file, root, text) : [];
-    }
-
-    // The comment lines directly above a rule key, as ProjectSuppressions.Lowered reads them.
-    private static string? Above(string[] lines, int line)
-    {
-        List<string> comments = [];
-        for (var previous = line - 2; previous >= 0; previous--)
-        {
-            var text = lines[previous].Trim();
-            if (text.Length == 0 || text[0] is not ('#' or ';')) break;
-            comments.Insert(0, text[1..].Trim());
-        }
-        return comments.Count == 0 ? null : string.Join('\n', comments);
     }
 
     [GeneratedRegex(@"^@@ -\d+(?:,\d+)? \+(?<start>\d+)(?:,(?<count>\d+))? @@", RegexOptions.CultureInvariant)]

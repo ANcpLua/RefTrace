@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Xml;
-using System.Xml.Linq;
 
 namespace RefTrace.Build;
 
@@ -87,17 +85,10 @@ public static class NoWarnIds
     // What the NoWarn properties of one file name; nothing for a file that is missing or no XML. A NoWarn below
     // an item, as on one PackageReference, is no property and hides nothing from the engines.
     private static HashSet<string> Named(string file)
-    {
-        try
-        {
-            // From a stream: XmlReader reads a path as a URI, in which # and % have a meaning of their own.
-            using var stream = File.OpenRead(file);
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            return [with(StringComparer.Ordinal), .. XDocument.Load(reader).Descendants()
+        => SolutionFolder.TryLoadXml(file) is { } document
+            ? [with(StringComparer.Ordinal), .. document.Descendants()
                 .Where(element => element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase)
                     && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true)
-                .SelectMany(element => Tokens(element.Value))];
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { return []; }
-    }
+                .SelectMany(element => Tokens(element.Value))]
+            : [];
 }

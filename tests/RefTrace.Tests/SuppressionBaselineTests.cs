@@ -170,4 +170,28 @@ public sealed class SuppressionBaselineTests(TestContext context)
         TerminalRenderer.Render("aot", aotReport, writer);
         Assert.Contains("Showing 40 of 45 compatibility annotations", writer.ToString(), StringComparison.Ordinal);
     }
+
+    [TestMethod]
+    public async Task Baseline_PreservesExistingNoWarnInFsprojAndVbproj()
+    {
+        var root = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "baseline-fsvb-" + Guid.NewGuid().ToString("N"))).FullName);
+        var fsproj = Path.Combine(root, "Lib.fsproj");
+        var vbproj = Path.Combine(root, "Legacy.vbproj");
+        await File.WriteAllTextAsync(fsproj, "<Project><PropertyGroup><NoWarn>FS0025</NoWarn></PropertyGroup></Project>\n", context.CancellationToken);
+        await File.WriteAllTextAsync(vbproj, "<Project><PropertyGroup><NoWarn>BC42016</NoWarn></PropertyGroup></Project>\n", context.CancellationToken);
+        await Git(root, "init", "-q", "-b", "main");
+        await Git(root, "add", "-A");
+        await Git(root, "commit", "-q", "--no-verify", "-m", "base");
+        await Git(root, "checkout", "-q", "-b", "work");
+        await File.AppendAllTextAsync(fsproj, "<!-- touched -->\n", context.CancellationToken);
+        await File.AppendAllTextAsync(vbproj, "<!-- touched -->\n", context.CancellationToken);
+
+        List<Suppression> current = [.. ProjectSuppressions.NoWarnEntries(fsproj, root), .. ProjectSuppressions.NoWarnEntries(vbproj, root)];
+        var compared = await SuppressionBaseline.CompareAsync(root, current,
+            (executable, arguments, directory, timeout) => ProcessCapture.RunAsync(executable, arguments, directory, timeout, context.CancellationToken));
+
+        Assert.IsNull(compared.Problem);
+        Assert.HasCount(2, current);
+        Assert.IsEmpty(compared.New, string.Join(", ", compared.New.Select(item => $"{item.Key.Path}:{item.Key.Id}")));
+    }
 }

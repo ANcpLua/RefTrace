@@ -71,9 +71,6 @@ public static partial class SuppressionsInspector
     public static readonly IReadOnlyList<string> Categories = [Dead, Fixable, Unannotated, Ready, Refactor, Unavoidable, Fixture];
     private static readonly HashSet<string> Failing = [with(StringComparer.Ordinal), Dead, Fixable, Unannotated, Ready];
 
-    private static readonly HashSet<string> SkippedFolders =
-        [with(StringComparer.OrdinalIgnoreCase), ".git", ".vs", ".idea", ".venv", "node_modules", "bin", "obj", "artifacts"];
-
     // What NoWarn silences of these the measuring build cannot show: MSBuild and the SDK raise MSB and NETSDK warnings
     // from MSBuildWarningsAsMessages, which NoWarn filled while the project was evaluated, and NU1900 to NU1904 come
     // from NuGet's audit, which the build switches off so that one commit gets one answer.
@@ -82,13 +79,6 @@ public static partial class SuppressionsInspector
         ("MSB", "MSBuild and the SDK raise these IDs before the build can empty NoWarn"),
         ("NETSDK", "MSBuild and the SDK raise these IDs before the build can empty NoWarn"),
         ("NU190", "NuGet's audit IDs, which the measuring build switches off (NuGetAudit=false)")
-    ];
-
-    // The properties that leave every warning a warning, as `ref warnings` passes them.
-    private static readonly string[] WarningsStayWarnings =
-    [
-        "-p:TreatWarningsAsErrors=false", "-p:WarningsAsErrors=", "-p:CodeAnalysisTreatWarningsAsErrors=false",
-        "-p:MSBuildTreatWarningsAsErrors=false", "-p:MSBuildWarningsAsErrors="
     ];
 
     public static async Task<SuppressionsReport> RunAsync(SuppressionsOptions options, MachineHost host, CancellationToken cancellationToken = default)
@@ -113,7 +103,7 @@ public static partial class SuppressionsInspector
             throw new InspectionException("tool-not-pinned",
                 $"--gate with --measure needs the jb version in the repository: no tool manifest dotnet reads for this folder pins {InspectCodeNotes.ToolPackage}.", root);
         var (globalJson, pinnedSdk) = SolutionFolder.GlobalJson(root);
-        var top = RepositoryTop(root);
+        var top = SolutionFolder.FindRepositoryRoot(root) ?? root;
         var inventory = Inventory(root, top);
 
         string? run = null, copyTop = null;
@@ -248,7 +238,9 @@ public static partial class SuppressionsInspector
     // The analyzer that reports an IL diagnostic: IL2xxx trimming, IL3000 to IL3049 single-file, other IL3xxx AOT.
     private static string? AnalyzerOf(string id)
     {
-        if (!id.StartsWith("IL", StringComparison.Ordinal) || id.Length < 6 || !int.TryParse(id.AsSpan(2), System.Globalization.CultureInfo.InvariantCulture, out var number)) return null;
+        if (!id.StartsWith("IL", StringComparison.Ordinal) || id.Length < 6
+            || !int.TryParse(id.AsSpan(2), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number))
+            return null;
         return number switch { < 3000 => "trim", < 3050 => "single-file", _ => "AOT" };
     }
 
@@ -268,14 +260,6 @@ public static partial class SuppressionsInspector
     };
 
     public static string Plural(int count, string noun, string? plural = null) => $"{count} {(count == 1 ? noun : plural ?? noun + "s")}";
-
-    // The folder of the Git repository that holds root, else root.
-    private static string RepositoryTop(string root)
-    {
-        for (var folder = root; folder is not null; folder = Path.GetDirectoryName(folder))
-            if (Directory.Exists(Path.Combine(folder, ".git")) || File.Exists(Path.Combine(folder, ".git"))) return folder;
-        return root;
-    }
 
     // Conditions: each C# file's lines of #if, #elif, #else and #endif.
     private sealed record Written(List<Suppression> Source, List<TypeSpan> Types, List<Suppression> NoWarn, List<Suppression> Accepted, List<string> OwnRuleFiles,
@@ -307,7 +291,7 @@ public static partial class SuppressionsInspector
                 if (lines.Count != 0) conditions[shown] = lines;
             }
             else if (extension is ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj") noWarn.AddRange(ProjectSuppressions.NoWarnEntries(file, root));
-            else if (name is ".editorconfig" || extension == ".globalconfig") ruleFiles.Add(file);
+            else if (name.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase) || extension == ".globalconfig") ruleFiles.Add(file);
             else if (name.Equals(ProjectSuppressions.AcceptedFile, StringComparison.OrdinalIgnoreCase)) accepted.AddRange(ProjectSuppressions.AcceptedLines(file, root));
         }
         if (!string.Equals(top, root, SolutionFolder.PathComparison))
@@ -324,7 +308,7 @@ public static partial class SuppressionsInspector
         {
             foreach (var file in Directory.EnumerateFiles(folder).Order(StringComparer.Ordinal)) yield return file;
             foreach (var child in Directory.EnumerateDirectories(folder))
-                if (!SkippedFolders.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
+                if (!SolutionFolder.SkippedDirectories.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
                     pending.Push(child);
         }
     }
@@ -399,9 +383,9 @@ public static partial class SuppressionsInspector
         await File.WriteAllTextAsync(targets, MeasuringTargets(logs.Replace('\\', '/'))).ConfigureAwait(false);
         var events = Path.Combine(folder, "build.jsonl");
         List<string> arguments = ["build", target, "--no-incremental", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off",
-            "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:CustomAfterMicrosoftCSharpTargets={PropertyValue(targets)}",
-            .. WarningsStayWarnings, WarningsInspector.LoggerSwitch(events)];
-        if (artifacts) arguments.Add($"-p:ArtifactsPath={PropertyValue(Directory.CreateDirectory(Path.Combine(folder, "artifacts")).FullName + Path.DirectorySeparatorChar)}");
+            "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:CustomAfterMicrosoftCSharpTargets={SolutionFolder.EscapeMsBuildProperty(targets)}",
+            .. SolutionFolder.WarningsStayWarningsArgs, WarningsInspector.LoggerSwitch(events)];
+        if (artifacts) arguments.Add($"-p:ArtifactsPath={SolutionFolder.EscapeMsBuildProperty(Directory.CreateDirectory(Path.Combine(folder, "artifacts")).FullName + Path.DirectorySeparatorChar)}");
         if (configuration is not null) arguments.AddRange(["-c", configuration]);
         var built = await start("dotnet", arguments, root, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
         var emptied = true;
@@ -423,8 +407,6 @@ public static partial class SuppressionsInspector
                 + (errors.Length != 0 ? string.Join('\n', errors) : SolutionFolder.LastLines(built.Output + "\n" + built.Error, 15)), target);
         }
         return new(ReadRecords(logs), logged, emptied);
-
-        static string PropertyValue(string text) => text.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C");
     }
 
     private static List<BuildRecord> ReadRecords(string logs)
@@ -618,7 +600,7 @@ public static partial class SuppressionsInspector
             $"--caches-home={Directory.CreateDirectory(Path.Combine(run, "jb-cache")).FullName}", $"--dotnetcoresdk={sdkVersion}",
             $"--disable-settings-layers={string.Join(';', SolutionFolder.DisabledSettingsLayers)}",
             "--properties=" + string.Join(';', [.. configuration is null ? (string[])[] : ["Configuration=" + configuration],
-                .. WarningsStayWarnings.Select(property => property["-p:".Length..])])];
+                .. SolutionFolder.WarningsStayWarningsProperties])];
         ProcessResult inspected;
         try
         {

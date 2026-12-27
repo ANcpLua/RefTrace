@@ -480,4 +480,60 @@ public sealed class PackageApiTests(TestContext context)
             .Select(a => a.GetProperty("path").GetString()).ToArray();
         CollectionAssert.Contains(assemblies, "build/net10.0/Extra.dll");
     }
+
+    [TestMethod]
+    public async Task Feed_RejectsInvalidPackageId_AndArchiveRejectsDtdInNuspec()
+    {
+        using var source = DemoSource();
+        using var feed = new PackageFeed(source);
+        foreach (var badId in new[] { "../evil", "foo/bar", "a?b=1", "a#b", "" })
+        {
+            var ex = await Assert.ThrowsExactlyAsync<InspectionException>(() => feed.ReleasesAsync(Source, badId, context.CancellationToken));
+            Assert.AreEqual("invalid-argument", ex.Code);
+        }
+        Assert.IsEmpty(source.Requests);
+
+        var dtdError = Assert.ThrowsExactly<InspectionException>(() => PackageArchive.Read(CreateDtdPackage(), "evil.nupkg"));
+        Assert.AreEqual("invalid-artifact", dtdError.Code);
+
+        static byte[] CreateDtdPackage()
+        {
+            using var dtdPackage = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(dtdPackage, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                using var writer = new StreamWriter(zip.CreateEntry("Evil.nuspec").Open());
+                writer.Write("<!DOCTYPE package [<!ENTITY x '1'>]><package><metadata><id>&x;</id><version>1.0.0</version></metadata></package>");
+            }
+            return dtdPackage.ToArray();
+        }
+    }
+
+    [TestMethod]
+    public async Task Api_Since_ComparesLocalNupkgAgainstFeedVersion_AndShowsBothIdsForCrossPackageDiff()
+    {
+        using var source = DemoSource();
+        var localNew = Save("Demo.2.0.0.nupkg", Package("Demo", "2.0.0", ("lib/net11.0/Demo.dll", Fixture)));
+        var vsFeed = await RunAsync(source, "api", localNew, "--since", "1.0.0", "--source", Source);
+        Assert.AreEqual(0, vsFeed.Exit, vsFeed.Error + vsFeed.Output);
+        Assert.StartsWith("# Demo 1.0.0 to 2.0.0\n", vsFeed.Output);
+
+        var otherPkg = Save("Other.3.0.0.nupkg", Package("Other", "3.0.0", ("lib/net11.0/Other.dll", Model)));
+        var cross = await RunAsync(null, "api", otherPkg, "--since", localNew);
+        Assert.AreEqual(0, cross.Exit, cross.Error + cross.Output);
+        Assert.StartsWith("# Demo 2.0.0 to Other 3.0.0\n", cross.Output);
+    }
+
+    [TestMethod]
+    public void Compare_DisambiguatesDuplicateTypeWithSameAssemblyIdentityByPath()
+    {
+        var libBefore = new PackageAssembly("lib/net10.0/A.dll", new("A", "1.0.0.0", null, null), null, null, false, [Type("N.T", null, "public System.Void M()")]);
+        var buildBefore = new PackageAssembly("build/net10.0/A.dll", new("A", "1.0.0.0", null, null), null, null, false, [Type("N.T", null, "public System.Void M()")]);
+        var buildAfter = new PackageAssembly("build/net10.0/A.dll", new("A", "1.0.0.0", null, null), null, null, false, [Type("N.T", null, "public System.Void M2()")]);
+
+        var changes = ApiComparison.Compare([libBefore, buildBefore], [libBefore, buildAfter]).AsImmutableArray();
+        var change = Assert.ContainsSingle(changes);
+        Assert.AreEqual("N.T (A, build/net10.0/A.dll)", change.Name);
+        CollectionAssert.AreEqual(new[] { "public System.Void M()" }, change.Removed.ToArray());
+        CollectionAssert.AreEqual(new[] { "public System.Void M2()" }, change.Added.ToArray());
+    }
 }

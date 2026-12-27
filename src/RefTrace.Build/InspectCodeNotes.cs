@@ -109,7 +109,9 @@ public static partial class InspectCodeNotes
         {
             try
             {
-                using var reader = XmlReader.Create(Path.Combine(app, "Contents", "Info.plist"),
+                // From a stream: XmlReader reads a path as a URI, in which # and % have a meaning of their own.
+                using var stream = File.OpenRead(Path.Combine(app, "Contents", "Info.plist"));
+                using var reader = XmlReader.Create(stream,
                     new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null });
                 var entries = XDocument.Load(reader).Root?.Element("dict")?.Elements().ToArray() ?? [];
                 var key = Array.FindIndex(entries, entry => entry.Name == "key" && entry.Value == "CFBundleShortVersionString");

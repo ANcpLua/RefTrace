@@ -155,6 +155,17 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(b'{"value":1}', offline.get(url))
             self.assertEqual(url, offline.receipts[url]["url"])
 
+    def test_gzip_bomb_exceeding_limit_is_rejected_without_full_expansion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            url = "https://api.nuget.org/bomb.json"
+            cache = Cache(Path(directory))
+            compressed = gzip.compress(b"A" * (64 * 1024))
+            self.assertLess(len(compressed), 1024)
+            with (patch("tooling.reftrace_audit.nuget.MAX_DOWNLOAD", 1024),
+                  patch("tooling.reftrace_audit.nuget.urlopen", return_value=served(compressed))):
+                with self.assertRaisesRegex(AuditError, "exceeds 256 MiB"):
+                    cache.get(url)
+
     def test_modified_cache_is_rejected_against_its_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             url = "https://api.nuget.org/example.json"

@@ -20,7 +20,7 @@ public static partial class CliApplication
         var source = new Option<string>("--source")
         {
             Description = "NuGet feed URL or local package directory.",
-            DefaultValueFactory = _ => "https://api.nuget.org/v3/index.json"
+            DefaultValueFactory = _ => PackageFeed.NuGetOrg
         };
         update.Options.Add(source);
         update.SetAction(async (parse, token) =>
@@ -78,7 +78,9 @@ public static partial class CliApplication
             // Ask the SDK which manifest is in scope. An update must never add a missing tool entry.
             var list = await ProcessCapture.RunAsync("dotnet", ["tool", "list", "--local", "--format", "json"],
                 cwd, TimeSpan.FromMinutes(1), token).ConfigureAwait(false);
-            if (list.ExitCode != 0) throw new InspectionException("sdk-unavailable", list.Error + list.Output);
+            if (list.ExitCode != 0)
+                throw new InspectionException("sdk-unavailable",
+                    string.Join('\n', new[] { list.Error.Trim(), list.Output.Trim() }.Where(s => s.Length != 0)));
             using var manifestList = JsonDocument.Parse(list.Output);
             if (manifestList.RootElement.ValueKind != JsonValueKind.Object
                 || !manifestList.RootElement.TryGetProperty("data", out var entries) || entries.ValueKind != JsonValueKind.Array)

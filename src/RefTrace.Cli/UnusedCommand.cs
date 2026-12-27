@@ -1,5 +1,4 @@
 using System.CommandLine;
-using System.Globalization;
 using RefTrace.Build;
 
 namespace RefTrace.Cli;
@@ -56,25 +55,17 @@ public static partial class CliApplication
         command.Options.Add(build);
 
         // The text report is designed for agents and terminals alike: default and --plain print the same lines.
-        command.SetAction(async (parse, token) =>
+        command.SetAction((parse, token) => ExecuteTextAsync(parse.GetValue(json), "unused", async () =>
         {
-            var asJson = parse.GetValue(json);
-            try
-            {
-                var options = new UnusedOptions(
-                    parse.GetValue(solution)!,
-                    parse.GetValue(gate),
-                    parse.GetValue(configuration),
-                    parse.GetValue(framework),
-                    parse.GetValue(build));
-                var report = await UnusedInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
-                if (asJson) WriteJson(output, "unused", report);
-                else await output.WriteAsync((UnusedText.Render(report) + "\n").AsMemory(), token).ConfigureAwait(false);
-                return report.Verdict == "pass" ? 0 : 1;
-            }
-            catch (OperationCanceledException exception) { return Error(exception, asJson, output, error, plain: true); }
-            catch (Exception exception) when (IsInputError(exception)) { return Error(exception, asJson, output, error, plain: true); }
-        });
+            var options = new UnusedOptions(
+                parse.GetValue(solution)!,
+                parse.GetValue(gate),
+                parse.GetValue(configuration),
+                parse.GetValue(framework),
+                parse.GetValue(build));
+            var report = await UnusedInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
+            return (report, report.Verdict == "pass" ? 0 : 1);
+        }, UnusedText.Render, output, error, token));
 
         root.Subcommands.Add(command);
     }
@@ -84,7 +75,7 @@ internal static class UnusedText
 {
     public static string Render(UnusedReport report)
     {
-        var shownTarget = Path.GetRelativePath(Path.GetDirectoryName(report.Root) ?? report.Root, report.Solution).Replace('\\', '/');
+        var shownTarget = CliText.ShownSolution(report.Root, report.Solution);
         var configPart = report.Configuration is null ? "" : $", {report.Configuration}";
         var frameworkPart = report.Framework is null ? "" : $", {report.Framework}";
         var failing = report.Findings.Where(f => f.Fails).ToArray();
@@ -93,8 +84,8 @@ internal static class UnusedText
         List<string> lines =
         [
             $"ref unused{(report.Gate ? " --gate" : "")}  {shownTarget}",
-            $"  inspected          {Plural(report.ProjectsInspected, "project")}{configPart}{frameworkPart}",
-            $"  findings           {failing.Length} failing, {advisory.Length} advisory; {Plural(report.Counts.ClassifiedNonCode, "non-IL package")} classified; {Plural(report.SdkInjected.Count, "SDK-injected package")}"
+            $"  inspected          {CliText.Plural(report.ProjectsInspected, "project")}{configPart}{frameworkPart}",
+            $"  findings           {failing.Length} failing, {advisory.Length} advisory; {CliText.Plural(report.Counts.ClassifiedNonCode, "non-IL package")} classified; {CliText.Plural(report.SdkInjected.Count, "SDK-injected package")}"
         ];
         lines.AddRange(report.Notes.Select(note => "  note: " + note));
 
@@ -105,7 +96,7 @@ internal static class UnusedText
             lines.Add("");
             lines.Add(report.Verdict == "pass"
                 ? "PASS  no dead, over-scoped, fan-out, or actionable bloated dependencies"
-                : $"FAIL  {Plural(failing.Length, "finding")}: {CategorySummary(failing)}");
+                : $"FAIL  {CliText.Plural(failing.Length, "finding")}: {CategorySummary(failing)}");
             return string.Join('\n', lines);
         }
 
@@ -135,7 +126,7 @@ internal static class UnusedText
             {
                 var packages = group.Select(item => $"{item.Package}/{item.Version}").ToArray();
                 var projectCount = group.SelectMany(item => item.Projects).Distinct(StringComparer.Ordinal).Count();
-                lines.Add($"  {group.Key} ({Plural(packages.Length, "package")} across {Plural(projectCount, "project")}): {string.Join(", ", packages)}");
+                lines.Add($"  {group.Key} ({CliText.Plural(packages.Length, "package")} across {CliText.Plural(projectCount, "project")}): {string.Join(", ", packages)}");
             }
         }
 
@@ -152,15 +143,15 @@ internal static class UnusedText
         lines.Add("");
         lines.Add(report.Verdict == "pass"
             ? "PASS  no dead, over-scoped, fan-out, or actionable bloated dependencies"
-                + (advisory.Length == 0 ? "" : $"; {Plural(advisory.Length, "advisory older-TFM transitive")} listed")
-            : $"FAIL  {Plural(failing.Length, "finding")}: {CategorySummary(failing)}");
+                + (advisory.Length == 0 ? "" : $"; {CliText.Plural(advisory.Length, "advisory older-TFM transitive")} listed")
+            : $"FAIL  {CliText.Plural(failing.Length, "finding")}: {CategorySummary(failing)}");
         return string.Join('\n', lines);
     }
 
     private static IEnumerable<string> DetailRows(UnusedFinding row)
     {
         var label = string.IsNullOrEmpty(row.Version) ? row.Package : $"{row.Package}/{row.Version}";
-        yield return $"  {Place(row.Path, row.Line)}  {label}  {row.Summary}";
+        yield return $"  {CliText.Place(row.Path, row.Line)}  {label}  {row.Summary}";
         if (row.Reason is not null) yield return $"    evidence: {row.Reason}";
         if (row.UsedBy is { Count: > 0 }) yield return $"    used by ({row.UsedCount}/{row.TotalCount}): {string.Join(", ", row.UsedBy)}";
         if (row.UnusedBy is { Count: > 0 }) yield return $"    unused/leaked in: {string.Join(", ", row.UnusedBy)}";
@@ -185,16 +176,11 @@ internal static class UnusedText
         else if (row.UsedBy is { Count: > 0 }) details.Add("used by: " + string.Join(", ", row.UsedBy));
         else if (row.Reason is not null) details.Add(row.Reason);
         var bracket = details.Count == 0 ? "" : $"  [{string.Join("; ", details)}]";
-        return $"{Place(row.Path, row.Line)}: {row.Category} {label}: {row.Summary}{bracket}";
+        return $"{CliText.Place(row.Path, row.Line)}: {row.Category} {label}: {row.Summary}{bracket}";
     }
-
-    private static string Place(string path, int line)
-        => string.IsNullOrEmpty(path) ? "(no file)" : line <= 0 ? path : $"{path}:{line.ToString(CultureInfo.InvariantCulture)}";
 
     private static string CategorySummary(IEnumerable<UnusedFinding> findings)
         => string.Join(", ", findings.GroupBy(f => f.Category, StringComparer.Ordinal)
             .OrderBy(g => UnusedInspector.CategoryOrder(g.Key))
             .Select(g => $"{g.Count()} {g.Key}"));
-
-    private static string Plural(int count, string noun) => $"{count} {noun}{(count == 1 ? "" : "s")}";
 }

@@ -257,14 +257,15 @@ public static partial class CliApplication
         AddSuppressionsCommand(root, json, output, error, machine);
         AddUnusedCommand(root, json, output, error, machine);
         AddUpdateCommand(root, json, plain, output, error);
-        CliHelp.Configure(root, output, error);
+        CliHelp.Configure(root, json, output, error);
         var parsed = root.Parse(args.Length == 0 ? ["--help"] : args);
-        if (parsed.Errors.Count != 0 && ApiVersionAsOption(args) is { } versionHint)
+        var unrecognized = parsed.Action?.ClearsParseErrors != true ? UnrecognizedOptions(parsed) : [];
+        if ((parsed.Errors.Count != 0 || unrecognized.Count != 0) && ApiVersionAsOption(args) is { } versionHint)
             return Error(versionHint, parsed.GetValue(json), output, error, parsed.GetValue(plain));
         if (parsed.Errors.Count != 0)
             return Error(string.Join(Environment.NewLine, parsed.Errors.Select(e => e.Message)),
                 parsed.GetValue(json), output, error, parsed.GetValue(plain));
-        if (parsed.Action?.ClearsParseErrors != true && UnrecognizedOptions(parsed) is { Count: > 0 } unrecognized)
+        if (unrecognized.Count != 0)
             return Error(string.Join(Environment.NewLine, unrecognized), parsed.GetValue(json), output, error, parsed.GetValue(plain));
         if (parsed.Action?.ClearsParseErrors != true && parsed.GetValue(json) && parsed.GetValue(plain))
             return Error("Choose either --json or --plain.", true, output, error);
@@ -288,27 +289,45 @@ public static partial class CliApplication
     // message said only "Unrecognized command or argument '<v>'" (an agent wrote it that way on 2026-12-12).
     private static string? ApiVersionAsOption(string[] args)
     {
-        if (args is not ["api", ..]) return null;
-        var index = Array.IndexOf(args, "--version");
-        if (index < 0 || index + 1 >= args.Length || args[index + 1].StartsWith('-')) return null;
+        var apiIndex = -1;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--") return null;
+            if (args[i].StartsWith('-')) continue;
+            if (args[i] == "api") apiIndex = i;
+            break;
+        }
+        if (apiIndex < 0) return null;
+        string? version = null;
         string? package = null;
-        for (var i = 1; i < args.Length; i++)
+        for (var i = apiIndex + 1; i < args.Length; i++)
         {
             if (args[i] == "--")
             {
-                if (i + 1 < args.Length) package = args[i + 1];
+                if (package is null && i + 1 < args.Length) package = args[i + 1];
                 break;
             }
-            if (args[i] is "--version" or "--source" or "--framework" or "-f" or "--since" or "--type")
+            if (args[i] == "--version")
+            {
+                if (i + 1 < args.Length && !args[i + 1].StartsWith('-')) version ??= args[++i];
+                continue;
+            }
+            if (args[i].StartsWith("--version=", StringComparison.Ordinal))
+            {
+                var value = args[i]["--version=".Length..];
+                if (value.Length != 0 && !value.StartsWith('-')) version ??= value;
+                continue;
+            }
+            if (args[i] is "--source" or "--framework" or "-f" or "--since" or "--type")
             {
                 i++;
                 continue;
             }
             if (args[i].StartsWith('-')) continue;
-            package = args[i];
-            break;
+            package ??= args[i];
         }
-        return $"The version is the second argument, not an option: ref api {package ?? "<PackageId>"} {args[index + 1]}. "
+        if (version is null) return null;
+        return $"The version is the second argument, not an option: ref api {package ?? "<PackageId>"} {version}. "
                + "--version prints ref's own version.";
     }
 
@@ -384,6 +403,21 @@ public static partial class CliApplication
         catch (Exception ex) when (IsInputError(ex)) { return Error(ex, json, output, error, plain); }
     }
 
+    private static async Task<int> ExecuteTextAsync<T>(bool json, string kind,
+        Func<Task<(T Data, int ExitCode)>> operation, Func<T, string> render,
+        TextWriter output, TextWriter error, CancellationToken token) where T : notnull
+    {
+        try
+        {
+            var (data, exitCode) = await operation().ConfigureAwait(false);
+            if (json) WriteJson(output, kind, data);
+            else await output.WriteAsync((render(data) + "\n").AsMemory(), token).ConfigureAwait(false);
+            return exitCode;
+        }
+        catch (OperationCanceledException exception) { return Error(exception, json, output, error, plain: true); }
+        catch (Exception exception) when (IsInputError(exception)) { return Error(exception, json, output, error, plain: true); }
+    }
+
     private static int Error(Exception exception, bool json, TextWriter output, TextWriter error, bool plain = false)
     {
         var code = exception switch
@@ -423,7 +457,7 @@ public static partial class CliApplication
     private static bool IsInputError(Exception ex) => ex is InspectionException or IOException or UnauthorizedAccessException
         or BadImageFormatException or ArgumentException or JsonException or System.ComponentModel.Win32Exception;
 
-    private static int Error(string message, bool json, TextWriter output, TextWriter error, bool plain = false, string code = "invalid-argument", string? input = null, IReadOnlyList<string>? candidates = null)
+    internal static int Error(string message, bool json, TextWriter output, TextWriter error, bool plain = false, string code = "invalid-argument", string? input = null, IReadOnlyList<string>? candidates = null)
     {
         if (json) WriteJson(output, "error", new ErrorReport(code, message, input, candidates));
         else if (plain)
@@ -457,7 +491,7 @@ public static partial class CliApplication
     }
 
     private static string RenderPath(Fprog.EquatableArray<DependencyNode> path)
-        => string.Join(" -> ", path.Select(n => n.Kind == "root" ? n.ProjectPath : $"{n.Id}/{n.Version}"));
+        => string.Join(" -> ", path.Select(n => n.Kind == "root" ? n.ProjectPath ?? n.Id : $"{n.Id}/{n.Version}"));
 
     private static string RenderAssembly(AssemblyReport report)
     {

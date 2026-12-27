@@ -69,18 +69,8 @@ public static partial class WarningsInspector
     private static readonly string[] TargetPatterns = ["*.slnx", "*.sln", "*.csproj", "*.fsproj", "*.vbproj"];
     private static readonly IReadOnlyList<string> DisabledSettingsLayers = SolutionFolder.DisabledSettingsLayers;
     private static readonly StringComparer PathComparer = SolutionFolder.PathComparer;
-
-    // A project that treats warnings as errors stops its build at the first project with a warning, and the
-    // projects that reference it are never compiled: their findings would be missing. Given as global
-    // properties, these leave every warning a warning. Each one answers another way of asking for errors, and
-    // SDK 11.0.101 needs all five (measured on 2026-12-10, docs/REFERENCE.md): the first three reach the compiler
-    // and jb, the last two MSBuild's own log. A rule that a rule file sets to `error` is no warning and stays an error.
-    private static readonly string[] WarningsStayWarnings =
-    [
-        "TreatWarningsAsErrors=false", "WarningsAsErrors=", "CodeAnalysisTreatWarningsAsErrors=false",
-        "MSBuildTreatWarningsAsErrors=false", "MSBuildWarningsAsErrors="
-    ];
-    private static readonly string[] BuildWithWarnings = [.. WarningsStayWarnings.Select(property => "-p:" + property)];
+    private static readonly string[] WarningsStayWarnings = SolutionFolder.WarningsStayWarningsProperties;
+    private static readonly string[] BuildWithWarnings = SolutionFolder.WarningsStayWarningsArgs;
 
     public static async Task<WarningsReport> RunAsync(WarningsOptions options, MachineHost host,
         CancellationToken cancellationToken = default)
@@ -298,7 +288,7 @@ public static partial class WarningsInspector
                         + (text.Contains("dotnet tool restore", StringComparison.Ordinal) ? "\nRun `dotnet tool restore` in the repository, then this command again." : ""),
                         target);
                 }
-                return (InspectCodeSarif.Parse(await File.ReadAllTextAsync(sarif, cancellationToken).ConfigureAwait(false), root), state, clock.GetElapsedTime(from));
+                return (InspectCodeSarif.Parse(await File.ReadAllTextAsync(sarif, stopped).ConfigureAwait(false), root), state, clock.GetElapsedTime(from));
             }
 
             var pinned = pin is not null;
@@ -488,7 +478,7 @@ public static partial class WarningsInspector
                 // MSBuild splits both switches at commas and semicolons, which a folder's name can have. Measured
                 // with SDK 11.0.101 on 2026-12-10: MSB1006 for such a property value and MSB1021 for such a logger
                 // path; the property takes them as %2C and %3B, the logger switch in quotes.
-                "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:ArtifactsPath={PropertyValue(artifacts)}", .. BuildWithWarnings,
+                "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:ArtifactsPath={SolutionFolder.EscapeMsBuildProperty(artifacts)}", .. BuildWithWarnings,
                 LoggerSwitch(raised)];
             if (configuration is not null) arguments.AddRange(["-c", configuration]);
             var from = clock.GetTimestamp();
@@ -511,7 +501,5 @@ public static partial class WarningsInspector
             throw new InspectionException("build-failed",
                 $"dotnet build failed without a diagnostic:\n{SolutionFolder.LastLines(console.ToString(), 15)}", solutionTarget);
         return new(succeeded, findings, elapsed);
-
-        static string PropertyValue(string text) => text.Replace("%", "%25").Replace(";", "%3B").Replace(",", "%2C");
     }
 }

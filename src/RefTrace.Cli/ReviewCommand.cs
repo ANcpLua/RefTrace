@@ -41,10 +41,14 @@ public static partial class CliApplication
             var report = await ReviewAsync(parse.GetValue(input)!, parse.GetValue(folder), parse.GetValue(catalog),
                 parse.GetValue(offline), parse.GetValue(refresh), parse.GetValue(package), parse.GetValue(probes), parse.GetValue(prerelease), token).ConfigureAwait(false);
             return (report, report.FailureCount == 0 ? 0 : 1,
-                $"{report.PackageCount} packages; {report.UpdateCount} newer candidates; {report.YoungerThanMinimumCount} younger than the minimum publish age; {report.FailureCount} incomplete.\n"
-                + $"{DescribeMinimumPublishAge(report.MinimumPublishAge)}\nEvidence: {report.ReportPath}\n"
-                + string.Join(Environment.NewLine, report.Packages.Select(p => $"{p.Package}: {p.Current} -> {p.Selected ?? "unknown"} ({p.Status})"
-                    + (p.PublishAge is { Result: "younger-than-minimum" } age ? $"; published {age.Published}, {age.AgeHours?.ToString(CultureInfo.InvariantCulture)} h before collection, minimum {age.MinimumHours} h" : ""))));
+                string.Join(Environment.NewLine, new[]
+                {
+                    $"{report.PackageCount} packages; {report.UpdateCount} newer candidates; {report.YoungerThanMinimumCount} younger than the minimum publish age; {report.FailureCount} incomplete.",
+                    DescribeMinimumPublishAge(report.MinimumPublishAge),
+                    $"Evidence: {report.ReportPath}"
+                }.Concat(report.Packages.Select(p => $"{p.Package}: {p.Current} -> {p.Selected ?? "unknown"} ({p.Status})"
+                    + (p.PublishAge is { Result: "younger-than-minimum" } age ? $"; published {age.Published}, {age.AgeHours?.ToString(CultureInfo.InvariantCulture)} h before collection, minimum {age.MinimumHours} h" : "")
+                    + (string.IsNullOrWhiteSpace(p.Error) ? "" : $"; error: {CliText.OneLine(p.Error)}")))));
         }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(command);
     }

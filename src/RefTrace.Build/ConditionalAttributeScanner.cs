@@ -13,7 +13,7 @@ internal static class ConditionalAttributeScanner
         [with(StringComparer.Ordinal), "assembly", "module", "field", "event", "method", "param", "property", "return", "type"];
 
     private static readonly HashSet<string> NonAttributeAfterBracket =
-        [with(StringComparer.Ordinal), ";", ".", ",", ")", "?", "+", "-", "*", "/", "%", "&", "|", "^", "=", "!"];
+        [with(StringComparer.Ordinal), ";", ".", ",", ")", "]", "}", "?", ":", "+", "-", "*", "/", "%", "&", "|", "^", "=", "!"];
 
     internal sealed record SourceFile(string RelativePath, CSharpText Parsed);
 
@@ -174,7 +174,8 @@ internal static class ConditionalAttributeScanner
             var cursor = i + 1;
             string? targetSpecifier = null;
             if (cursor + 1 < close && tokens[cursor].Kind == CSharpTokenKind.Identifier
-                && AttributeTargets.Contains(tokens[cursor].Text) && tokens[cursor + 1].Is(':'))
+                && AttributeTargets.Contains(tokens[cursor].Text) && tokens[cursor + 1].Is(':')
+                && !(cursor + 2 < close && tokens[cursor + 2].Is(':')))
             {
                 targetSpecifier = tokens[cursor].Text;
                 cursor += 2;

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -39,10 +40,8 @@ public static partial class ProjectSuppressions
         XDocument document;
         try
         {
-            // From a stream: XmlReader reads a path as a URI, in which # and % have a meaning of their own.
             using Stream stream = text is null ? File.OpenRead(file) : new MemoryStream(Encoding.UTF8.GetBytes(text));
-            using var reader = XmlReader.Create(stream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
-            document = XDocument.Load(reader, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
+            document = SolutionFolder.LoadXml(stream, LoadOptions.SetLineInfo | LoadOptions.PreserveWhitespace);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { yield break; }
         var shown = SolutionFolder.Shown(file, root);
@@ -121,7 +120,11 @@ public static partial class ProjectSuppressions
     public static IReadOnlyList<RuleKey> Keys(string file, string? text = null)
     {
         string[] lines;
-        if (text is not null) lines = text.ReplaceLineEndings("\n").Split('\n');
+        if (text is not null)
+        {
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
+            lines = text.ReplaceLineEndings("\n").Split('\n');
+        }
         else
             try { lines = File.ReadAllLines(file); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
@@ -209,8 +212,11 @@ public static partial class ProjectSuppressions
             set.TryAdd(key.Key, (key.Value, key.Level));
         foreach (var file in ownFiles)
         {
-            var lines = File.ReadAllLines(file);
-            foreach (var key in Keys(file))
+            string text;
+            try { text = File.ReadAllText(file); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { continue; }
+            var lines = text.ReplaceLineEndings("\n").Split('\n');
+            foreach (var key in Keys(file, text))
             {
                 if (Rank(key.Value) is not { } own) continue;
                 string? setValue = set.TryGetValue(key.Key, out var decided) ? decided.Value : null;
@@ -222,16 +228,9 @@ public static partial class ProjectSuppressions
                     : null;
                 // Known: lower than the set or the default, and the default a warning or an error when the set is silent.
                 if (reference is { } known ? own >= known || (setValue is null && known < 3) : own > 1 && key.Kind != KeyKind.Generated) continue;
-                List<string> comments = [];
-                for (var previous = key.Line - 2; previous >= 0; previous--)
-                {
-                    var text = lines[previous].Trim();
-                    if (text.Length == 0 || text[0] is not ('#' or ';')) break;
-                    comments.Insert(0, text[1..].Trim());
-                }
                 yield return new(EditorConfig, SolutionFolder.Shown(file, root), key.Line, key.Id, lines[key.Line - 1].Trim())
                 {
-                    Annotation = comments.Count == 0 ? null : string.Join('\n', comments), Section = key.Section, Value = key.Value,
+                    Annotation = CommentsAbove(lines, key.Line), Section = key.Section, Value = key.Value,
                     SetValue = setValue, GlobalConfig = key.Global,
                     Unmeasurable = key.Kind switch
                     {
@@ -268,15 +267,39 @@ public static partial class ProjectSuppressions
         return Glob(key.Section ?? "").IsMatch(relative);
     }
 
+    // The `#` or `;` comment lines directly above a rule key in an .editorconfig or .globalconfig file.
+    internal static string? CommentsAbove(string[] lines, int line)
+    {
+        List<string> comments = [];
+        for (var previous = line - 2; previous >= 0; previous--)
+        {
+            var text = lines[previous].Trim();
+            if (text.Length == 0 || text[0] is not ('#' or ';')) break;
+            comments.Insert(0, text[1..].Trim());
+        }
+        return comments.Count == 0 ? null : string.Join('\n', comments);
+    }
+
+    private const int MaxCachedGlobs = 1024;
+    private static readonly ConcurrentDictionary<string, Regex> GlobCache = new(StringComparer.Ordinal);
+
     // An .editorconfig section as a regular expression: * and ? stay within a folder, ** crosses them, {a,b} is
     // a choice, and a glob without a slash matches a file of that name in any folder.
     public static Regex Glob(string section)
+    {
+        if (GlobCache.TryGetValue(section, out var cached)) return cached;
+        var built = BuildGlob(section);
+        if (GlobCache.Count < MaxCachedGlobs) GlobCache.TryAdd(section, built);
+        return built;
+    }
+
+    private static Regex BuildGlob(string section)
     {
         StringBuilder pattern = new("^");
         var anchored = section.Contains('/', StringComparison.Ordinal);
         if (!anchored) pattern.Append("(?:.*/)?");
         pattern.Append(GlobPattern(section.StartsWith('/') ? section[1..] : section));
-        return new(pattern.Append('$').ToString(), RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        return new(pattern.Append('$').ToString(), RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
     }
 
     private static string GlobPattern(string glob)
@@ -324,10 +347,19 @@ public static partial class ProjectSuppressions
                     var set = glob[searchFrom..end];
                     pattern.Append('[');
                     if (negated) pattern.Append('^');
-                    foreach (var c in set)
+                    for (var k = 0; k < set.Length; k++)
                     {
-                        if (c is '\\' or '[' or ']') pattern.Append('\\');
-                        pattern.Append(c);
+                        if (k + 2 < set.Length && set[k + 1] == '-' && set[k] <= set[k + 2])
+                        {
+                            AppendCharClassLiteral(pattern, set[k]);
+                            pattern.Append('-');
+                            AppendCharClassLiteral(pattern, set[k + 2]);
+                            k += 2;
+                        }
+                        else
+                        {
+                            AppendCharClassLiteral(pattern, set[k]);
+                        }
                     }
                     pattern.Append(']');
                     index = end;
@@ -338,6 +370,12 @@ public static partial class ProjectSuppressions
             }
         }
         return pattern.ToString();
+    }
+
+    private static void AppendCharClassLiteral(StringBuilder pattern, char c)
+    {
+        if (c is '\\' or '[' or ']' or '^' or '-') pattern.Append('\\');
+        pattern.Append(c);
     }
 
     private static (int Close, List<string> Alternatives) ReadBraceAlternatives(string glob, int open)
@@ -386,12 +424,18 @@ public static partial class ProjectSuppressions
         try
         {
             var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-            var inAccepted = false;
             while (reader.Read())
             {
-                if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1) inAccepted = reader.ValueTextEquals("accepted");
-                else if (inAccepted && reader.TokenType == JsonTokenType.StartObject && reader.CurrentDepth == 2)
-                    lines.Add(1 + bytes.AsSpan(0, (int)reader.TokenStartIndex).Count((byte)'\n'));
+                if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1 && reader.ValueTextEquals("accepted"))
+                {
+                    if (!reader.Read() || reader.TokenType != JsonTokenType.StartArray) break;
+                    while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                    {
+                        lines.Add(1 + bytes.AsSpan(0, (int)reader.TokenStartIndex).Count((byte)'\n'));
+                        if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) reader.Skip();
+                    }
+                    break;
+                }
             }
         }
         catch (JsonException) { yield break; }

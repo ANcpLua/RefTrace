@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
+using RefTrace.Build;
 using RefTrace.Cli;
+using RefTrace.Core;
 
 namespace RefTrace.Tests;
 
@@ -490,5 +492,60 @@ public sealed class CliTests(TestContext context)
         var data = json.RootElement.GetProperty("data");
         Assert.AreEqual("True", data.GetProperty("assemblyMetadata").GetProperty("IsAotCompatible").GetString());
         Assert.IsTrue(data.GetProperty("debugDirectoryKinds").EnumerateArray().Any(x => x.GetString() == "CodeView"));
+    }
+
+    [TestMethod]
+    public async Task Api_VersionHint_HandlesLeadingFlagsAndEquals_AndUnknownHelpRespectsJson()
+    {
+        var leading = await RunAsync("--json", "api", "Demo", "--version", "1.0.0");
+        Assert.AreEqual(2, leading.Exit);
+        using (var doc = JsonDocument.Parse(leading.Output))
+            Assert.Contains("ref api Demo 1.0.0", doc.RootElement.GetProperty("data").GetProperty("message").GetString()!);
+
+        var equals = await RunAsync("api", "Demo", "--version=2.0.0", "--json");
+        Assert.AreEqual(2, equals.Exit);
+        using (var doc = JsonDocument.Parse(equals.Output))
+            Assert.Contains("ref api Demo 2.0.0", doc.RootElement.GetProperty("data").GetProperty("message").GetString()!);
+
+        var unknownHelp = await RunAsync("help", "nonexistent", "--json");
+        Assert.AreEqual(2, unknownHelp.Exit);
+        using (var doc = JsonDocument.Parse(unknownHelp.Output))
+        {
+            Assert.AreEqual("error", doc.RootElement.GetProperty("kind").GetString());
+            Assert.Contains("Unknown command 'nonexistent'", doc.RootElement.GetProperty("data").GetProperty("message").GetString()!);
+        }
+    }
+
+    [TestMethod]
+    public void Rendering_ShowsUnmeasuredWithProblem_ReviewErrors_AndAotPublishTruncation()
+    {
+        var report = new SuppressionsReport("Demo.slnx", "/repo", "fail", Gate: true, Measured: false, Online: false,
+            "11.0.100", null, null, null, [],
+            [new SuppressionRow(SuppressionsInspector.Unannotated, SourceSuppressions.Pragma, "A.cs", 3, "CS0168", "#pragma warning disable CS0168", Fails: true)
+            {
+                Problem = "missing trigger",
+                Unmeasured = "file not compiled"
+            }])
+        {
+            Counts = new Dictionary<string, int> { [SuppressionsInspector.Unannotated] = 1 },
+            Seconds = new(0.1, 0.1, 0, 0)
+        };
+        var rendered = SuppressionsText.Render(report);
+        Assert.Contains("missing trigger; not measured: file not compiled", rendered);
+
+        var review = new ReviewReport("/repo", "/repo/report.json", 1, 0, 1,
+            [new ReviewPackage("Broken", "1.0.0", null, true, false, "failed", "/repo/Broken/1.0.0", "HTTP 503 from feed")],
+            new PublishAgeSetting(PackageFeed.NuGetOrg, null, 0, [], []), 0);
+        using var reviewWriter = new StringWriter();
+        TerminalRenderer.Render("review", review, reviewWriter);
+        Assert.Contains("HTTP 503 from feed", reviewWriter.ToString());
+
+        var diagnostics = Enumerable.Range(1, 45).Select(i => new PublishDiagnostic("warning", "IL2026", $"msg {i}")).ToArray();
+        var aotPublish = new AotPublishReport("App.csproj", "osx-arm64", "Release", "/repo", "dotnet", [], "/out", "/out/a.log",
+            1, "failed", diagnostics, [], "11.0.100", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
+            new("eval", true, new Dictionary<string, string>(), null), null, "inherited");
+        using var publishWriter = new StringWriter();
+        TerminalRenderer.Render("aot-publish", aotPublish, publishWriter);
+        Assert.Contains("Showing the first 40 of 45 diagnostics", publishWriter.ToString());
     }
 }

@@ -1,5 +1,4 @@
 using System.CommandLine;
-using System.Globalization;
 using RefTrace.Build;
 
 namespace RefTrace.Cli;
@@ -53,21 +52,13 @@ public static partial class CliApplication
         command.Options.Add(measure);
         command.Options.Add(online);
         command.Options.Add(configuration);
-        command.SetAction(async (parse, token) =>
+        command.SetAction((parse, token) => ExecuteTextAsync(parse.GetValue(json), "suppressions", async () =>
         {
-            var asJson = parse.GetValue(json);
-            try
-            {
-                var options = new SuppressionsOptions(parse.GetValue(solution)!, parse.GetValue(gate), parse.GetValue(measure),
-                    parse.GetValue(online), parse.GetValue(configuration));
-                var report = await SuppressionsInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
-                if (asJson) WriteJson(output, "suppressions", report);
-                else await output.WriteAsync((SuppressionsText.Render(report) + "\n").AsMemory(), token).ConfigureAwait(false);
-                return report.Verdict switch { "pass" => 0, "fail" => 1, _ => 2 };
-            }
-            catch (OperationCanceledException exception) { return Error(exception, asJson, output, error, plain: true); }
-            catch (Exception exception) when (IsInputError(exception)) { return Error(exception, asJson, output, error, plain: true); }
-        });
+            var options = new SuppressionsOptions(parse.GetValue(solution)!, parse.GetValue(gate), parse.GetValue(measure),
+                parse.GetValue(online), parse.GetValue(configuration));
+            var report = await SuppressionsInspector.RunAsync(options, host ?? new MachineHost(), token).ConfigureAwait(false);
+            return (report, report.Verdict switch { "pass" => 0, "fail" => 1, _ => 2 });
+        }, SuppressionsText.Render, output, error, token));
         root.Subcommands.Add(command);
     }
 }
@@ -104,16 +95,16 @@ internal static class SuppressionsText
         List<string> lines =
         [
             $"ref suppressions{(report.Gate ? " --gate" : "")}{(report.Measured ? " --measure" : "")}{(report.Online ? " --online" : "")}  "
-                + Path.GetRelativePath(Path.GetDirectoryName(report.Root) ?? report.Root, report.Solution).Replace('\\', '/'),
+                + CliText.ShownSolution(report.Root, report.Solution),
             $"  measured           {SuppressionsInspector.Plural(measured.Length, "suppression")}, {SuppressionsInspector.Plural(measured.Sum(row => row.Silences ?? 0), "warning or error", "warnings and errors")} silenced",
-            $"  dotnet build       {sdk}{(report.Configuration is null ? "" : ", " + report.Configuration)}  ({Time(report.Seconds.Build)})"
+            $"  dotnet build       {sdk}{(report.Configuration is null ? "" : ", " + report.Configuration)}  ({CliText.Time(report.Seconds.Build)})"
         ];
         if (report.Measured)
-            lines.Add($"  copy               the build and {report.RiderTool ?? "jb"} without ReSharper comments and lowered rule keys  (build {Time(report.Seconds.Copy)}, Rider {Time(report.Seconds.Rider)})");
+            lines.Add($"  copy               the build and {report.RiderTool ?? "jb"} without ReSharper comments and lowered rule keys  (build {CliText.Time(report.Seconds.Copy)}, Rider {CliText.Time(report.Seconds.Rider)})");
         lines.Add(report.Base is { } compared
             ? $"  new since          {compared.Ref} (merge base {compared.Commit[..Math.Min(12, compared.Commit.Length)]}): {(fresh.Length == 0 ? "none" : SuppressionsInspector.Plural(fresh.Length, "suppression"))}"
             : $"  new since          not compared: {report.BaseProblem}");
-        lines.Add($"  time               {Time(report.Seconds.Total)} in all");
+        lines.Add($"  time               {CliText.Time(report.Seconds.Total)} in all");
         lines.AddRange(report.Notes.Select(note => "  " + note));
         var failing = judged.Where(row => row.Fails).ToArray();
         var kept = judged.Where(row => !row.Fails).ToArray();
@@ -168,7 +159,7 @@ internal static class SuppressionsText
         var silences = row.Silences is > 0 ? $"  silences {row.Silences}:" : "";
         yield return $"  {Place(row)}  {label}{row.Id}  {row.Text}{Annotated(row)}{silences}{(row.Generated ? $"  ({GeneratedNote})" : "")}";
         foreach (var finding in (row.Silenced ?? []).Take(Listed))
-            yield return $"    {finding.Code} at {Place(finding.Path, finding.Line)}  {OneLine(finding.Message)}{(finding.Engine == "rider" ? "  (Rider)" : "")}";
+            yield return $"    {finding.Code} at {CliText.Place(finding.Path, finding.Line)}  {CliText.OneLine(finding.Message)}{(finding.Engine == "rider" ? "  (Rider)" : "")}";
         if (row.Silenced is { Count: > Listed } all) yield return $"    and {all.Count - Listed} more; --json lists them all";
         if (row.Narrower is not null) yield return "    narrower: " + row.Narrower;
         // A dead one goes whatever its text says.
@@ -186,7 +177,7 @@ internal static class SuppressionsText
     private static string Silenced(SuppressionRow row)
     {
         var all = row.Silenced ?? [];
-        return $"silences {all.Count}: " + string.Join(", ", all.Take(ListedInGate).Select(finding => $"{finding.Code} at {Place(finding.Path, finding.Line)}"))
+        return $"silences {all.Count}: " + string.Join(", ", all.Take(ListedInGate).Select(finding => $"{finding.Code} at {CliText.Place(finding.Path, finding.Line)}"))
             + (all.Count > ListedInGate ? $" and {all.Count - ListedInGate} more" : "");
     }
 
@@ -198,7 +189,9 @@ internal static class SuppressionsText
         {
             SuppressionsInspector.Dead => "silences nothing",
             SuppressionsInspector.Fixable => Silenced(row) + (row.Problem is null ? "" : "; " + row.Problem),
-            SuppressionsInspector.Unannotated => row.Problem ?? $"no annotation, and not measured: {row.Unmeasured}",
+            SuppressionsInspector.Unannotated => row.Problem is null
+                ? $"no annotation, and not measured: {row.Unmeasured}"
+                : row.Unmeasured is null ? row.Problem : $"{row.Problem}; not measured: {row.Unmeasured}",
             SuppressionsInspector.Ready => "met: " + string.Join("; ", (row.Triggers ?? []).Where(trigger => trigger.State == "met").Select(trigger => $"{trigger.Text} ({trigger.Detail})")),
             _ => AnnotationText(row.Kind, triggers, row.Reason) + (row.Silences is > 0 ? "; " + Silenced(row) : "")
         };
@@ -207,22 +200,11 @@ internal static class SuppressionsText
         return $"{Place(row)}: {prefix}{(row.New is null ? "" : "new ")}{row.Category} {row.Id}: {row.Text}  [{why}]";
     }
 
-    private static string Place(SuppressionRow row) => Place(row.Path, row.Line);
+    private static string Place(SuppressionRow row) => CliText.Place(row.Path, row.Line);
 
     // A fixture has no triggers: `fixture: <reason>`.
     private static string AnnotationText(string? kind, string triggers, string? reason) => triggers.Length == 0 ? $"{kind}: {reason}" : $"{kind} until {triggers}: {reason}";
 
     // Generated code is marked: a regeneration can write its suppression again.
     private const string GeneratedNote = "generated code: a regeneration can write it again";
-
-    private static string Place(string path, int line) => path.Length == 0 ? "(no file)" : line == 0 ? path : $"{path}:{line.ToString(CultureInfo.InvariantCulture)}";
-
-    private static string OneLine(string message)
-    {
-        var text = message.Trim();
-        var end = text.IndexOfAny(['\r', '\n']);
-        return end < 0 ? text : text[..end].TrimEnd() + " …";
-    }
-
-    private static string Time(double seconds) => seconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
 }

@@ -453,4 +453,84 @@ public sealed class SuppressionReaderTests(TestContext context)
         Assert.AreEqual("resharper_check_namespace_highlighting", SuppressionScope.Key("CheckNamespace", rider: true));
         Assert.AreEqual("resharper_redundant_cast_highlighting", SuppressionScope.Key("RedundantCast", rider: true));
     }
+
+    [TestMethod]
+    public void Glob_HandlesReversedRangeCaretAndCachesCompiledRegex()
+    {
+        var reversed = ProjectSuppressions.Glob("[z-a].cs");
+        Assert.IsTrue(reversed.IsMatch("z.cs"));
+        Assert.IsTrue(reversed.IsMatch("-.cs"));
+
+        var literalCaret = ProjectSuppressions.Glob("[^a].cs");
+        Assert.IsTrue(literalCaret.IsMatch("^.cs"));
+        Assert.IsTrue(literalCaret.IsMatch("a.cs"));
+        Assert.IsFalse(literalCaret.IsMatch("b.cs"));
+
+        var negated = ProjectSuppressions.Glob("[!a-z].cs");
+        Assert.IsTrue(negated.IsMatch("1.cs"));
+        Assert.IsFalse(negated.IsMatch("m.cs"));
+
+        Assert.AreSame(ProjectSuppressions.Glob("src/**/*.cs"), ProjectSuppressions.Glob("src/**/*.cs"));
+    }
+
+    [TestMethod]
+    public void SourceSuppressions_ReadsAfterGenericAttributeAndStopsOnceBeforeComparisonBlocks()
+    {
+        var source = """
+            using System.Diagnostics.CodeAnalysis;
+            class C
+            {
+                [MyGeneric<int>, SuppressMessage("Usage", "CA1801")]
+                void M(int value)
+                {
+                    switch (value)
+                    {
+                        // ReSharper disable once RedundantCaseLabel
+                        case int n when n == 0:
+                        {
+                            _ = n;
+                            break;
+                        }
+                    }
+                    // ReSharper disable once InconsistentNaming
+                    var x = new object[]
+                    {
+                        1
+                    };
+                }
+            }
+            """;
+        var found = SourceSuppressions.Read("C.cs", source).Suppressions;
+
+        var attr = Assert.ContainsSingle(found.Where(s => s.Form == SourceSuppressions.Attribute));
+        Assert.AreEqual("CA1801", attr.Id);
+
+        var switchOnce = Assert.ContainsSingle(found.Where(s => s.Id == "RedundantCaseLabel"));
+        Assert.AreEqual(11, switchOnce.EndLine, "Comparison `==` at depth 0 must not prevent `{` from ending `disable once`.");
+
+        var assignOnce = Assert.ContainsSingle(found.Where(s => s.Id == "InconsistentNaming"));
+        Assert.AreEqual(20, assignOnce.EndLine, "Assignment `=` must still allow an initializer block to run through `;`.");
+    }
+
+    [TestMethod]
+    public void AcceptedLines_AndKeys_HandleNonObjectElementsAndUtf8Bom()
+    {
+        var file = Write("eng/accepted-warnings.json", """
+            {
+              "accepted": [
+                null,
+                "ignored",
+                { "code": "CS0168", "reason": "kept" }
+              ]
+            }
+            """);
+        var accepted = ProjectSuppressions.AcceptedLines(file, Path.GetDirectoryName(Path.GetDirectoryName(file))!).Single();
+        Assert.AreEqual(5, accepted.Line);
+        Assert.AreEqual("CS0168", accepted.Id);
+
+        var keys = ProjectSuppressions.Keys("custom.globalconfig", "\uFEFFis_global = true\ndotnet_diagnostic.CA1822.severity = none\n");
+        var key = Assert.ContainsSingle(keys);
+        Assert.IsTrue(key.Global);
+        Assert.AreEqual("CA1822", key.Id);
+    }
 }
