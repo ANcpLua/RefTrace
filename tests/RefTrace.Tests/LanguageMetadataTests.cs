@@ -35,6 +35,8 @@ public sealed class LanguageMetadataTests
         Assert.IsNull(Type(report, "Approved").UnionCases);
         // An in parameter is still the value type.
         CollectionAssert.AreEqual(new[] { "System.Int32", "System.String" }, Type(report, "Measurement").UnionCases!.Value.ToArray());
+        // Constructor fallback must accept only value and `in` parameters, never `ref`, `out`, `[In] ref`, or `ref readonly`.
+        CollectionAssert.AreEqual(new[] { "System.Int32", "System.String" }, Type(report, "StrictUnion").UnionCases!.Value.ToArray());
     }
 
     [TestMethod]
@@ -122,6 +124,24 @@ public sealed class LanguageMetadataTests
         Assert.Contains("a value type with auto layout", Type(report, "AutoHolder").Notes.Single());
         Assert.Contains("holds field 'Inner' of RefTrace.LanguageFixture.Wrapper, which holds field 'Name' of RefTrace.LanguageFixture.Named, which is a reference type",
             Type(report, "DeepHolder").Notes.Single());
+        // A generic value type with an unconditional reference field is rejected rather than left undecided.
+        var genericRefNote = Type(report, "GenericRefHolder").Notes.Single();
+        Assert.Contains("holds field 'Label' of RefTrace.LanguageFixture.GenericWithRef`1, which is a reference type", genericRefNote);
+        Assert.Contains("TypeLoadException", genericRefNote);
+        // A reference-constrained type parameter is unconditionally a reference type.
+        var refParamNote = Type(report, "RefConstrainedHeader`1").Notes.Single();
+        Assert.Contains("is a reference-constrained type parameter", refParamNote);
+        Assert.Contains("TypeLoadException", refParamNote);
+    }
+
+    [TestMethod]
+    public void Generics_ReportUnmanagedAndAllowsRefStructConstraints()
+    {
+        var modern = Type(Read(), "ModernConstraints`2");
+        var parameters = modern.GenericParameters.AsSpan();
+        Assert.AreEqual(2, parameters.Length);
+        Assert.Contains("unmanaged", parameters[0].Constraints);
+        Assert.Contains("allows ref struct", parameters[1].Constraints);
     }
 
     [TestMethod]
@@ -166,6 +186,9 @@ public sealed class LanguageMetadataTests
         Assert.AreEqual("public static System.Void Current()", Line("Current"));
         Assert.IsTrue(stable.Members.Single(m => m.Name == "Gone").ObsoleteIsError);
         Assert.IsNull(stable.Members.Single(m => m.Name == "Old").ObsoleteIsError);
+        var softOld = stable.Members.Single(m => m.Name == "SoftOld");
+        Assert.AreEqual("Soft warning.", softOld.Obsolete);
+        Assert.IsNull(softOld.ObsoleteIsError);
     }
 
     [TestMethod]
@@ -179,5 +202,9 @@ public sealed class LanguageMetadataTests
         var window = Type(report, "Window");
         Assert.IsNull(window.Obsolete);
         CollectionAssert.Contains(window.Modifiers.ToArray(), "ref");
+        // A user-authored [Obsolete] on a ref struct is still reported alongside [CompilerFeatureRequired].
+        var legacyWindow = Type(report, "LegacyWindow");
+        Assert.AreEqual("Use Window instead.", legacyWindow.Obsolete);
+        Assert.IsNull(legacyWindow.ObsoleteIsError);
     }
 }

@@ -47,14 +47,25 @@ public static class AotInspector
             annotations.Add(new(names.Owner(attribute.Parent), type, arguments, decoding));
         }
 
+        var corHeader = pe.PEHeaders.CorHeader;
         var format = "managed-il";
-        var native = pe.PEHeaders.CorHeader?.ManagedNativeHeaderDirectory;
-        if (native is { Size: >= 4, RelativeVirtualAddress: > 0 })
-            format = pe.GetSectionData(native.Value.RelativeVirtualAddress).GetReader(0, 4).ReadUInt32() == 0x00525452
+        var native = corHeader?.ManagedNativeHeaderDirectory;
+        if (native is { Size: > 0, RelativeVirtualAddress: > 0 })
+        {
+            var section = pe.GetSectionData(native.Value.RelativeVirtualAddress);
+            format = native.Value.Size >= 4 && section.Length >= 4
+                && section.GetReader(0, 4).ReadUInt32() == 0x00525452
                 ? "ready-to-run" : "managed-native-header";
+        }
+        else if (corHeader is not null && (corHeader.Flags & CorFlags.ILOnly) == 0)
+        {
+            format = "mixed-mode";
+        }
 
         return new(sourcePath, "not-established", format, aot, trimmable,
-            annotations.OrderBy(a => a.Owner, StringComparer.Ordinal).ThenBy(a => a.Attribute, StringComparer.Ordinal).ToArray(),
+            annotations.OrderBy(a => a.Owner, StringComparer.Ordinal)
+                .ThenBy(a => a.Attribute, StringComparer.Ordinal)
+                .ThenBy(a => a.Arguments.Count > 0 ? a.Arguments[0] : "", StringComparer.Ordinal).ToArray(),
             ReflectionInspector.Read(pe, sourcePath),
             ["Declared compatibility metadata and static findings are evidence, not a Native AOT validation result.",
              "A successful publish validates only the recorded project, RID, SDK, configuration and reachable code.",

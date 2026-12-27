@@ -21,6 +21,17 @@ public sealed class SdkInspectorTests(TestContext context)
     }
 
     [TestMethod]
+    public void Read_TrailingDirectorySeparator_PreservesDirectoryVersion()
+    {
+        var path = Path.Combine(context.TestTempDirectory!, "11.0.100-trailing");
+        Directory.CreateDirectory(Path.Combine(path, "Sdks"));
+        File.WriteAllText(Path.Combine(path, "dotnet.dll"), "fixture");
+        var report = SdkInspector.Read(path + Path.DirectorySeparatorChar);
+        Assert.AreEqual("11.0.100-trailing", report.DirectoryVersion);
+        Assert.AreEqual(Path.GetFullPath(path), report.SdkDirectory);
+    }
+
+    [TestMethod]
     public void Read_NonSdkDirectory_IsRejected()
         => Assert.ThrowsExactly<InspectionException>(() => SdkInspector.Read(context.TestTempDirectory!));
 }

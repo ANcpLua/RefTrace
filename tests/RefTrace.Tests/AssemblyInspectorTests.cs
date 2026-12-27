@@ -102,6 +102,47 @@ public sealed class AssemblyInspectorTests
     }
 
     [TestMethod]
+    public void Read_NestedTypeForwarders_AreReportedWithoutTdForwarderOnNestedEntries()
+    {
+        var metadata = new MetadataBuilder();
+        metadata.AddModule(0, metadata.GetOrAddString("NestedForwarder.dll"),
+            metadata.GetOrAddGuid(new Guid("a15b2935-b5a4-4f2d-a91e-1d06be375639")), default, default);
+        metadata.AddAssembly(metadata.GetOrAddString("NestedForwarder"),
+            new Version(1, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+        metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"),
+            default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        var target = metadata.AddAssemblyReference(metadata.GetOrAddString("Target.Assembly"),
+            new Version(2, 0, 0, 0), default, default, 0, default);
+        var moduleFile = metadata.AddAssemblyFile(metadata.GetOrAddString("OtherModule.netmodule"),
+            metadata.GetOrAddBlob(new byte[20]), containsMetadata: true);
+        // Per ECMA-335 II.22.14, only the outermost ExportedType carries tdForwarder (0x00200000);
+        // nested forwarded types point to their parent ExportedType without tdForwarder.
+        var outer = metadata.AddExportedType(TypeAttributes.Public | (TypeAttributes)0x00200000,
+            metadata.GetOrAddString("Forwarded"), metadata.GetOrAddString("Outer"), target, 0);
+        var inner = metadata.AddExportedType(TypeAttributes.NestedPublic,
+            default, metadata.GetOrAddString("Inner"), outer, 0);
+        metadata.AddExportedType(TypeAttributes.NestedPublic,
+            default, metadata.GetOrAddString("Leaf"), inner, 0);
+        // A multi-module ExportedType (not forwarded) and its nested child must not be reported as forwarders.
+        var localOuter = metadata.AddExportedType(TypeAttributes.Public,
+            metadata.GetOrAddString("Local"), metadata.GetOrAddString("ModuleType"), moduleFile, 0);
+        metadata.AddExportedType(TypeAttributes.NestedPublic,
+            default, metadata.GetOrAddString("Nested"), localOuter, 0);
+
+        var builder = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll),
+            new MetadataRootBuilder(metadata), new BlobBuilder(), flags: CorFlags.ILOnly);
+        var image = new BlobBuilder();
+        builder.Serialize(image);
+        using var stream = new MemoryStream(image.ToArray());
+
+        var report = AssemblyInspector.Read(stream, "nested-forwarder.dll");
+
+        CollectionAssert.AreEqual(
+            new[] { "Forwarded.Outer", "Forwarded.Outer+Inner", "Forwarded.Outer+Inner+Leaf" },
+            report.ForwardedTypes.ToArray());
+    }
+
+    [TestMethod]
     public void Read_UnionFactoryTypeReferencesRespectTheirResolutionScope()
     {
         var metadata = new MetadataBuilder();

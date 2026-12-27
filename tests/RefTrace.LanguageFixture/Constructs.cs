@@ -73,6 +73,44 @@ public readonly struct Measurement
     public object? Value { get; }
 }
 
+[Union]
+public readonly struct StrictUnion
+{
+    public StrictUnion(string label) => Value = label;
+    public StrictUnion(in int count) => Value = count;
+    public StrictUnion(ref long value) => Value = value;
+    public StrictUnion(out double value)
+    {
+        value = 0;
+        Value = value;
+    }
+    public StrictUnion([In] ref decimal value) => Value = value;
+    public StrictUnion(ref readonly char value) => Value = value;
+    public object? Value { get; }
+}
+
+public struct GenericWithRef<T>
+{
+    public T Value;
+    public string Label;
+}
+
+[ExtendedLayout(ExtendedLayoutKind.CStruct)]
+public struct GenericRefHolder
+{
+    public safe GenericWithRef<int> Item;
+}
+
+[ExtendedLayout(ExtendedLayoutKind.CStruct)]
+public struct RefConstrainedHeader<T> where T : class
+{
+    public safe T Value;
+}
+
+public sealed class ModernConstraints<TUnmanaged, TRefLike>
+    where TUnmanaged : unmanaged
+    where TRefLike : allows ref struct;
+
 // A closed class with a direct sealed subtype, a direct open subtype and an indirect subtype.
 public closed class Shape;
 public sealed class Circle : Shape;
