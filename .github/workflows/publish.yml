@@ -106,7 +106,7 @@ jobs:
 
   doorbell:
     needs: publish
-    uses: ANcpLua/ANcpLua.NET.Sdk/.github/workflows/doorbell.yml@db1ba4f3d7acc54ea230d477cd66bc0a22824f7b # main
+    uses: ANcpLua/ANcpLua.NET.Sdk/.github/workflows/doorbell.yml@e4fe56f7a1f221bd91b72103025431c1dcc3afae # main
     with:
       packages: RefTrace@${{ inputs.version }}
       targets: ANcpLua/ANcpLua.NET.Sdk
