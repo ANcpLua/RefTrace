@@ -76,7 +76,7 @@ public sealed class DependencyCommandTests(TestContext context)
 
         Assert.AreEqual(Lines("App (net11.0)", $"{app} -> Alpha/1.0.0 -> Beta/1.0.0",
             "Web (net11.0)", $"{web} -> Gamma/1.0.0 -> Alpha/1.0.0 -> Beta/1.0.0",
-            "Not in: Lib", "Not restored: Tool"), result.Output, result.Error);
+            "Not in: Lib", "Not restored: " + Path.Combine("Tool", "Tool.csproj")), result.Output, result.Error);
         Assert.AreEqual(0, result.Exit);
     }
 
@@ -93,7 +93,7 @@ public sealed class DependencyCommandTests(TestContext context)
         Assert.Contains("└── Alpha/1.0.0", result.Output);
         Assert.DoesNotContain("project.assets.json", result.Output);
         Assert.Contains("Not in: Lib", result.Output);
-        Assert.Contains("Not restored: Tool", result.Output);
+        Assert.Contains("Not restored: " + Path.Combine("Tool", "Tool.csproj"), result.Output);
     }
 
     [TestMethod]
@@ -154,7 +154,7 @@ public sealed class DependencyCommandTests(TestContext context)
         Assert.AreEqual(2, result.Exit);
         var data = Data(result.Output, "error");
         Assert.AreEqual("restore-required", data.GetProperty("code").GetString());
-        Assert.StartsWith("Not restored: App, Tool", data.GetProperty("message").GetString());
+        Assert.StartsWith($"Not restored: {Path.Combine("App", "App.csproj")}, {Path.Combine("Tool", "Tool.csproj")}", data.GetProperty("message").GetString());
         Assert.Contains("name a solution or project without it", data.GetProperty("message").GetString()!);
         Assert.IsFalse(data.TryGetProperty("candidates", out _));
     }
@@ -171,7 +171,7 @@ public sealed class DependencyCommandTests(TestContext context)
         var result = await Run("why", "Beta", Root, "--plain");
 
         Assert.AreEqual(0, result.Exit, result.Error);
-        Assert.Contains("Not read: Broken (", result.Output);
+        Assert.Contains($"Not read: {Path.Combine("Broken", "Broken.csproj")} (", result.Output);
         Assert.Contains(reason, result.Output);
     }
 
@@ -188,12 +188,13 @@ public sealed class DependencyCommandTests(TestContext context)
     }
 
     [TestMethod]
-    [DataRow("net11.0", "Beta", 1)]
+    [DataRow("net11.0", "Beta", 0)]
+    [DataRow("net11.0", "Gamma", 1)]
     [DataRow("net11.0/osx-arm64", "Beta", 0)]
-    [DataRow("net11.0/osx-arm64", "Absent", 1)]
-    public async Task Why_TheTargetThatIsNamed_IsTheOnlyOneThatCounts(string target, string package, int exit)
+    [DataRow("net11.0/osx-arm64", "Gamma", 1)]
+    public async Task Why_AFrameworkThatIsNamed_MeansItsRuntimeIdentifiersToo(string target, string package, int exit)
     {
-        var app = Restored("App", ("net11.0", ["Alpha"]), ("net11.0/osx-arm64", ["Alpha > Beta"]));
+        var app = Restored("App", ("net8.0", ["Gamma"]), ("net11.0", ["Alpha"]), ("net11.0/osx-arm64", ["Alpha > Beta"]));
 
         var result = await Run("why", package, app, "--framework", target, "--plain");
 
@@ -201,28 +202,75 @@ public sealed class DependencyCommandTests(TestContext context)
     }
 
     [TestMethod]
-    [DataRow("Alpha > Beta", "Alpha", ArgumentsDisplayName = "The first framework has it")]
-    [DataRow("Alpha", "Alpha > Beta", ArgumentsDisplayName = "The last framework has it")]
-    [DataRow("Alpha > Beta", "Alpha > Beta", ArgumentsDisplayName = "Both have it on the same path")]
-    public async Task Check_WithoutAFramework_ListsAViolationOfAnyOfThemOnce(string net8, string net11)
+    [DataRow("Alpha > Beta", "Alpha", "net8.0", ArgumentsDisplayName = "The first framework has it")]
+    [DataRow("Alpha", "Alpha > Beta", "net11.0", ArgumentsDisplayName = "The last framework has it")]
+    [DataRow("Alpha > Beta", "Alpha > Beta", "net11.0, net8.0", ArgumentsDisplayName = "Both have it on the same path")]
+    public async Task Check_WithoutAFramework_ListsAViolationOfAnyOfThemOnce(string net8, string net11, string frameworks)
     {
         var app = Restored("App", ("net8.0", [net8]), ("net11.0", [net11]));
 
         var result = await Run("check", app, "--forbid-package", "Beta", "--plain");
 
-        Assert.AreEqual(Lines("FAIL: package Beta/1.0.0 matches 'Beta'.", $"  {app} -> Alpha/1.0.0 -> Beta/1.0.0"), result.Output, result.Error);
+        Assert.AreEqual(Lines("FAIL: package Beta/1.0.0 matches 'Beta'.", $"  {app} -> Alpha/1.0.0 -> Beta/1.0.0 ({frameworks})"), result.Output, result.Error);
         Assert.AreEqual(1, result.Exit);
     }
 
     [TestMethod]
-    public async Task Check_APackageThatOnlyARuntimeIdentifierBringsIn_IsForbiddenToo()
+    [DataRow]
+    [DataRow("--framework=net11.0")]
+    public async Task Check_APackageThatOnlyARuntimeIdentifierBringsIn_IsForbiddenToo(params string[] options)
     {
         var app = Restored("App", ("net11.0", ["Alpha"]), ("net11.0/osx-arm64", ["Alpha > Beta"]));
 
-        var result = await Run("check", app, "--forbid-package", "Beta", "--plain");
+        var result = await Run(["check", app, "--forbid-package", "Beta", .. options, "--plain"]);
 
-        Assert.AreEqual(Lines("FAIL: package Beta/1.0.0 matches 'Beta'.", $"  {app} -> Alpha/1.0.0 -> Beta/1.0.0"), result.Output, result.Error);
+        Assert.AreEqual(Lines("FAIL: package Beta/1.0.0 matches 'Beta'.", $"  {app} -> Alpha/1.0.0 -> Beta/1.0.0 (net11.0/osx-arm64)"), result.Output, result.Error);
         Assert.AreEqual(1, result.Exit);
+    }
+
+    [TestMethod]
+    public async Task Check_APackageOfSeveralProjects_HasOneHeadingAboveTheirPaths()
+    {
+        var app = Restored("App", ("net11.0", ["Alpha > Beta"]));
+        var lib = Restored("Lib", ("net11.0", ["Beta"]));
+
+        var result = await Run("check", Root, "--forbid-package", "Beta", "--plain");
+
+        Assert.AreEqual(Lines("FAIL: package Beta/1.0.0 matches 'Beta'.", $"  {app} -> Alpha/1.0.0 -> Beta/1.0.0 (net11.0)", $"  {lib} -> Beta/1.0.0 (net11.0)"),
+            result.Output, result.Error);
+    }
+
+    // The restore writes ../App.Core/App.Core.csproj, as seen from the project that references it.
+    [TestMethod]
+    [DataRow("*/src/App.Core/*", ArgumentsDisplayName = "By its folder")]
+    [DataRow("<src>/App.Core/Orders.csproj", ArgumentsDisplayName = "By its whole path")]
+    [DataRow("Orders", ArgumentsDisplayName = "By the name of its file, which is not its package ID")]
+    public async Task AProjectReference_IsFoundByItsPathAndByItsFileName(string rule)
+    {
+        var source = Directory.CreateDirectory(Path.Combine(Root, "src", "App")).Parent!.FullName;
+        var assets = Path.Combine(source, "App", "project.assets.json");
+        await File.WriteAllTextAsync(assets, Fixtures.Modify(restore =>
+        {
+            restore["project"] = new JsonObject { ["restore"] = new JsonObject { ["projectPath"] = Path.Combine(source, "App", "App.csproj") } };
+            restore["libraries"]!["App.Core/1.0.0"]!["msbuildProject"] = "../App.Core/Orders.csproj";
+        }), context.CancellationToken);
+
+        var check = await Run("check", assets, "--forbid-project", rule.Replace("<src>", source, StringComparison.Ordinal), "--plain");
+        var why = await Run("why", "Orders", assets, "--plain");
+
+        Assert.AreEqual(1, check.Exit, check.Output + check.Error);
+        Assert.EndsWith(" -> App.Core/1.0.0", why.Output.TrimEnd(), why.Error);
+    }
+
+    // ref prints ID/version, so that is what people paste.
+    [TestMethod]
+    public async Task Why_AnIdWithItsVersion_IsTheId()
+    {
+        var app = Restored("App", ("net11.0", ["Alpha > Beta"]));
+
+        var result = await Run("why", "Beta/1.0.0", app, "--plain");
+
+        Assert.AreEqual(Lines($"{app} -> Alpha/1.0.0 -> Beta/1.0.0"), result.Output, result.Error);
     }
 
     [TestMethod]
@@ -280,6 +328,7 @@ public sealed class DependencyCommandTests(TestContext context)
 
     [TestMethod]
     [DataRow(new[] { "why", "Swashbuckle" }, 1, ArgumentsDisplayName = "why")]
+    [DataRow(new[] { "why", "Swashbuckle*" }, 1, ArgumentsDisplayName = "why with a wildcard, which it doesn't know")]
     [DataRow(new[] { "packages", "--package", "Swashbuckle" }, 0, ArgumentsDisplayName = "packages")]
     public async Task PartOfAName_NamesUpToFivePackagesThatContainIt(string[] question, int exit)
     {
@@ -289,7 +338,7 @@ public sealed class DependencyCommandTests(TestContext context)
         var plain = await Run([.. question, app, "--plain"]);
         var terminal = await Run([.. question, app]);
 
-        const string answer = "Nothing is called Swashbuckle. Similar: My.Swashbuckle, Swashbuckle.A, Swashbuckle.B, Swashbuckle.C, Swashbuckle.D";
+        var answer = $"Nothing is called {question[^1]}. Similar: My.Swashbuckle, Swashbuckle.A, Swashbuckle.B, Swashbuckle.C, Swashbuckle.D and 2 more";
         Assert.AreEqual(answer, plain.Output.TrimEnd(), plain.Error);
         Assert.Contains(answer, terminal.Output);
         Assert.AreEqual(exit, plain.Exit);
@@ -313,14 +362,18 @@ public sealed class DependencyCommandTests(TestContext context)
     [DataRow("Newtonsoft.Json;Swashbuckle.AspNetCore")]
     [DataRow("Newtonsoft.Json Swashbuckle.AspNetCore")]
     [DataRow("Newtonsoft.Json/13.0.3")]
-    public async Task Check_APatternThatNoPackageIdCanMatch_IsRefused(string pattern)
+    [DataRow("Newtonsoft.Json@13.0.3")]
+    [DataRow("Newtonsoft.Json|Serilog")]
+    [DataRow("--json", DisplayName = "an empty variable: --forbid-package $RULE --json")]
+    [DataRow("--json", "--forbid-project", DisplayName = "an empty variable: --forbid-project $RULE --json")]
+    public async Task Check_APatternThatCanMatchNothing_IsRefused(string pattern, string option = "--forbid-package")
     {
         var app = Restored("App", ("net11.0", ["Newtonsoft.Json"]));
 
-        var result = await Run("check", app, "--forbid-package", pattern, "--json");
+        var result = await Run("check", app, option, pattern, "--json");
 
         Assert.AreEqual(2, result.Exit, result.Output);
-        Assert.AreEqual($"'{pattern}' can match no package ID. Repeat --forbid-package for each pattern.",
+        Assert.AreEqual($"'{pattern}' can match nothing. Write one pattern behind each {option}.",
             Data(result.Output, "error").GetProperty("message").GetString());
     }
 
@@ -346,7 +399,7 @@ public sealed class DependencyCommandTests(TestContext context)
 
         var result = await Run("check", assets, "--forbid-project", "*Other.csproj", "--plain");
 
-        Assert.AreEqual(Lines("PASS: none of 1 project reference in 1 project matches *Other.csproj."), result.Output, result.Error);
+        Assert.AreEqual(Lines("PASS: none of 1 restored project reference in 1 project matches *Other.csproj."), result.Output, result.Error);
     }
 
     [TestMethod]
@@ -376,7 +429,7 @@ public sealed class DependencyCommandTests(TestContext context)
         var result = await Run("check", Root, "--forbid-package", "Beta", "--plain");
 
         Assert.AreEqual(2, result.Exit, result.Output);
-        Assert.Contains("error [restore-required]: Not restored: Tool", result.Error);
+        Assert.Contains("error [restore-required]: Not restored: " + Path.Combine("Tool", "Tool.csproj"), result.Error);
     }
 
     [TestMethod]
@@ -439,6 +492,18 @@ public sealed class DependencyCommandTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task APackagesConfigThatWasLeftBeside_IsNoReasonNotToRestore()
+    {
+        var project = Path.Combine(Root, "New.csproj");
+        await File.WriteAllTextAsync(project, """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(Root, "packages.config"), "<packages/>", context.CancellationToken);
+
+        var result = await Run("packages", project, "--json");
+
+        Assert.AreEqual("restore-required", Data(result.Output, "error").GetProperty("code").GetString());
+    }
+
+    [TestMethod]
     [DataRow("why", "Alpha")]
     [DataRow("packages")]
     [DataRow("check", "--forbid-package=Beta")]
@@ -452,6 +517,26 @@ public sealed class DependencyCommandTests(TestContext context)
 
         Assert.AreEqual(0, result.Exit, result.Error);
         Assert.DoesNotContain("Unlisted", result.Output);
+    }
+
+    // A project that the solution doesn't list was not read, so an answer that says no names the solution.
+    [TestMethod]
+    [DataRow(new[] { "App" }, "in 1 project of Repository.slnx")]
+    [DataRow(new[] { "App", "Lib" }, "in 2 projects of Repository.slnx")]
+    public async Task ANo_NamesTheSolutionItIsAbout(string[] listed, string expected)
+    {
+        Restored("App", ("net11.0", ["Alpha"]));
+        Restored("Lib", ("net11.0", ["Alpha"]));
+        Restored("Unlisted", ("net11.0", ["Beta"]));
+        var solution = Solution(listed);
+
+        var why = await Run("why", "Beta", Root, "--plain");
+        var check = await Run("check", Root, "--forbid-package", "Beta", "--plain");
+        var json = await Run("check", Root, "--forbid-package", "Beta", "--json");
+
+        Assert.AreEqual(Lines($"No dependency path to 'Beta' {expected}."), why.Output, why.Error);
+        Assert.AreEqual(Lines($"PASS: none of 1 package {expected} matches Beta."), check.Output, check.Error);
+        Assert.AreEqual(solution, Data(json.Output, "check").GetProperty("sourcePath").GetString());
     }
 
     [TestMethod]

@@ -95,13 +95,12 @@ public static class GraphQueries
         return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, false, violations.ToImmutable(), unresolved));
     }
 
+    // The ID of a project is its package ID, such as ANcpLua.Ward for Ward.Analyzers.csproj, and people know it by its file.
     private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase) =>
         FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true)
         || (node is { Kind: "project", ProjectPath: not null }
-            && FileSystemName.MatchesSimpleExpression(
-                pattern.Replace('\\', '/'),
-                node.ProjectPath.Replace('\\', '/'),
-                ignoreCase: ignoreProjectPathCase));
+            && new[] { pattern.Replace('\\', '/'), $"*/{pattern}.??proj" }.Any(path => FileSystemName.MatchesSimpleExpression(
+                path, node.ProjectPath.Replace('\\', '/'), ignoreCase: ignoreProjectPathCase)));
 
     private static Dictionary<string, DependencyNode> IndexNodes(EquatableArray<DependencyNode> nodes)
     {

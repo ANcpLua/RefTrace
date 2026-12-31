@@ -899,7 +899,7 @@ public sealed class WarningsCommandTests(TestContext context)
         engines.Write("global.json", """
             {
               // the SDK accepts comments
-              "sdk": { "version": "11.0.100", "rollForward": "latestPatch" },
+              "sdk": { "version": "11.0.100", "rollForward": "latestPatch" }
             }
             """);
         engines.BuildOutput = _ => Located(engines, "src/App/A.cs", 5, Unused);

@@ -29,14 +29,15 @@ public static class AssetsInspector
         return ReadTarget(file, sourcePath, SelectTarget(file, sourcePath, target, runtimeIdentifier));
     }
 
-    // The graph of the target that is named, or one for each framework and runtime identifier of the project.
+    // One graph for each framework and runtime identifier of the project, or for those of the framework that is named.
     public static IReadOnlyList<DependencyGraph> ReadGraphs(string path, string? target)
     {
         var fullPath = Path.GetFullPath(path);
         using var stream = File.OpenRead(fullPath);
         var file = ReadLockFile(stream, fullPath);
-        var selected = string.IsNullOrWhiteSpace(target) ? file.Targets : [SelectTarget(file, fullPath, target, null)];
-        return [.. selected.Select(one => ReadTarget(file, fullPath, one).Graph)];
+        var named = string.IsNullOrWhiteSpace(target) ? null : SelectTarget(file, fullPath, target, null);
+        return [.. file.Targets.Where(one => named is null || one == named || (string.IsNullOrEmpty(named.RuntimeIdentifier) && one.TargetFramework.Equals(named.TargetFramework)))
+            .Select(one => ReadTarget(file, fullPath, one).Graph)];
     }
 
     private static LockFile ReadLockFile(Stream stream, string sourcePath)
@@ -92,7 +93,8 @@ public static class AssetsInspector
             ImmutableArray<string>? analyzers = analyzersRecorded ? library.AnalyzerAssets.Select(a => a.Path).Order(StringComparer.Ordinal).ToImmutableArray() : null;
             nodes.Add(new DependencyNode(
                 library.Name, version, kind,
-                kind == "project" ? metadata?.MSBuildProject ?? metadata?.Path : null,
+                // The restore writes it as seen from the project that references it.
+                kind == "project" && (metadata?.MSBuildProject ?? metadata?.Path) is { } recorded ? Path.GetFullPath(recorded, Path.GetDirectoryName(Path.GetFullPath(projectPath))!) : null,
                 compile, runtime, analyzers));
             if (string.Equals(kind, "package", StringComparison.OrdinalIgnoreCase))
             {

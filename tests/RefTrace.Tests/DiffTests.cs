@@ -509,7 +509,7 @@ public sealed class DiffTests(TestContext context)
         var effects = DiffText.Render(new("assembly", side, side, status, [assembly])).ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("  effect", StringComparison.Ordinal));
 
         Assert.AreEqual(expected, string.Join(", ", effects.Select(line => line.Replace("  effect: ", "", StringComparison.Ordinal).Replace("  effect ", "", StringComparison.Ordinal)
-            .Replace(": +filesystem", "", StringComparison.Ordinal).Replace(" through methods they call or in members the compiler wrote; --json lists them", "", StringComparison.Ordinal))));
+            .Replace(": +filesystem", "", StringComparison.Ordinal).Replace(" in members the compiler wrote or methods that did not change themselves; --json lists them", "", StringComparison.Ordinal))));
     }
 
     // The source lists 1.0.0, 2.0.0, a hidden 2.1.0 and a prerelease of 3.0.0.

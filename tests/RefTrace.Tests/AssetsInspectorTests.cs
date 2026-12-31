@@ -17,7 +17,7 @@ public sealed class AssetsInspectorTests
         Assert.HasCount(3, graph.Edges);
         var project = graph.Nodes.Single(n => n.Id == "App.Core");
         Assert.AreEqual("project", project.Kind);
-        Assert.AreEqual("../App.Core/App.Core.csproj", project.ProjectPath);
+        Assert.AreEqual(Path.GetFullPath("../App.Core/App.Core.csproj", Path.GetDirectoryName(Path.GetFullPath(graph.ProjectPath))!), project.ProjectPath);
         var alpha = graph.Nodes.Single(n => n.Id == "Alpha");
         Assert.AreEqual("2.0.0", alpha.Version);
         CollectionAssert.AreEqual(new[] { "ref/net10.0/Alpha.dll" }, alpha.CompileAssets.ToArray());

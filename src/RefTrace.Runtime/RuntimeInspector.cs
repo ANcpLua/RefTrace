@@ -85,6 +85,7 @@ public static class RuntimeInspector
             source.Clr.LoaderAssemblyUnload += e => builder.Assembly(e.ClrInstanceID, e.AssemblyID, e.AppDomainID,
                 e.FullyQualifiedAssemblyName, rundown: false, unloaded: true);
             source.Clr.LoaderModuleLoad += e => builder.Module(e.ClrInstanceID, e.AssemblyID, e.ModuleID, e.ModuleILPath, e.ModuleNativePath);
+            source.Clr.LoaderModuleUnload += e => builder.Module(e.ClrInstanceID, e.AssemblyID, e.ModuleID, e.ModuleILPath, e.ModuleNativePath);
             var rundown = new ClrRundownTraceEventParser(source);
             rundown.LoaderAssemblyDCStart += e => builder.Assembly(e.ClrInstanceID, e.AssemblyID, e.AppDomainID,
                 e.FullyQualifiedAssemblyName, rundown: true);

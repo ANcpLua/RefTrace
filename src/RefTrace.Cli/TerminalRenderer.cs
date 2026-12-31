@@ -72,7 +72,7 @@ internal static class TerminalRenderer
                     .BorderColor(policy.Passed ? Color.Green : Color.Red));
                 foreach (var violation in policy.Violations)
                 {
-                    console.Write(Text($"Rule: {violation.Pattern}"));
+                    console.Write(Text($"Rule: {violation.Pattern}{(violation.Target is null ? "" : $" ({violation.Target})")}"));
                     console.WriteLine();
                     Path(console, violation.Path);
                 }

@@ -196,6 +196,16 @@ namespace RefTrace.Tests
         }
 
         [TestMethod]
+        public void Shapes_ADatabaseContextAndAnHttpClientInASingleton_AreCaptive()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.CapturingCache");
+
+            Assert.AreSequenceEqual(
+                ["scoped RefTrace.AuditFixtures.Shapes.CapturedContext", "transient RefTrace.AuditFixtures.Shapes.ICapturedClient"],
+                report.CaptiveDependencies.Select(c => $"{c.CapturedLifetime} {c.CapturedService}").Order(StringComparer.Ordinal));
+        }
+
+        [TestMethod]
         public void Shapes_TypesThatTheFrameworkCreatesAndCalls_AreReachable()
         {
             var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Framework*");
@@ -766,7 +776,27 @@ namespace RefTrace.AuditFixtures.Shapes
         public static (Type, Type) AddKeyedScoped<TService, TImpl>(object key) => (typeof(TService), typeof(TImpl));
         public static Type AddScoped<TService>(Func<object, TService> factory) => typeof(TService);
         public static Type AddSingletonCacheEntry<T>() => typeof(T);
+        public static Type AddDbContext<TContext>() => typeof(TContext);
+        public static (Type, Type) AddHttpClient<TClient, TImpl>() => (typeof(TClient), typeof(TImpl));
         public static int LogType(Type t) => t.Name.Length;
+    }
+
+    public sealed class CapturedContext;
+
+    public interface ICapturedClient;
+
+    public sealed class CapturedClient : ICapturedClient;
+
+    // Lives as long as the program, and with it one database context and one HTTP client.
+    public sealed class CapturingCache(CapturedContext context, ICapturedClient client)
+    {
+        public (object, object) Held { get; } = (context, client);
+    }
+
+    public static class CapturingBootstrapper
+    {
+        public static (Type, (Type, Type), Type) Register()
+            => (DiAuditContainer.AddDbContext<CapturedContext>(), DiAuditContainer.AddHttpClient<ICapturedClient, CapturedClient>(), DiAuditContainer.AddSingleton<CapturingCache>());
     }
 
     public interface IDiAuditKeyedDep

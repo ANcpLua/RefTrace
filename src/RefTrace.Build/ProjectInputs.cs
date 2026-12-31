@@ -33,13 +33,18 @@ public static partial class ProjectInputs
         return files.Order(StringComparer.Ordinal).ToArray();
     }
 
-    // Every project of a solution or directory; a project or a restored assets file stands for itself. A directory with
-    // one solution means that solution, as in `ref warnings`.
-    public static IReadOnlyList<string> FindInputs(string input)
+    // A directory with one solution means that solution, as in `ref warnings`.
+    public static string ResolveInput(string input)
     {
         var path = Path.GetFullPath(input);
-        if (Directory.Exists(path) && new[] { "*.slnx", "*.sln" }.Select(pattern => Directory.GetFiles(path, pattern)).FirstOrDefault(files => files.Length != 0) is [var solution])
-            path = solution;
+        return Directory.Exists(path) && new[] { "*.slnx", "*.sln" }.Select(pattern => Directory.GetFiles(path, pattern)).FirstOrDefault(files => files.Length != 0) is [var solution]
+            ? solution : path;
+    }
+
+    // Every project of a solution or directory; a project or a restored assets file stands for itself.
+    public static IReadOnlyList<string> FindInputs(string input)
+    {
+        var path = ResolveInput(input);
         var isAssets = !SolutionFolder.IsProject(path) && !SolutionFolder.IsSolution(path) && !Directory.Exists(path);
         if (!Path.Exists(path)) throw new InspectionException(isAssets ? "file-not-found" : "path-not-found",
             "No project, folder or assets file has this path. To ask for a package: ref why <package> [<project>].", path);
@@ -94,7 +99,7 @@ public static partial class ProjectInputs
 
     // dotnet restore has nothing to do for packages.config, so the advice to run it would lead nowhere.
     internal static InspectionException Unrestored(string project, string assets, string advice)
-        => File.Exists(Path.Combine(Path.GetDirectoryName(project)!, "packages.config"))
+        => File.Exists(Path.Combine(Path.GetDirectoryName(project)!, "packages.config")) && !File.ReadAllText(project).Contains("Sdk=", StringComparison.Ordinal)
             ? new("unsupported-project", $"{Path.GetFileName(project)} uses packages.config, which ref does not read.", project)
             : new("restore-required", advice, assets);
 
@@ -113,9 +118,10 @@ public static partial class ProjectInputs
         if (installed.ExitCode != 0 || entries.Length == 0) throw new InspectionException("sdk-unavailable", "The selected SDK could not be located in dotnet --list-sdks.", directory);
         if (entries.Length != 1) throw new InspectionException("ambiguous-sdk", "More than one installation matches the selected SDK. Supply its directory explicitly.", directory, entries);
         var entry = entries[0];
+        directory = PathSpelling.RealPath(directory);
         var (globalJson, asked, policy) = SolutionFolder.GlobalJson(directory);
         var reason = globalJson is null ? "No global.json here or above: dotnet takes the newest installed SDK."
-            : Path.GetFullPath(globalJson, directory) + (asked is null ? " names no SDK version: dotnet takes the newest installed SDK."
+            : Path.GetFullPath(globalJson, directory) + (asked is null ? " names no SDK version, or is no valid JSON, so dotnet takes the newest installed SDK."
                 : $" asks for {asked}{(policy is null ? "" : ", rollForward " + policy)}.");
         return (Path.Combine(entry[prefix.Length..^1], version.Output.Trim()), reason);
     }

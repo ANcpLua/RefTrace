@@ -64,6 +64,16 @@ public sealed class AotPublishInspectorTests(TestContext context)
         Assert.IsFalse(Directory.Exists(output));
     }
 
+    // The linker and most errors of the Native AOT targets have no code, and MSB3073 says only that a command failed.
+    [TestMethod]
+    [DataRow("Aot.targets(1,1): error : Cross-OS native compilation is not supported.", "log Aot.targets(1,1): error : Cross-OS native compilation is not supported.")]
+    [DataRow("ld: library 'z' not found\nA.targets(2,2): error MSB3073: The command clang exited with code 1.",
+        "error A.targets(2,2): error MSB3073: The command clang exited with code 1.\nlog ld: library 'z' not found")]
+    [DataRow("A.cs(1,1): error CS0103: The name 'x' does not exist.\nBuild FAILED.", "error A.cs(1,1): error CS0103: The name 'x' does not exist.")]
+    public void WithReason_EndsWithTheLogWhereNoDiagnosticSaysWhy(string log, string expected)
+        => Assert.AreEqual(expected, string.Join('\n', AotPublishInspector.WithReason(AotPublishInspector.ParseDiagnostics(log), log)
+            .Select(diagnostic => $"{diagnostic.Severity} {diagnostic.Text}")));
+
     [TestMethod]
     [DataRow("success", 0, "succeeded")]
     [DataRow("failure", 7, "failed")]

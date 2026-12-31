@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.CommandLine.Parsing;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using RefTrace.Core;
 using RefTrace.Runtime;
 using RefTrace.Metadata;
@@ -29,7 +30,7 @@ public static partial class CliApplication
         root.Options.Add(plain);
 
         // ref review's collector calls it with an index it has downloaded. A person who types it means ref outdated.
-        var versions = new Command("versions", "Compare the versions in a saved NuGet index.") { Hidden = true };
+        var versions = new Command("versions", "Compare the versions in a saved NuGet index.");
         var indexFile = new Argument<string>("index") { Description = "Local NuGet flat-container index JSON." };
         var currentVersion = new Option<string>("--current") { Required = true, Description = "Currently selected package version." };
         var versionsPrerelease = new Option<bool>("--prerelease") { Description = "Compare a stable current version with prereleases too." };
@@ -88,14 +89,16 @@ public static partial class CliApplication
         var (why, whyProject, whyTarget) = GraphCommand("why", "Explain a dependency.", dependency, everyProject: true);
         why.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "why", async () =>
         {
-            var name = parse.GetValue(dependency)!;
-            var (graphs, unread) = await ReadGraphsAsync(parse.GetValue(whyProject)!, parse.GetValue(whyTarget), needsAll: false, token).ConfigureAwait(false);
-            var answers = graphs.Select(graph => new WhyReport(graph.SourcePath, graph.Target, GraphQueries.Explain(graph, name), graph.ProjectPath)).ToArray();
+            // The paths show ID/version, and that is what people paste.
+            var name = parse.GetValue(dependency)!.Split('/')[0];
+            var input = ProjectInputs.ResolveInput(parse.GetValue(whyProject)!);
+            var (graphs, unread) = await ReadGraphsAsync(input, parse.GetValue(whyTarget), needsAll: false, token).ConfigureAwait(false);
+            var answers = graphs.Select(graph => new WhyReport(graph.SourcePath, graph.Target, GraphQueries.Explain(graph, IdOf(name, graph)), graph.ProjectPath)).ToArray();
             // net11.0/osx-arm64 repeats net11.0, so a runtime identifier has a word of its own only where it alone has the package.
             var reports = answers.Where(answer => !answer.Target.Contains('/') || !answers.Any(framework => framework.Project == answer.Project
                 && framework.Target == answer.Target.Split('/')[0] && (framework.Trace.Found || !answer.Trace.Found))).ToArray();
             var report = (reports.FirstOrDefault(answer => answer.Trace.Found) ?? reports[0]) with { Project = null };
-            if (reports.Length + unread.Count > 1) report = report with { Reports = reports, UnreadProjects = unread };
+            if (reports.Length + unread.Count > 1 || IsSolution(input)) report = report with { Input = input, Reports = reports, UnreadProjects = unread };
             if (!report.Trace.Found) report = report with { Hint = Similar(graphs.SelectMany(graph => graph.Nodes), name) };
             return (report, report.Trace.Found ? 0 : unread.Count == 0 ? 1 : 2, RenderWhy(report));
         }, output, error, parse.GetValue(plain), token));
@@ -116,32 +119,35 @@ public static partial class CliApplication
         check.Options.Add(projects);
         check.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "check", async () =>
         {
-            var (input, packageRules, projectRules) = (parse.GetValue(checkProject)!, parse.GetValue(packages) ?? [], parse.GetValue(projects) ?? []);
-            // No package ID holds any of these, so a check with such a rule passes whatever it reads.
-            if (packageRules.FirstOrDefault(rule => rule.IndexOfAny([',', ';', '/', ' ']) >= 0) is { } list)
-                throw new InspectionException("invalid-argument", $"'{list}' can match no package ID. Repeat --forbid-package for each pattern.");
+            var (input, packageRules, projectRules) = (ProjectInputs.ResolveInput(parse.GetValue(checkProject)!), parse.GetValue(packages) ?? [], parse.GetValue(projects) ?? []);
+            // A check with a rule that nothing can match passes whatever it reads: A,B or, with an empty variable, `$RULE --json`.
+            foreach (var (option, rule) in packageRules.Where(rule => !PackagePattern().IsMatch(rule)).Select(rule => ("--forbid-package", rule))
+                         .Concat(projectRules.Where(rule => rule.StartsWith('-')).Select(rule => ("--forbid-project", rule))))
+                throw new InspectionException("invalid-argument", $"'{rule}' can match nothing. Write one pattern behind each {option}.");
             var (graphs, _) = await ReadGraphsAsync(input, parse.GetValue(checkTarget), needsAll: true, token).ConfigureAwait(false);
-            var reports = graphs.Select(graph => GraphQueries.Check(graph, [.. packageRules], [.. projectRules], OperatingSystem.IsWindows()) switch
+            var reports = graphs.Select(graph => GraphQueries.Check(graph, [.. packageRules], [.. projectRules], !OperatingSystem.IsLinux()) switch
             {
                 Ward.Ok<PolicyReport> ok => ok.Value,
                 Ward.Error<PolicyFailure> failure => throw new InspectionException(failure.Reason.Code, failure.Reason.Message, graph.ProjectPath),
             }).ToArray();
             // Frameworks of one project mostly share a violation, which is listed once.
-            var report = reports is [var one] ? one : new PolicyReport(Path.GetFullPath(input), string.Join(", ", reports.Select(r => r.Target).Distinct(StringComparer.Ordinal)),
-                reports.All(r => r.Passed), [.. reports.SelectMany(r => r.Violations).DistinctBy(v => (v.Pattern, v.Dependency.Id, RenderPath(v.Path)))],
+            var report = reports is [var one] && !IsSolution(input) ? one : new PolicyReport(input, Joined(reports.Select(r => r.Target)), reports.All(r => r.Passed),
+                [.. reports.SelectMany(r => r.Violations.Select(v => (r.Target, Violation: v))).GroupBy(v => (v.Violation.Pattern, v.Violation.Dependency.Id, RenderPath(v.Violation.Path)))
+                    .Select(same => same.First().Violation with { Target = Joined(same.Select(v => v.Target)) })],
                 [.. reports.SelectMany(r => r.UnresolvedDependencies).Distinct(StringComparer.OrdinalIgnoreCase)]);
+            static string Joined(IEnumerable<string> targets) => string.Join(", ", targets.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
             if (report.Passed)
             {
                 string Count(string kind, string noun) => CliText.Plural(graphs.SelectMany(graph => graph.Nodes).Where(node => node.Kind == kind)
                     .Select(node => node.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count(), noun);
-                string?[] looked = [packageRules.Length == 0 ? null : Count("package", "package"), projectRules.Length == 0 ? null : Count("project", "project reference")];
-                report = report with { Summary = $"none of {string.Join(" and ", looked.OfType<string>())} in {CliText.Plural(graphs.Select(graph => graph.ProjectPath).Distinct(StringComparer.Ordinal).Count(), "project")}"
+                string?[] looked = [packageRules.Length == 0 ? null : Count("package", "package"), projectRules.Length == 0 ? null : Count("project", "restored project reference")];
+                report = report with { Summary = $"none of {string.Join(" and ", looked.OfType<string>())} in {Projects(graphs.Select(graph => graph.ProjectPath).Distinct(StringComparer.Ordinal).Count(), input)}"
                     + $" matches {string.Join(" or ", [.. packageRules, .. projectRules])}" };
             }
             return (report, report.Passed ? 0 : 1, report.Passed
                 ? $"PASS: {report.Summary}."
-                : string.Join(Environment.NewLine, report.Violations.Select(v =>
-                    $"FAIL: {v.Dependency.Kind} {v.Dependency.Id}/{v.Dependency.Version} matches '{v.Pattern}'.{Environment.NewLine}  {RenderPath(v.Path)}")));
+                : string.Join(Environment.NewLine, report.Violations.GroupBy(v => $"FAIL: {v.Dependency.Kind} {v.Dependency.Id}/{v.Dependency.Version} matches '{v.Pattern}'.", StringComparer.Ordinal)
+                    .SelectMany(same => same.Select(v => $"  {RenderPath(v.Path)}{(v.Target is null ? "" : $" ({v.Target})")}").Prepend(same.Key))));
         }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(check);
 
@@ -211,6 +217,7 @@ public static partial class CliApplication
                 if (parse.GetValue(json)) WriteJson(output, "aot-publish", report);
                 else if (parse.GetValue(plain))
                     await output.WriteLineAsync(string.Join(Environment.NewLine, report.Diagnostics.Take(40).Select(diagnostic => diagnostic.Text)
+                        .Concat(report.Diagnostics.Count > 40 ? [$"These are the first 40 of {report.Diagnostics.Count} diagnostics; --json has all."] : [])
                         .Append($"Publish: {report.Outcome}; exit code: {report.ExitCode}; log: {report.LogPath}")).AsMemory(), token).ConfigureAwait(false);
                 else TerminalRenderer.Render("aot-publish", report, output);
                 return report.Outcome switch { "succeeded" => 0, "failed" => 1, _ => 2 };
@@ -432,19 +439,24 @@ public static partial class CliApplication
         // --framework leaves out the projects that are not for it, unless that would be all of them.
         var unread = errors.OfType<ErrorReport>().Where(error => read.Length == 0 || error.Code != "target-not-found").ToArray();
         if (read.Length == 0 || (needsAll && unread.Length != 0))
-            throw new InspectionException(unread[0].Code, string.Join(Environment.NewLine, UnreadLines(unread))
+            throw new InspectionException(unread[0].Code, string.Join(Environment.NewLine, UnreadLines(unread, input))
                 + (unread[0].Code == "restore-required" ? Environment.NewLine + "Restore each by its path, or name a solution or project without it." : ""),
                 Path.GetFullPath(input), unread.SelectMany(error => error.Candidates ?? []).Distinct(StringComparer.Ordinal).ToArray() is { Length: > 0 } targets ? targets : null);
         return (read, unread);
     }
 
+    // The ID of a project is its package ID, such as ANcpLua.Ward for Ward.Analyzers.csproj, and people know it by its file.
+    private static string IdOf(string name, DependencyGraph graph)
+        => graph.Nodes.Any(node => node.Id.Equals(name, StringComparison.OrdinalIgnoreCase)) ? name
+            : graph.Nodes.FirstOrDefault(node => node.Kind == "project" && name.Equals(Path.GetFileNameWithoutExtension(node.ProjectPath), StringComparison.OrdinalIgnoreCase))?.Id ?? name;
+
     // Part of a name, such as Swashbuckle for Swashbuckle.AspNetCore, finds nothing, which reads like "we don't use it".
     private static string? Similar(IEnumerable<DependencyNode> nodes, string name)
     {
-        var similar = nodes.Where(node => node.Kind != "root" && node.Id.Contains(name, StringComparison.OrdinalIgnoreCase)).Select(node => node.Id)
+        var similar = nodes.Where(node => node.Kind != "root" && node.Id.Contains(name.Trim('*', '?'), StringComparison.OrdinalIgnoreCase)).Select(node => node.Id)
             .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
         return similar.Length == 0 || similar.Contains(name, StringComparer.OrdinalIgnoreCase) ? null
-            : $"Nothing is called {name}. Similar: {string.Join(", ", similar.Take(5))}";
+            : $"Nothing is called {name}. Similar: {string.Join(", ", similar.Take(5))}{(similar.Length > 5 ? $" and {similar.Length - 5} more" : "")}";
     }
 
     private static async Task<int> ExecuteAsync<T>(bool json, string kind, Func<Task<(T Data, int ExitCode, string Text)>> operation,
@@ -571,14 +583,24 @@ public static partial class CliApplication
         var missing = projects.SelectMany(project => project.Any(report => report.Trace.Found)
             ? project.Where(report => !report.Trace.Found).Select(WhyHeading) : [Path.GetFileNameWithoutExtension(project.Key!)]).ToArray();
         if (why.Hint is not null) yield return why.Hint;
-        else if (!why.Trace.Found) yield return $"No dependency path to '{why.Trace.Dependency}' in {(projects.Length == 0 ? why.Target : CliText.Plural(projects.Length, "project"))}.";
+        else if (!why.Trace.Found) yield return $"No dependency path to '{why.Trace.Dependency}' in {(why.Input is null ? why.Target : Projects(projects.Length, why.Input))}.";
         else if (missing.Length != 0) yield return "Not in: " + string.Join(", ", missing);
-        foreach (var line in UnreadLines(why.UnreadProjects ?? [])) yield return line;
+        foreach (var line in UnreadLines(why.UnreadProjects ?? [], why.Input ?? "")) yield return line;
     }
 
-    private static IEnumerable<string> UnreadLines(IReadOnlyList<ErrorReport> unread)
+    // "18 projects of Shop.slnx": one that the solution doesn't list was not read, and the answer is not about it.
+    private static string Projects(int count, string input) => CliText.Plural(count, "project") + (IsSolution(input) ? " of " + Path.GetFileName(input) : "");
+
+    private static bool IsSolution(string input) => Path.GetExtension(input).StartsWith(".sln", StringComparison.OrdinalIgnoreCase);
+
+    // By their paths from the solution or directory: two projects can have one name, and dotnet restore takes a path.
+    private static IEnumerable<string> UnreadLines(IReadOnlyList<ErrorReport> unread, string input)
         => unread.GroupBy(error => error.Code == "restore-required" ? "" : $" ({CliText.OneLine(error.Message)})", StringComparer.Ordinal)
-            .Select(group => $"Not {(group.Key.Length == 0 ? "restored" : "read")}: {string.Join(", ", group.Select(error => Path.GetFileNameWithoutExtension(error.Input)))}{group.Key}");
+            .Select(group => $"Not {(group.Key.Length == 0 ? "restored" : "read")}: {string.Join(", ", group.Select(error => Path.GetRelativePath(IsSolution(input) ? Path.GetDirectoryName(input)! : input, error.Input!)))}{group.Key}");
+
+    // A package ID with wildcards.
+    [GeneratedRegex(@"^[\w*?][\w.*?-]*$", RegexOptions.CultureInvariant)]
+    private static partial Regex PackagePattern();
 
     internal static string DescribeProcess(DiagnosticProcess process)
         => string.IsNullOrEmpty(process.EntryAssembly) || process.EntryAssembly == process.Name ? process.Name : $"{process.Name} {process.EntryAssembly}";

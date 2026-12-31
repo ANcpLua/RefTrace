@@ -112,6 +112,7 @@ public static partial class AotPublishInspector
         var diagnostics = ParseDiagnostics(text);
         if (outcome == "succeeded" && diagnostics.Any(d => d.Severity.Equals("error", StringComparison.OrdinalIgnoreCase)))
             outcome = "failed";
+        if (outcome == "failed") diagnostics = WithReason(diagnostics, text);
         return new(project, rid, "Release", workingDirectory, dotnet, arguments, output, log,
             process.ExitCode, outcome, diagnostics,
             ["This command executed the project's restore, build and publish targets.",
@@ -163,6 +164,13 @@ public static partial class AotPublishInspector
         }
         catch (JsonException) { return new(phase, false, new Dictionary<string, string>(), "MSBuild evaluation output was not valid JSON."); }
     }
+
+    // The linker and most errors of the Native AOT targets have no code, and MSB3073 says only that a command failed. Then
+    // the end of the log is the reason.
+    public static IReadOnlyList<PublishDiagnostic> WithReason(IReadOnlyList<PublishDiagnostic> diagnostics, string log)
+        => diagnostics.Any(static one => one.Severity.Equals("error", StringComparison.OrdinalIgnoreCase) && one.Code != "MSB3073") ? diagnostics
+            : [.. diagnostics, .. SolutionFolder.LastLines(log, 15).Split('\n').Select(static line => line.Trim())
+                .Where(line => diagnostics.All(one => one.Text != line)).Select(static line => new PublishDiagnostic("log", "", line))];
 
     public static IReadOnlyList<PublishDiagnostic> ParseDiagnostics(string text)
         => text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)

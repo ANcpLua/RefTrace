@@ -182,10 +182,10 @@ public sealed class CliTests(TestContext context)
         var path = AssetsFile();
 
         // Option values starting with `-` / `--` remain valid.
-        var optionValue = await RunAsync("check", path, "--forbid-package", "--literal", "--json");
+        var optionValue = await RunAsync("packages", path, "--package", "--literal", "--json");
         Assert.AreEqual(0, optionValue.Exit, optionValue.Output + optionValue.Error);
-        using var checkJson = JsonDocument.Parse(optionValue.Output);
-        Assert.AreEqual("check", checkJson.RootElement.GetProperty("kind").GetString());
+        using var packagesJson = JsonDocument.Parse(optionValue.Output);
+        Assert.AreEqual("packages", packagesJson.RootElement.GetProperty("kind").GetString());
 
         // A positional token starting with `--` after `--` reaches the command instead of failing option validation.
         var whyLiteral = await RunAsync("why", "--json", "--", "--literal", path);
@@ -195,7 +195,7 @@ public sealed class CliTests(TestContext context)
         Assert.AreEqual("--literal", whyJson.RootElement.GetProperty("data").GetProperty("trace").GetProperty("dependency").GetString());
 
         // The same `--literal` text as an option value before `--` and as a positional path after `--` must not collide.
-        var sameTokenBothSides = await RunAsync("check", "--forbid-package", "--literal", "--json", "--", "--literal");
+        var sameTokenBothSides = await RunAsync("packages", "--package", "--literal", "--json", "--", "--literal");
         Assert.AreEqual(2, sameTokenBothSides.Exit);
         using var missingJson = JsonDocument.Parse(sameTokenBothSides.Output);
         Assert.AreEqual("file-not-found", missingJson.RootElement.GetProperty("data").GetProperty("code").GetString());
@@ -253,6 +253,17 @@ public sealed class CliTests(TestContext context)
         var commands = overview.Where(line => line.StartsWith("  ", StringComparison.Ordinal)).Select(line => line.Trim().Split(' ')[0]);
         Assert.AreSequenceEqual(CliHelp.Questions.Select(question => question.Command), commands);
         Assert.IsLessThanOrEqualTo(90, overview.Max(line => line.Length));
+    }
+
+    // It reads a saved NuGet index for scripts, so the overview leaves it out.
+    [TestMethod]
+    public async Task Help_OfACommandThatTheOverviewLeavesOut_IsStillThere()
+    {
+        var overview = await RunAsync("help");
+        var details = await RunAsync("help", "versions");
+
+        Assert.DoesNotContain("  versions ", overview.Output);
+        Assert.Contains("ref versions <index> [options]", details.Output);
     }
 
     [TestMethod]
@@ -451,8 +462,9 @@ public sealed class CliTests(TestContext context)
     [TestMethod]
     [DataRow("""{"sdk":{"version":"11.0.100","rollForward":"latestMajor"}}""", "asks for 11.0.100, rollForward latestMajor.")]
     [DataRow("""{"sdk":{"version":"11.0.100","rollForward":"latestMajor"}}""", "asks for 11.0.100, rollForward latestMajor.", "--plain")]
-    [DataRow("""{"test":{"runner":"Microsoft.Testing.Platform"}}""", "names no SDK version: dotnet takes the newest installed SDK.")]
-    [DataRow("""{"sdk":{"version":"11.0.100",""", "names no SDK version: dotnet takes the newest installed SDK.")]
+    [DataRow("""{"sdk":{"version":"11.0.100"} /* text */}""", "asks for 11.0.100.")]
+    [DataRow("""{"test":{"runner":"Microsoft.Testing.Platform"}}""", "names no SDK version, or is no valid JSON, so dotnet takes the newest installed SDK.")]
+    [DataRow("""{"sdk":{"version":"11.0.100",}}""", "names no SDK version, or is no valid JSON, so dotnet takes the newest installed SDK.")]
     public async Task Sdk_SaysWhatTheGlobalJsonAboveTheFolderAsksFor(string globalJson, string reason, params string[] options)
     {
         var path = Path.Combine(context.TestTempDirectory!, "global.json");

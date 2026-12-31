@@ -582,8 +582,9 @@ internal static partial class DiffRunner
         psi.ArgumentList.Add("--no-color");
         psi.ArgumentList.Add("--no-ext-diff");
         psi.ArgumentList.Add("--");
-        psi.ArgumentList.Add(oldPath);
-        psi.ArgumentList.Add(newPath);
+        // With backslashes git puts each path in quotes and doubles them.
+        psi.ArgumentList.Add(oldPath.Replace(Path.DirectorySeparatorChar, '/'));
+        psi.ArgumentList.Add(newPath.Replace(Path.DirectorySeparatorChar, '/'));
 
         using var process = Process.Start(psi)
             ?? throw new InspectionException("tool-unavailable", "Could not start git for non-.NET diff.");
@@ -674,7 +675,7 @@ internal static partial class DiffText
                 if (!eff.Lost.IsEmpty) deltas.Add($"-{string.Join(",", eff.Lost)}");
                 lines.Add($"  effect {eff.Change} {shorten(eff.Signature)}: {string.Join(' ', deltas)}");
             }
-            if (own.Length < asm.EffectChanges.Length) lines.Add($"  effect: {asm.EffectChanges.Length - own.Length} more through methods they call or in members the compiler wrote; --json lists them");
+            if (own.Length < asm.EffectChanges.Length) lines.Add($"  effect: {asm.EffectChanges.Length - own.Length} more in members the compiler wrote or methods that did not change themselves; --json lists them");
             foreach (var shape in asm.ShapeChanges)
                 lines.Add($"  shape {shape.Kind} {shape.Change}: {shorten(shape.Name)}");
             foreach (var layer in asm.LayerChanges)

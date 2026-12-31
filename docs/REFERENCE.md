@@ -68,9 +68,9 @@ disabled for redirected output and `NO_COLOR`. A terminal's width breaks long li
 has no width, so there each name, path and table row stays on one line. `--plain` gives compact unstyled text.
 Add `--json` to any command for structured output; it contains no presentation markup.
 `--plain` and `--json` are mutually exclusive. Quote wildcard patterns so the shell
-passes them to RefTrace. Package/project library IDs match case-insensitively; recorded
-project paths are compared by their real on-disk path (resolving symlinks and the file
-system's case sensitivity). `--type` takes a type's own name, `Scaffold` or `List`, or its full
+passes them to RefTrace. Package and project library IDs match case-insensitively. A project
+is also found by the name of its file and, in `--forbid-project`, by its full path, with the
+case of the file system: its ID is the package ID, such as `ANcpLua.Ward` for `Ward.Analyzers.csproj`. `--type` takes a type's own name, `Scaffold` or `List`, or its full
 metadata name, with `+` for nesting and a backtick followed by the generic parameter count:
 `Ward.Cli.Scaffold`, ``System.Collections.Generic.List`1``. Case counts. A pattern with `*` or `?` is
 about the full name: `*Client*`, `Ward.*`. A `--type` that matches nothing ends with exit 2, because
@@ -102,12 +102,13 @@ Read it, check `ref version`, and discard it when done.
 runtime identifier records `net10.0/linux-x64` beside `net10.0`. `why` and `check` read that target too,
 and `why` shows it where it alone has the package, such as
 `runtime.linux-x64.Microsoft.DotNet.ILCompiler`. `assets` and `packages` read it only when `--framework`
-names it.
-In a solution or directory, `--framework` leaves out the projects that are not for it.
+names it. `--framework net10.0` means its runtime identifiers too in `why` and `check`, and leaves out
+the projects of a solution or directory that are not for it.
 
 `assets`, `packages`, `why` and `check` accept an optional project: project file, `.slnx` or
 `.sln` solution, directory, or explicit assets JSON. Omission means `.`. A directory with one
-`.slnx`, or with one `.sln` and no `.slnx`, means that solution. In any other, discovery
+`.slnx`, or with one `.sln` and no `.slnx`, means that solution, and an answer about it says so
+(`in 18 projects of Shop.slnx`), because a project that it doesn't list is not read. In any other, discovery
 excludes build outputs, version-control folders and symlinked subdirectories. `assets` and
 `packages` need a single project; several produce `ambiguous-project` with candidate paths.
 `why` and `check` read all of them, four at a time, and `review` includes all of them too.
@@ -115,20 +116,24 @@ MSBuild's evaluated `ProjectAssetsFile` is honored, and its recorded project ide
 the project. Missing or mismatched restore evidence requires the caller to restore the project. A
 multi-targeted project gets `ProjectAssetsFile` only from the props file that restore writes;
 before its first restore RefTrace names `project.assets.json` in `MSBuildProjectExtensionsPath`
-and returns `restore-required`. A project with a `packages.config` never gets this file, so without it
-such a project returns `unsupported-project`.
+and returns `restore-required`. A project in the old format with a `packages.config` never gets this file and
+returns `unsupported-project`.
+
+The restore leaves out a project reference with `ReferenceOutputAssembly="false"`, as analyzers and source
+generators are referenced, and so `why` and `check --forbid-project` don't see it.
 
 The `why` command takes the dependency first and shows one deterministic shortest path for each
 project that has it, including the root project. The other direct dependencies that lead to it
 stand below the path (`Also through:`), because removing the one shown would not remove the
 package. The last lines name the projects without it (`Not in:`) and those that gave no answer
-(`Not restored:`, or `Not read:` with the reason). It ends with exit 0 when a project has it, 1 when
+(`Not restored:`, or `Not read:` with the reason), with their paths. It ends with exit 0 when a project has it, 1 when
 none has it and all were read, and 2 when none has it and one could not be read. When nothing has
 the name but some IDs contain it, `why` and `packages --package` name up to five of them.
 `check` puts the violations of all projects into one report, a violation that several frameworks
-share once. A project that cannot be read ends it with exit 2 and is named, and a pass says what it
-looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A `--forbid-package` with a comma, a
-semicolon, a slash or a space is `invalid-argument`, because no package ID holds one.
+share once, with the targets that have it. A project that cannot be read ends it with exit 2 and is named, and a
+pass says what it looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A rule that nothing
+can match is `invalid-argument`, because it would pass whatever `check` reads: `A,B`, `ID@version`, or `--json`
+where the variable in `--forbid-package $RULE --json` was empty.
 
 Explicit `.slnx` or `.sln` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
 it does not scan the solution's directory. Paths resolve relative to the solution file,
@@ -269,9 +274,11 @@ What is reported although it can't happen:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
 constructors, types that ASP.NET Core or the host creates and calls (`UseMiddleware<T>`,
 `AddHostedService<T>`, `MapGrpcService<T>` and others, by name), test/initializer attributes and
-`--entry` globs; DI constructor cycles and captive dependencies (`Singleton` depending directly or transitively on `Scoped` or `Transient` services
-registered via `Add*`/`TryAdd*`); decorator and composite wrapper shapes (implements `T`, stores
-`T` or a collection of `T`, accepts it in a constructor, and delegates to `T` in IL); and string
+`--entry` globs; DI constructor cycles and captive dependencies (`Singleton` depending directly or
+transitively on `Scoped` or `Transient` services registered via `Add*`/`TryAdd*`; a hosted service is a
+singleton, a context of `AddDbContext<T>` scoped and a client of `AddHttpClient<T>` transient);
+decorator and composite wrapper shapes (implements `T`, stores `T` or a collection of `T`, accepts it
+in a constructor, and delegates to `T` in IL); and string
 literals (`ldstr`) passed to built-in feature-flag/configuration/`AppContext`/environment gates
 or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-cycle`,
 `unreachable`) enforces an exit-1 policy. Known limit: generic interface or base-class dispatch is
@@ -288,7 +295,9 @@ ReadyToRun is not treated as Native AOT.
 `aot publish` explicitly runs the project's restore/build/publish targets with Native AOT
 enabled and warnings as errors. It requires a dedicated output directory and records the
 selected SDK version, exact arguments, working directory, RID, UTC interval, exit code,
-compiler diagnostics, unique text log and binary log. Each run gets a new subdirectory
+compiler diagnostics, unique text log and binary log. The linker and most errors of the Native AOT
+targets have no code, so a failure without a coded reason ends with the last 15 lines of the log
+(`severity` is `log`). Each run gets a new subdirectory
 under `--output`, so older outputs cannot be mistaken for the latest audit. `--framework`
 selects the inner target of a multi-targeted project. The report also contains a labeled
 MSBuild property snapshot from evaluation before publish; targets may change values later.
@@ -1025,8 +1034,8 @@ does not establish AOT compatibility.
   compared by the hash of the file, as every file of the package is. Of the `.nuspec` the ID, the version, the
   description, the tags and the dependencies are compared, and any other change in it shows as another hash.
 * **Effects in `ref diff`:** The text names an effect only for a method that is new, gone or changed itself, and counts
-  the others, which came through a method they call or stand in a member that the compiler wrote, such as the setter of an
-  auto-property. `effectChanges` in the JSON has all of them, and so has the text when method bodies are not compared.
+  the others: members that the compiler wrote, such as the setter of an auto-property, and methods that did not change
+  themselves, because the effect came through a method they call or a field that changed. `effectChanges` in the JSON has all of them, and so has the text when method bodies are not compared.
 * **Directories in `ref diff`:** Two version directories of the NuGet cache (`~/.nuget/packages/serilog/4.3.0`) are compared as packages. Else each managed
   DLL and EXE that both directories have at the same path is compared, except satellite assemblies. `git diff
   --no-index` then compares both directories as a whole, so its part also lists files that only one of them has and

@@ -31,7 +31,11 @@ public sealed record DependencyTrace(string Dependency, bool Found, EquatableArr
 }
 
 [Ward.FunctionalCore]
-public sealed record PolicyViolation(string Pattern, DependencyNode Dependency, EquatableArray<DependencyNode> Path);
+public sealed record PolicyViolation(string Pattern, DependencyNode Dependency, EquatableArray<DependencyNode> Path)
+{
+    // The frameworks and runtime identifiers that have it, when more than one target was read.
+    public string? Target { get; init; }
+}
 
 [Ward.FunctionalCore]
 public sealed record PolicyReport(string SourcePath, string Target, bool Passed,

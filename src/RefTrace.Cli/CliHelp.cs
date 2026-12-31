@@ -85,7 +85,8 @@ internal static class CliHelp
         output.WriteLine();
         // A command without a question comes last, with the first line of its description.
         var questions = Questions.ToDictionary(static item => item.Command, static item => item.Question, StringComparer.Ordinal);
-        var rows = root.Subcommands.Where(static command => !command.Hidden)
+        // `versions` reads a saved NuGet index for scripts. To hide it would leave `ref help versions` empty.
+        var rows = root.Subcommands.Where(static command => command.Name != "versions")
             .OrderBy(command => Array.FindIndex(Questions, item => item.Command == command.Name) is var place && place < 0 ? int.MaxValue : place)
             .Select(command => (Label: string.Join(' ', command.Arguments.Select(ArgumentLabel).Prepend(command.Name)),
                 Description: questions.GetValueOrDefault(command.Name) ?? (command.Description ?? "").Split('\n')[0].TrimEnd())).ToArray();
