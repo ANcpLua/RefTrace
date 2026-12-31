@@ -91,6 +91,22 @@ internal static class MetadataOwners
         return false;
     }
 
+    // Written by a person or a source generator, and not made up by the compiler. The class around top-level statements
+    // carries [CompilerGenerated], and what it holds is written all the same.
+    public static bool IsWritten(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle, IReadOnlyDictionary<string, StateMachineOwner> stateMachines)
+        => LogicalDeclaredType(reader, names, handle, stateMachines) == names.Type(handle)
+           || reader.GetTypeDefinition(handle).GetMethods().Any(m => reader.StringComparer.Equals(reader.GetMethodDefinition(m).Name, "<Main>$"));
+
+    public static bool IsFromSourceGenerator(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle)
+    {
+        for (var current = handle; !current.IsNil; current = reader.GetTypeDefinition(current).GetDeclaringType())
+        {
+            if (reader.GetTypeDefinition(current).GetCustomAttributes()
+                .Any(a => names.Method(reader.GetCustomAttribute(a).Constructor).Type == "System.CodeDom.Compiler.GeneratedCodeAttribute")) return true;
+        }
+        return false;
+    }
+
     // Walks enclosing declaring types for compiler-generated nested types (state machines, closure display classes,
     // and nested helpers inside compiler-generated collection-expression types such as <>z__ReadOnlySingleElementList`1+Enumerator).
     // Returns null for top-level compiler infrastructure types (<Module>, <PrivateImplementationDetails>, EmbeddedAttribute, <>z__*).

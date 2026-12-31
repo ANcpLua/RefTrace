@@ -96,10 +96,11 @@ public sealed class ReflectionInspectorTests
             bytes.AddRange(opcode.OperandType == OperandType.InlineSwitch
                 ? [2, 0, 0, 0, 0x28, 0, 0, 0, 0x28, 0, 0, 0]
                 : Enumerable.Repeat((byte)0x28, length));
-            bytes.Add(0x2a);
-            using var image = SafetyPe.Create(bytes.ToArray());
+            // Type.GetType stands right behind the operand: a byte too few finds a call inside it, a byte too many misses this one.
+            bytes.AddRange([0x28, 1, 0, 0, 0x0a, 0x26, 0x2a]);
+            using var image = SafetyPe.Create(bytes.ToArray(), reflectionScope: "System.Runtime");
             var report = ReflectionInspector.Read(image, "operand.dll");
-            Assert.IsEmpty(report.Findings, $"Operand bytes of {opcode.Name} were interpreted as instructions.");
+            Assert.AreEqual("GetType", string.Join(", ", report.Findings.Select(f => f.TargetMember)), $"The operand of {opcode.Name} was not read with its own length.");
         }
     }
 

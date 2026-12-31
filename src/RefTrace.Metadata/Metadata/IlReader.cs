@@ -176,7 +176,7 @@ internal static class IlReader
     // br.s to blt.un.s, br to blt.un, leave and leave.s.
     private static bool IsBranch(int code) => code is >= 0x2b and <= 0x44 or 0xdd or 0xde;
 
-    private static IlOperandKind ClassifyOperand(int code) => code switch
+    public static IlOperandKind ClassifyOperand(int code) => code switch
     {
         0x27 or 0x28 or 0x6f or 0x73 or 0xfe06 or 0xfe07 => IlOperandKind.Method,
         >= 0x7b and <= 0x80 => IlOperandKind.Field,
@@ -206,4 +206,69 @@ internal static class IlReader
         if (start < 0 || count < 0 || count > bytes.Length - start)
             throw new BadImageFormatException("Truncated IL operand.");
     }
+
+    // What an instruction takes from the stack and leaves there. A call depends on its signature, and a jump, a prefix and
+    // what ends a block count as nothing.
+    public static (int Pops, int Pushes) StackEffect(ILOpCode code) => code switch
+    {
+        // Push 1, Pop 0
+        ILOpCode.Ldarg_0 or ILOpCode.Ldarg_1 or ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3 or ILOpCode.Ldarg or ILOpCode.Ldarg_s
+        or ILOpCode.Ldloc_0 or ILOpCode.Ldloc_1 or ILOpCode.Ldloc_2 or ILOpCode.Ldloc_3 or ILOpCode.Ldloc or ILOpCode.Ldloc_s
+        or ILOpCode.Ldstr or ILOpCode.Ldtoken
+        or ILOpCode.Ldarga or ILOpCode.Ldarga_s or ILOpCode.Ldloca or ILOpCode.Ldloca_s
+        or ILOpCode.Ldnull
+        or ILOpCode.Ldc_i4_m1 or ILOpCode.Ldc_i4_0 or ILOpCode.Ldc_i4_1 or ILOpCode.Ldc_i4_2
+        or ILOpCode.Ldc_i4_3 or ILOpCode.Ldc_i4_4 or ILOpCode.Ldc_i4_5 or ILOpCode.Ldc_i4_6
+        or ILOpCode.Ldc_i4_7 or ILOpCode.Ldc_i4_8 or ILOpCode.Ldc_i4_s or ILOpCode.Ldc_i4
+        or ILOpCode.Ldc_i8 or ILOpCode.Ldc_r4 or ILOpCode.Ldc_r8
+        or ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Ldftn or ILOpCode.Sizeof or ILOpCode.Arglist => (0, 1),
+
+        // Pop 1, Push 0
+        ILOpCode.Pop or ILOpCode.Starg or ILOpCode.Starg_s or ILOpCode.Stsfld or ILOpCode.Initobj
+        or ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3 or ILOpCode.Stloc or ILOpCode.Stloc_s => (1, 0),
+
+        ILOpCode.Dup => (1, 2),
+
+        // Pop 1, Push 1
+        ILOpCode.Ldfld or ILOpCode.Ldflda or ILOpCode.Ldlen or ILOpCode.Ldvirtftn
+        or ILOpCode.Ldind_i1 or ILOpCode.Ldind_u1 or ILOpCode.Ldind_i2 or ILOpCode.Ldind_u2
+        or ILOpCode.Ldind_i4 or ILOpCode.Ldind_u4 or ILOpCode.Ldind_i8 or ILOpCode.Ldind_i
+        or ILOpCode.Ldind_r4 or ILOpCode.Ldind_r8 or ILOpCode.Ldind_ref or ILOpCode.Ldobj
+        or ILOpCode.Conv_i1 or ILOpCode.Conv_i2 or ILOpCode.Conv_i4 or ILOpCode.Conv_i8
+        or ILOpCode.Conv_r4 or ILOpCode.Conv_r8 or ILOpCode.Conv_u4 or ILOpCode.Conv_u8
+        or ILOpCode.Conv_r_un or ILOpCode.Conv_i or ILOpCode.Conv_u or ILOpCode.Conv_u2 or ILOpCode.Conv_u1
+        or ILOpCode.Conv_ovf_i1 or ILOpCode.Conv_ovf_u1 or ILOpCode.Conv_ovf_i2 or ILOpCode.Conv_ovf_u2
+        or ILOpCode.Conv_ovf_i4 or ILOpCode.Conv_ovf_u4 or ILOpCode.Conv_ovf_i8 or ILOpCode.Conv_ovf_u8
+        or ILOpCode.Conv_ovf_i or ILOpCode.Conv_ovf_u
+        or ILOpCode.Conv_ovf_i1_un or ILOpCode.Conv_ovf_i2_un or ILOpCode.Conv_ovf_i4_un or ILOpCode.Conv_ovf_i8_un
+        or ILOpCode.Conv_ovf_u1_un or ILOpCode.Conv_ovf_u2_un or ILOpCode.Conv_ovf_u4_un or ILOpCode.Conv_ovf_u8_un
+        or ILOpCode.Conv_ovf_i_un or ILOpCode.Conv_ovf_u_un
+        or ILOpCode.Neg or ILOpCode.Not or ILOpCode.Box or ILOpCode.Unbox or ILOpCode.Unbox_any
+        or ILOpCode.Castclass or ILOpCode.Isinst or ILOpCode.Ckfinite or ILOpCode.Localloc
+        or ILOpCode.Mkrefany or ILOpCode.Refanytype or ILOpCode.Refanyval or ILOpCode.Newarr => (1, 1),
+
+        // Pop 2, Push 0
+        ILOpCode.Stfld or ILOpCode.Stobj or ILOpCode.Cpobj
+        or ILOpCode.Stind_ref or ILOpCode.Stind_i1 or ILOpCode.Stind_i2 or ILOpCode.Stind_i4
+        or ILOpCode.Stind_i8 or ILOpCode.Stind_r4 or ILOpCode.Stind_r8 or ILOpCode.Stind_i => (2, 0),
+
+        // Pop 2, Push 1
+        ILOpCode.Add or ILOpCode.Add_ovf or ILOpCode.Add_ovf_un
+        or ILOpCode.Sub or ILOpCode.Sub_ovf or ILOpCode.Sub_ovf_un
+        or ILOpCode.Mul or ILOpCode.Mul_ovf or ILOpCode.Mul_ovf_un
+        or ILOpCode.Div or ILOpCode.Div_un or ILOpCode.Rem or ILOpCode.Rem_un
+        or ILOpCode.And or ILOpCode.Or or ILOpCode.Xor or ILOpCode.Shl or ILOpCode.Shr or ILOpCode.Shr_un
+        or ILOpCode.Ceq or ILOpCode.Cgt or ILOpCode.Cgt_un or ILOpCode.Clt or ILOpCode.Clt_un
+        or ILOpCode.Ldelem or ILOpCode.Ldelema
+        or ILOpCode.Ldelem_i1 or ILOpCode.Ldelem_u1 or ILOpCode.Ldelem_i2 or ILOpCode.Ldelem_u2
+        or ILOpCode.Ldelem_i4 or ILOpCode.Ldelem_u4 or ILOpCode.Ldelem_i8 or ILOpCode.Ldelem_i
+        or ILOpCode.Ldelem_r4 or ILOpCode.Ldelem_r8 or ILOpCode.Ldelem_ref => (2, 1),
+
+        // Pop 3, Push 0
+        ILOpCode.Stelem or ILOpCode.Stelem_i or ILOpCode.Stelem_i1 or ILOpCode.Stelem_i2
+        or ILOpCode.Stelem_i4 or ILOpCode.Stelem_i8 or ILOpCode.Stelem_r4 or ILOpCode.Stelem_r8
+        or ILOpCode.Stelem_ref or ILOpCode.Cpblk or ILOpCode.Initblk => (3, 0),
+
+        _ => (0, 0)
+    };
 }

@@ -102,6 +102,7 @@ public sealed class CliTests(TestContext context)
     [DataRow("suppressions", "--nope")]
     [DataRow("unused", "--nope")]
     [DataRow("api", "--nope")]
+    [DataRow("diff", "--nope")]
     [DataRow("sdk", "--nope")]
     [DataRow("review", "--nope")]
     [DataRow("assembly", "--nope")]
@@ -242,7 +243,7 @@ public sealed class CliTests(TestContext context)
         Assert.Contains("Usage: ref <command>", result.Output);
         Assert.Contains("Details: ref help <command>", result.Output);
         Assert.DoesNotContain("RefTrace.Cli", result.Output);
-        Assert.IsLessThanOrEqualTo(31, result.Output.Split('\n').Length);
+        Assert.IsLessThanOrEqualTo(32, result.Output.Split('\n').Length);
     }
 
     [TestMethod]
@@ -274,6 +275,7 @@ public sealed class CliTests(TestContext context)
         var result = await RunAsync(command, "--json", "--plain");
         Assert.AreEqual(0, result.Exit);
         Assert.AreEqual("", result.Error);
+        Assert.Contains("Usage: ref <command>", result.Output);
         Assert.DoesNotContain("invalid-input", result.Output);
     }
 

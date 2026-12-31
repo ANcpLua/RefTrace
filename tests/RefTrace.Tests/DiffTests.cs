@@ -1,0 +1,501 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using RefTrace.Cli;
+using RefTrace.Core;
+using RefTrace.EffectsFixture;
+using RefTrace.Metadata;
+
+namespace RefTrace.Tests;
+
+[TestClass]
+public sealed class DiffTests(TestContext context)
+{
+    private static readonly string s_fixture = typeof(EffectsAttribute).Assembly.Location;
+
+    private static string OrdersPath(string version)
+    {
+        var configuration = Path.GetFileName(Path.GetDirectoryName(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar))!;
+        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "RefTrace.EffectsSinceFixture." + version, configuration, "RefTrace.EffectsSince.dll"));
+    }
+
+    private string TempDir()
+    {
+        var dir = Path.Combine(context.TestTempDirectory!, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static async Task<(int Exit, string Output, string Error)> RunWithInputAsync(
+        TestContext context,
+        string? stdinText,
+        bool interactive,
+        params string[] args)
+    {
+        await using var output = new StringWriter();
+        await using var error = new StringWriter();
+        using var input = new StringReader(stdinText ?? "");
+        var exit = await CliApplication.RunAsync(args, output, error, null, context.CancellationToken, null, input, interactive);
+        return (exit, output.ToString(), error.ToString());
+    }
+
+    [TestMethod]
+    public void Parse_TwoPathsWithTrailingText_IgnoresProseAndSatelliteFolderWords()
+    {
+        var root = TempDir();
+        var file1 = Path.Combine(root, "post.md");
+        var dir2 = Path.Combine(root, "clip-dir");
+        Directory.CreateDirectory(dir2);
+        File.WriteAllText(file1, "a");
+
+        var parsed = DiffInputParser.Parse($"{file1} {dir2} Routine,What it does");
+        CollectionAssert.AreEqual(new[] { Path.GetFullPath(file1), Path.GetFullPath(dir2) }, parsed.Paths.ToArray());
+        CollectionAssert.AreEqual(new[] { "Routine,What", "it", "does" }, parsed.IgnoredTokens.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("'{spaceFile1}' \"{spaceFile2}\"", 0, DisplayName = "quoted_single_and_double")]
+    [DataRow("{escaped1} {escaped2} extra", 1, DisplayName = "drag_drop_escaped_spaces")]
+    [DataRow("{spaceFile1} {spaceFile2} trailing", 1, DisplayName = "unquoted_paths_with_spaces")]
+    public void Parse_PathsWithSpaces_ResolvesBothFiles(string template, int expectedIgnored)
+    {
+        var root = TempDir();
+        var spaceDir = Path.Combine(root, "my folder");
+        var spaceFile1 = Path.Combine(spaceDir, "old build.dll");
+        var spaceFile2 = Path.Combine(spaceDir, "new build.dll");
+        Directory.CreateDirectory(spaceDir);
+        File.WriteAllText(spaceFile1, "1");
+        File.WriteAllText(spaceFile2, "2");
+
+        var raw = template
+            .Replace("{spaceFile1}", spaceFile1, StringComparison.Ordinal)
+            .Replace("{spaceFile2}", spaceFile2, StringComparison.Ordinal)
+            .Replace("{escaped1}", spaceFile1.Replace(" ", "\\ ", StringComparison.Ordinal), StringComparison.Ordinal)
+            .Replace("{escaped2}", spaceFile2.Replace(" ", "\\ ", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        var parsed = DiffInputParser.Parse(raw);
+        CollectionAssert.AreEqual(new[] { Path.GetFullPath(spaceFile1), Path.GetFullPath(spaceFile2) }, parsed.Paths.ToArray());
+        Assert.HasCount(expectedIgnored, parsed.IgnoredTokens, string.Join("|", parsed.IgnoredTokens));
+    }
+
+    [TestMethod]
+    [DataRow("{file1}, {file2};", 2, 0)]
+    [DataRow("{file1} ignored word", 1, 2)]
+    [DataRow("nope.dll still_nope.dll", 0, 2)]
+    [DataRow("{file1} {file1}", 2, 0)]
+    public void Parse_CountsResolvedAndIgnoredTokens(string template, int expectedPaths, int expectedIgnored)
+    {
+        var root = TempDir();
+        var file1 = Path.Combine(root, "post.md");
+        var file2 = Path.Combine(root, "other.md");
+        File.WriteAllText(file1, "a");
+        File.WriteAllText(file2, "b");
+
+        var raw = template
+            .Replace("{file1}", file1, StringComparison.Ordinal)
+            .Replace("{file2}", file2, StringComparison.Ordinal);
+
+        var parsed = DiffInputParser.Parse(raw);
+        Assert.HasCount(expectedPaths, parsed.Paths);
+        Assert.HasCount(expectedIgnored, parsed.IgnoredTokens, string.Join("|", parsed.IgnoredTokens));
+    }
+
+    [TestMethod]
+    [DataRow("Ns.Type.M(Microsoft.CodeAnalysis.IOperation)", "Ns.Type.M(IOperation)")]
+    [DataRow("Ns.Type.M(System.Collections.Generic.Dictionary<System.String, System.Int32>)", "Ns.Type.M(Dictionary<String, Int32>)")]
+    [DataRow("Ns.Type.M(System.Collections.Generic.IReadOnlyList`1)", "Ns.Type.M(IReadOnlyList`1)")]
+    [DataRow("Ns.Type.M()", "Ns.Type.M()")]
+    [DataRow("Ns.Type.M(<1>:!!0,System.Int32)", "Ns.Type.M`1(!!0,Int32)")]
+    [DataRow("Ns.Type.M(<2>:)", "Ns.Type.M`2()")]
+    public void ShortenParameters_StripsParameterNamespacesOnly(string input, string expected)
+        => Assert.AreEqual(expected, DiffText.ShortenParameters(input));
+
+    [TestMethod]
+    public void Parse_ExpandsTildeAgainstProvidedHome()
+    {
+        var fakeHome = TempDir();
+        var target = Path.Combine(fakeHome, "sample.dll");
+        File.WriteAllText(target, "x");
+        var parsed = DiffInputParser.Parse("~/sample.dll ~/sample.dll", homeDirectory: fakeHome);
+        Assert.HasCount(2, parsed.Paths);
+        Assert.AreEqual(Path.GetFullPath(target), parsed.Paths.AsSpan()[0]);
+    }
+
+    [TestMethod]
+    public async Task Interactive_SinglePasteWithBothPathsAndTrailingText_RunsDiff()
+    {
+        var root = TempDir();
+        var a = Path.Combine(root, "a.md");
+        var b = Path.Combine(root, "b.md");
+        await File.WriteAllTextAsync(a, "hello\n", context.CancellationToken);
+        await File.WriteAllTextAsync(b, "world\n", context.CancellationToken);
+
+        var result = await RunWithInputAsync(context, $"{a} {b} Routine,What it does\n", interactive: true, "diff", "--plain");
+        Assert.AreEqual(0, result.Exit, result.Error);
+        Assert.Contains("Paste old and new path: ", result.Error);
+        Assert.DoesNotContain("New path (old:", result.Error);
+        Assert.Contains($"Before: {Path.GetFullPath(a)}", result.Output);
+        Assert.Contains($"After:  {Path.GetFullPath(b)}", result.Output);
+        Assert.Contains("Ignored input: Routine,What it does", result.Output);
+        Assert.Contains("-hello", result.Output);
+        Assert.Contains("+world", result.Output);
+    }
+
+    [TestMethod]
+    public async Task Interactive_SinglePathInFirstPaste_PromptsForSecond()
+    {
+        var root = TempDir();
+        var a = Path.Combine(root, "a.md");
+        var b = Path.Combine(root, "b.md");
+        await File.WriteAllTextAsync(a, "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(b, "two\n", context.CancellationToken);
+
+        var result = await RunWithInputAsync(context, $"{a}\n{b}\n", interactive: true, "dif", "--plain");
+        Assert.AreEqual(0, result.Exit, result.Error);
+        Assert.Contains("New path (old:", result.Error);
+        Assert.Contains("-one", result.Output);
+        Assert.Contains("+two", result.Output);
+    }
+
+    [TestMethod]
+    public async Task NonInteractive_WithFewerThanTwoPaths_Exits2()
+    {
+        var missingBoth = await RunWithInputAsync(context, "", interactive: false, "diff", "--json");
+        Assert.AreEqual(2, missingBoth.Exit);
+        using var json = JsonDocument.Parse(missingBoth.Output);
+        Assert.AreEqual("error", json.RootElement.GetProperty("kind").GetString());
+
+        var missingSecond = await RunWithInputAsync(context, "", interactive: false, "dif", s_fixture, "--json");
+        Assert.AreEqual(2, missingSecond.Exit);
+    }
+
+    [TestMethod]
+    public async Task DifAlias_MatchesDiffOutputAndJsonContract()
+    {
+        var oldDll = OrdersPath("Old");
+        var newDll = OrdersPath("New");
+        var viaDiff = await Fixtures.RunCliAsync(context, "diff", oldDll, newDll, "--json");
+        var viaDif = await Fixtures.RunCliAsync(context, "dif", oldDll, newDll, "--json");
+        Assert.AreEqual(0, viaDiff.Exit, viaDiff.Error);
+        Assert.AreEqual(0, viaDif.Exit, viaDif.Error);
+        Assert.AreEqual(viaDiff.Output, viaDif.Output);
+
+        using var doc = JsonDocument.Parse(viaDiff.Output);
+        Assert.AreEqual(2, doc.RootElement.GetProperty("schemaVersion").GetInt32());
+        Assert.AreEqual("diff", doc.RootElement.GetProperty("kind").GetString());
+        var data = doc.RootElement.GetProperty("data");
+        Assert.AreEqual("assembly", data.GetProperty("mode").GetString());
+        Assert.AreEqual(DiffInspector.NormalizedIlStatus, data.GetProperty("methodBodyDiffStatus").GetString());
+        Assert.AreEqual(Path.GetFullPath(oldDll), data.GetProperty("before").GetProperty("path").GetString());
+        Assert.AreEqual(Path.GetFullPath(newDll), data.GetProperty("after").GetProperty("path").GetString());
+        Assert.IsTrue(data.GetProperty("before").TryGetProperty("isDebugBuild", out _));
+
+        var asm = data.GetProperty("assemblies")[0];
+        Assert.IsFalse(asm.GetProperty("identicalBytes").GetBoolean());
+        Assert.IsGreaterThan(0, asm.GetProperty("apiChanges").GetArrayLength());
+        var effectChanges = asm.GetProperty("effectChanges").EnumerateArray().ToArray();
+        Assert.IsGreaterThan(0, effectChanges.Length);
+        Assert.IsFalse(effectChanges.Any(e => (e.GetProperty("signature").GetString() ?? "").Contains("__Local.Log", StringComparison.Ordinal)),
+            "Identical file-local type across two builds must not show up as added/removed.");
+        Assert.AreEqual(JsonValueKind.Array, asm.GetProperty("addedMethods").ValueKind);
+        Assert.AreEqual(JsonValueKind.Array, asm.GetProperty("removedMethods").ValueKind);
+        Assert.AreEqual(JsonValueKind.Array, asm.GetProperty("changedMethods").ValueKind);
+    }
+
+    [TestMethod]
+    public async Task SameAssembly_ReportsIdenticalBytesAndEmptyDiff()
+    {
+        var result = await Fixtures.RunCliAsync(context, "diff", s_fixture, s_fixture, "--json");
+        Assert.AreEqual(0, result.Exit, result.Error);
+        using var doc = JsonDocument.Parse(result.Output);
+        var data = doc.RootElement.GetProperty("data");
+        Assert.IsTrue(data.GetProperty("isEmpty").GetBoolean());
+        Assert.IsTrue(data.GetProperty("assemblies")[0].GetProperty("identicalBytes").GetBoolean());
+    }
+
+    [TestMethod]
+    public void BuildNotes_FlagsDebugVsReleaseMismatch()
+    {
+        var notes = DiffInspector.BuildNotes(
+            new("old.dll", "assembly", "A", "1.0.0", null, null, null, null, "aaa", IsDebugBuild: true),
+            new("new.dll", "assembly", "A", "1.0.0", null, null, null, null, "bbb", IsDebugBuild: false));
+        Assert.IsTrue(notes.Any(n => n.Contains("Debug vs Release", StringComparison.Ordinal)));
+
+        var same = DiffInspector.BuildNotes(
+            new("old.dll", "assembly", "A", "1.0.0", null, null, null, null, "aaa", IsDebugBuild: false),
+            new("new.dll", "assembly", "A", "1.0.0", null, null, null, null, "bbb", IsDebugBuild: false));
+        Assert.IsFalse(same.Any(n => n.Contains("Debug vs Release", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public async Task PackageDiff_ComparesMetadataDependenciesFilesAndSharedFrameworkAssemblies()
+    {
+        var root = TempDir();
+        var oldBytes = await File.ReadAllBytesAsync(OrdersPath("Old"), context.CancellationToken);
+        var newBytes = await File.ReadAllBytesAsync(OrdersPath("New"), context.CancellationToken);
+        var oldPkg = Path.Combine(root, "Sample.1.0.0.nupkg");
+        var newPkg = Path.Combine(root, "Sample.1.1.0.nupkg");
+
+        WritePackage(oldPkg, "Sample", "1.0.0", "Old description", "tag1",
+            [("net10.0", "Dep.A", "1.0.0")],
+            [("lib/net10.0/Sample.dll", oldBytes), ("README.md", Encoding.UTF8.GetBytes("v1"))]);
+        // New package adds net11.0, so without --framework ref diff must pick the shared net10.0 folder.
+        WritePackage(newPkg, "Sample", "1.1.0", "New description", "tag1;tag2",
+            [("net10.0", "Dep.A", "2.0.0"), ("net10.0", "Dep.B", "1.0.0")],
+            [("lib/net10.0/Sample.dll", newBytes), ("lib/net11.0/Sample.dll", newBytes), ("README.md", Encoding.UTF8.GetBytes("v2")), ("extra.txt", Encoding.UTF8.GetBytes("hi"))]);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", oldPkg, newPkg, "--json");
+        Assert.AreEqual(0, result.Exit, result.Error);
+        using var doc = JsonDocument.Parse(result.Output);
+        var data = doc.RootElement.GetProperty("data");
+        Assert.AreEqual("package", data.GetProperty("mode").GetString());
+        var pkg = data.GetProperty("package");
+        Assert.AreEqual("net10.0", pkg.GetProperty("beforeFramework").GetString());
+        Assert.AreEqual("net10.0", pkg.GetProperty("afterFramework").GetString());
+        CollectionAssert.Contains(pkg.GetProperty("files").GetProperty("added").EnumerateArray().Select(e => e.GetString()).ToArray(), "extra.txt");
+        CollectionAssert.Contains(pkg.GetProperty("files").GetProperty("changed").EnumerateArray().Select(e => e.GetString()).ToArray(), "README.md");
+        Assert.IsGreaterThanOrEqualTo(2, pkg.GetProperty("dependencies").GetArrayLength());
+        Assert.IsGreaterThanOrEqualTo(3, pkg.GetProperty("metadataChanges").GetArrayLength());
+        Assert.HasCount(1, data.GetProperty("assemblies").EnumerateArray().ToArray());
+    }
+
+    [TestMethod]
+    public async Task PackageDiff_SupportsAnalyzerOnlyPackages()
+    {
+        var root = TempDir();
+        var oldBytes = await File.ReadAllBytesAsync(OrdersPath("Old"), context.CancellationToken);
+        var newBytes = await File.ReadAllBytesAsync(OrdersPath("New"), context.CancellationToken);
+        var oldPkg = Path.Combine(root, "Gen.1.0.0.nupkg");
+        var newPkg = Path.Combine(root, "Gen.1.0.1.nupkg");
+
+        WritePackage(oldPkg, "Gen", "1.0.0", "gen", null, [], [("analyzers/dotnet/cs/Gen.dll", oldBytes)]);
+        WritePackage(newPkg, "Gen", "1.0.1", "gen", null, [], [("analyzers/dotnet/cs/Gen.dll", newBytes)]);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", oldPkg, newPkg, "--json");
+        Assert.AreEqual(0, result.Exit, result.Error);
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreEqual("package", doc.RootElement.GetProperty("data").GetProperty("mode").GetString());
+        Assert.HasCount(1, doc.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray().ToArray());
+        Assert.IsFalse(doc.RootElement.GetProperty("data").GetProperty("assemblies")[0].GetProperty("identicalBytes").GetBoolean());
+    }
+
+    [TestMethod]
+    public async Task PackageDiff_TellsAssembliesOutsideLibApartByTheirFolder()
+    {
+        var root = TempDir();
+        var oldBytes = await File.ReadAllBytesAsync(OrdersPath("Old"), context.CancellationToken);
+        var newBytes = await File.ReadAllBytesAsync(OrdersPath("New"), context.CancellationToken);
+        var oldPkg = Path.Combine(root, "Gen.1.0.0.nupkg");
+        var newPkg = Path.Combine(root, "Gen.1.0.1.nupkg");
+        WritePackage(oldPkg, "Gen", "1.0.0", "gen", null, [],
+        [
+            ("ref/net10.0/Gen.dll", oldBytes), ("lib/net10.0/Gen.dll", oldBytes), ("tools/net10.0/any/Gen.dll", oldBytes), ("analyzers/dotnet/roslyn5.0/cs/Gen.dll", oldBytes),
+            ("analyzers/dotnet/roslyn5.6/cs/Gen.dll", oldBytes), ("analyzers/dotnet/roslyn5.6/cs/de/Gen.resources.dll", oldBytes)
+        ]);
+        WritePackage(newPkg, "Gen", "1.0.1", "gen", null, [],
+        [
+            ("ref/net10.0/Gen.dll", oldBytes), ("lib/net10.0/Gen.dll", newBytes), ("tools/net10.0/any/Gen.dll", newBytes), ("analyzers/dotnet/roslyn5.0/cs/Gen.dll", oldBytes),
+            ("analyzers/dotnet/roslyn5.6/cs/Gen.dll", newBytes), ("analyzers/dotnet/roslyn5.6/cs/de/Gen.resources.dll", newBytes)
+        ]);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", oldPkg, newPkg, "--json");
+
+        Assert.AreEqual(0, result.Exit, result.Output);
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreSequenceEqual(
+        [
+            "analyzers/dotnet/roslyn5.0/cs/Gen.dll same", "analyzers/dotnet/roslyn5.6/cs/Gen.dll differs", "lib/net10.0/Gen.dll differs", "tools/net10.0/any/Gen.dll differs"
+        ], ComparedAssemblies(doc));
+    }
+
+    [TestMethod]
+    public async Task FolderDiff_ComparesTheAssembliesThatBothFoldersHave()
+    {
+        var before = Directory.CreateDirectory(Path.Combine(TempDir(), "plugins")).Parent!.FullName;
+        var after = Directory.CreateDirectory(Path.Combine(TempDir(), "plugins")).Parent!.FullName;
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
+        File.Copy(OrdersPath("New"), Path.Combine(after, "App.dll"));
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "plugins", "Same.exe"));
+        File.Copy(OrdersPath("Old"), Path.Combine(after, "plugins", "Same.exe"));
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "Gone.dll"));
+        await File.WriteAllTextAsync(Path.Combine(before, "native.dll"), "machine code", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "native.dll"), "other machine code", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(before, "app.json"), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "app.json"), "two\n", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+
+        Assert.AreEqual(0, result.Exit, result.Output);
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreSequenceEqual(["App.dll differs", "plugins/Same.exe same"], ComparedAssemblies(doc));
+        Assert.Contains("+two", doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!);
+    }
+
+    [TestMethod]
+    public async Task FolderDiff_FollowsTheLinkItIsGivenAndSurvivesTheLinksInside()
+    {
+        var (before, after, current) = (TempDir(), TempDir(), Path.Combine(TempDir(), "current"));
+        Directory.CreateSymbolicLink(current, before);
+        File.Copy(OrdersPath("Old"), Path.Combine(Directory.CreateDirectory(Path.Combine(before, ".store")).FullName, "App.dll"));
+        File.Copy(OrdersPath("New"), Path.Combine(Directory.CreateDirectory(Path.Combine(after, ".store")).FullName, "App.dll"));
+        File.CreateSymbolicLink(Path.Combine(before, "Linked.dll"), OrdersPath("Old"));
+        File.CreateSymbolicLink(Path.Combine(after, "Linked.dll"), OrdersPath("New"));
+        File.CreateSymbolicLink(Path.Combine(before, "Broken.dll"), "nowhere.dll");
+        File.CreateSymbolicLink(Path.Combine(after, "Broken.dll"), "nowhere.dll");
+        Directory.CreateSymbolicLink(Path.Combine(before, "self"), before);
+        Directory.CreateSymbolicLink(Path.Combine(after, "self"), after);
+        await File.WriteAllTextAsync(Path.Combine(before, "app.json"), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "app.json"), "two\n", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", current, after, "--json");
+
+        Assert.AreEqual(0, result.Exit, result.Output);
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreSequenceEqual([".store/App.dll differs", "Linked.dll differs"], ComparedAssemblies(doc));
+        Assert.Contains("Broken.dll: not compared.", $"{doc.RootElement.GetProperty("data").GetProperty("notes")}");
+        var text = doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!;
+        Assert.Contains("-one\n+two", text.ReplaceLineEndings("\n"));
+        Assert.DoesNotContain("deleted file", text);
+    }
+
+    [TestMethod]
+    public async Task FolderDiff_SaysWhenOneFolderLiesInTheOther()
+    {
+        var outer = TempDir();
+        var inner = Directory.CreateDirectory(Path.Combine(outer, "publish")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(inner, "app.json"), "one\n", context.CancellationToken);
+
+        var nested = await Fixtures.RunCliAsync(context, "diff", outer, inner, "--plain");
+        var same = await Fixtures.RunCliAsync(context, "diff", outer, outer, "--plain");
+
+        Assert.Contains("Note: One directory lies inside the other", nested.Output);
+        Assert.DoesNotContain("lies inside", same.Output);
+        Assert.Contains("No differences.", same.Output);
+    }
+
+    [TestMethod]
+    public void IsEmpty_CountsTheAssembliesAlsoWhenTheTextIsTheSame()
+    {
+        var side = new DiffSide("a", "directory", "a", null, null, null, null, null, "");
+        var changed = new DiffAssemblyResult("App.dll", false, [], [], [], [], ChangedMethods: ["Ns.T.M()"]);
+
+        Assert.IsFalse(new DiffReport("directory", side, side, DiffInspector.NormalizedIlStatus, [changed], TextDiff: "").IsEmpty);
+    }
+
+    [TestMethod]
+    public async Task FolderDiff_SaysWhichAssemblyItCouldNotRead()
+    {
+        var (before, after) = (TempDir(), TempDir());
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "Native.exe"));
+        await File.WriteAllTextAsync(Path.Combine(after, "Native.exe"), "machine code", context.CancellationToken);
+        var broken = await File.ReadAllBytesAsync(OrdersPath("New"), context.CancellationToken);
+        broken.AsSpan(broken.AsSpan().IndexOf("BSJB"u8) + 32, 64).Fill(0xff);
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
+        await File.WriteAllBytesAsync(Path.Combine(after, "App.dll"), broken, context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--plain");
+
+        Assert.AreEqual(0, result.Exit, result.Error);
+        Assert.Contains("Note: App.dll: not compared.", result.Output);
+        Assert.Contains("Note: Native.exe: not compared. Only the old one is managed code.", result.Output);
+    }
+
+    private static string[] ComparedAssemblies(JsonDocument report)
+        => [.. report.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray()
+            .Select(a => $"{a.GetProperty("name").GetString()} {(a.GetProperty("identicalBytes").GetBoolean() ? "same" : "differs")}")];
+
+    [TestMethod]
+    public void Render_KeepsTheNamespacesWhereTwoNamesWouldReadTheSame()
+    {
+        var side = new DiffSide("a.dll", "assembly", "A", "1.0.0", null, null, null, null, "aaa");
+        var orderMoved = new DiffAssemblyResult("A", false, [], [], [], [],
+            AddedMethods: ["Ns.T.M(New.Order)", "Ns.T.N(System.Int32)"], RemovedMethods: ["Ns.T.M(Old.Order)"]);
+
+        var text = DiffText.Render(new("assembly", side, side, DiffInspector.NormalizedIlStatus, [orderMoved]));
+
+        Assert.Contains("method + Ns.T.M(New.Order)", text);
+        Assert.Contains("method - Ns.T.M(Old.Order)", text);
+        Assert.Contains("method + Ns.T.N(Int32)", text);
+        Assert.Contains("Assembly A: 3 methods", text);
+    }
+
+    [TestMethod]
+    public async Task Type_LimitsApiMethodsAndEffects()
+    {
+        var result = await Fixtures.RunCliAsync(context, "diff", OrdersPath("Old"), OrdersPath("New"), "--type", "RefTrace.EffectsSince.Logging", "--json");
+
+        Assert.AreEqual(0, result.Exit, result.Error);
+        using var doc = JsonDocument.Parse(result.Output);
+        var assembly = doc.RootElement.GetProperty("data").GetProperty("assemblies")[0];
+        Assert.DoesNotContain("Orders", $"{assembly.GetProperty("apiChanges")}{assembly.GetProperty("addedMethods")}{assembly.GetProperty("changedMethods")}{assembly.GetProperty("effectChanges")}");
+    }
+
+    [TestMethod]
+    public async Task Help_KnowsTheAlias()
+    {
+        var name = await Fixtures.RunCliAsync(context, "help", "diff");
+        var alias = await Fixtures.RunCliAsync(context, "help", "dif");
+
+        Assert.AreEqual(0, alias.Exit, alias.Error);
+        Assert.AreEqual(name.Output, alias.Output);
+    }
+
+    [TestMethod]
+    public async Task MismatchedKinds_AreRejectedWithExit2()
+    {
+        var root = TempDir();
+        var dir = Path.Combine(root, "folder");
+        var file = Path.Combine(root, "a.md");
+        var pkg = Path.Combine(root, "a.nupkg");
+        Directory.CreateDirectory(dir);
+        await File.WriteAllTextAsync(file, "x", context.CancellationToken);
+        await File.WriteAllTextAsync(pkg, "not a zip", context.CancellationToken);
+
+        Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", dir, file, "--json")).Exit);
+        Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", s_fixture, pkg, "--json")).Exit);
+        Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", file, file, "--framework", "net11.0", "--json")).Exit);
+    }
+
+    private static void WritePackage(
+        string path,
+        string id,
+        string version,
+        string description,
+        string? tags,
+        IReadOnlyList<(string Framework, string Id, string Version)> dependencies,
+        IReadOnlyList<(string EntryPath, byte[] Content)> files)
+    {
+        using var stream = File.Create(path);
+        using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
+        var depXml = new StringBuilder();
+        foreach (var group in dependencies.GroupBy(d => d.Framework))
+        {
+            depXml.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"""      <group targetFramework="{group.Key}">""");
+            foreach (var dep in group)
+                depXml.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"""        <dependency id="{dep.Id}" version="{dep.Version}" />""");
+            depXml.AppendLine("      </group>");
+        }
+        var tagsXml = tags is null ? "" : $"\n    <tags>{tags}</tags>";
+        var nuspec = $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+              <metadata>
+                <id>{id}</id>
+                <version>{version}</version>
+                <description>{description}</description>{tagsXml}
+                <dependencies>
+            {depXml}    </dependencies>
+              </metadata>
+            </package>
+            """;
+        var specEntry = zip.CreateEntry($"{id}.nuspec");
+        using (var writer = new StreamWriter(specEntry.Open(), Encoding.UTF8))
+            writer.Write(nuspec);
+        foreach (var (entryPath, content) in files)
+        {
+            var entry = zip.CreateEntry(entryPath);
+            using var entryStream = entry.Open();
+            entryStream.Write(content);
+        }
+    }
+}

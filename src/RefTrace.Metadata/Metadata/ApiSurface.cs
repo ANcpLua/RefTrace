@@ -337,7 +337,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             var requiresUnsafe = RequiresUnsafeFlag(attrs.HasRequiresUnsafe);
             var modifier = (requiresUnsafe == true ? "unsafe " : "") + ((field.Attributes & FieldAttributes.Literal) != 0 ? "const "
                 : (field.Attributes & FieldAttributes.InitOnly) != 0 ? "readonly " : "");
-            var constant = Constant(defaultHandle) ?? attrs.DecimalConstant;
+            var constant = Constant(reader, defaultHandle) ?? attrs.DecimalConstant;
             var fieldStability = attrs.Stability.Under(ofType);
             members.Add(new(fieldName, "field", accessibility, isStatic, fieldType, [], [], [],
                 $"{accessibility} {(isStatic ? "static " : "")}{modifier}{fieldType} {fieldName}" + (constant is null ? "" : " = " + constant))
@@ -761,7 +761,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             string? defaultValue = null;
             if (exists)
             {
-                defaultValue = Constant(parameter.GetDefaultValue());
+                defaultValue = Constant(reader, parameter.GetDefaultValue());
                 if (defaultValue is null && optional && type.Text == "System.Decimal")
                     defaultValue = DecimalConstantOf(parameter.GetCustomAttributes());
             }
@@ -825,7 +825,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         }));
     }
 
-    private string? Constant(ConstantHandle handle)
+    internal static string? Constant(MetadataReader reader, ConstantHandle handle)
     {
         if (handle.IsNil) return null;
         var constant = reader.GetConstant(handle);

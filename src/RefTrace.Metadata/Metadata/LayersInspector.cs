@@ -17,7 +17,7 @@ public static class LayersInspector
         "System.MulticastDelegate"
     };
 
-    private static readonly HashSet<string> CompilerAttributes = new(StringComparer.Ordinal)
+    internal static readonly HashSet<string> CompilerAttributes = new(StringComparer.Ordinal)
     {
         "Microsoft.CodeAnalysis.EmbeddedAttribute",
         "System.Diagnostics.DebuggerBrowsableAttribute",

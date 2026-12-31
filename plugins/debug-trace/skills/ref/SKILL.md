@@ -1,6 +1,6 @@
 ---
 name: ref
-description: "Use for .NET questions that a tool can answer with proof, before you guess or read everything by hand, also in the middle of other work: wrong results, a crash, a hang, a flaky or failing test; what a method touches (clock, files, statics, its arguments) and whether it is pure, also when a change is reviewed; which API a NuGet package really has in a version, what changed between two versions, a build that says CS1061, CS0117 or CS0246 for a member the docs or your memory name; why a package or DLL is there, which one was loaded, what is unused or outdated (packages, tools, SDKs); which warnings the build and Rider report, which suppressions can go, Rider's cleanup of changed files; whether Native AOT works. Names the `ref` (RefTrace) command for each question and what its answer proves. For C# language features use csharp-15, for MSTest use mstest."
+description: "Use for .NET questions that a tool can answer with proof, before you guess or read everything by hand, also in the middle of other work: wrong results, a crash, a hang, a flaky or failing test; what a method touches (clock, files, statics, its arguments) and whether it is pure, also when a change is reviewed; which API a NuGet package really has in a version, what changed between two versions or two builds of a DLL, a build that says CS1061, CS0117 or CS0246 for a member the docs or your memory name; why a package or DLL is there, which one was loaded, what is unused or outdated (packages, tools, SDKs); which warnings the build and Rider report, which suppressions can go, Rider's cleanup of changed files; whether Native AOT works. Names the `ref` (RefTrace) command for each question and what its answer proves. For C# language features use csharp-15, for MSTest use mstest."
 ---
 
 # ref: ask the program, not your memory
@@ -23,6 +23,7 @@ What you say before that is a guess, so call it one.
 | Which side effects does this change add? | `ref effects <new.dll> --since <old.dll>` |
 | Which API does this package have? | `ref api <package> <version> --type '*Client*'` |
 | What changed between two versions? | `ref api <package> <new> --since <old>` |
+| What changed between two builds: DLLs, packages, or folders such as what runs on a server and what was built? | `ref diff <old> <new>` (alias `dif`) |
 | Which version does this project resolve? | `ref packages <project> --package '<package>'` |
 | Why is this package here? | `ref why <package> <project>` |
 | Which packages and version pins are unused, or set for too many projects? | `ref unused` |
@@ -42,7 +43,10 @@ What you say before that is a guess, so call it one.
 - **Exit status:** 0 is a clean answer, 1 means that something you asked to forbid or find was found, 2 means that the
   check could not run. Treat 2 as no answer, also when the output lists something. Two commands read the other way:
   `ref why` ends with 0 when it found a path and with 1 when there is none, and `ref aot publish` with 1 when the
-  publish failed.
+  publish failed. `ref diff` ends with 0 also when it found differences: then `data.isEmpty` is `false` in the `--json`
+  report.
+- `diff` compares what the compiled methods do, without the source. Give it two Release builds or two Debug builds: of one
+  each it lists no changed method bodies, and says so.
 - `restore-required`: run `dotnet restore <project>` and ask again. `ambiguous-target`: pick one with `--framework`.
 - `effects`, `shapes`, `layers` and `unused` read compiled output, so build first; an old DLL gives an old answer.
 - `--json` gives a report to parse.

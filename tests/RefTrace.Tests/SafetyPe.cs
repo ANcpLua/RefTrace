@@ -36,7 +36,7 @@ internal static class SafetyPe
             code.WriteInt32(MetadataTokens.GetToken(member));
             code.WriteByte(0x26);
             code.WriteByte(0x2a);
-            il = code.ToArray();
+            if (il.Length == 0) il = code.ToArray();
         }
         var bodies = new BlobBuilder();
         var instructions = new InstructionEncoder(new BlobBuilder());
