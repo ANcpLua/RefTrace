@@ -33,10 +33,13 @@ public static partial class ProjectInputs
         return files.Order(StringComparer.Ordinal).ToArray();
     }
 
-    // Every project of a solution or directory; a project or a restored assets file stands for itself.
+    // Every project of a solution or directory; a project or a restored assets file stands for itself. A directory with
+    // one solution means that solution, as in `ref warnings`.
     public static IReadOnlyList<string> FindInputs(string input)
     {
         var path = Path.GetFullPath(input);
+        if (Directory.Exists(path) && new[] { "*.slnx", "*.sln" }.Select(pattern => Directory.GetFiles(path, pattern)).FirstOrDefault(files => files.Length != 0) is [var solution])
+            path = solution;
         var isAssets = !SolutionFolder.IsProject(path) && !SolutionFolder.IsSolution(path) && !Directory.Exists(path);
         if (!Path.Exists(path)) throw new InspectionException(isAssets ? "file-not-found" : "path-not-found",
             "No project, folder or assets file has this path. To ask for a package: ref why <package> [<project>].", path);
@@ -76,8 +79,7 @@ public static partial class ProjectInputs
             recordedAssets = Path.Combine(extensions, "project.assets.json");
         }
         var assets = Path.GetFullPath(recordedAssets, directory);
-        if (!File.Exists(assets)) throw new InspectionException("restore-required", "Restore this project before inspecting its dependencies. "
-            + "If dotnet restore has nothing to do, the project uses packages.config, which ref does not read.", assets);
+        if (!File.Exists(assets)) throw Unrestored(project, assets, "Restore this project before inspecting its dependencies.");
         var stream = File.OpenRead(assets);
         await using var streamLifetime = stream.ConfigureAwait(false);
         using var restored = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -89,6 +91,12 @@ public static partial class ProjectInputs
             throw new InspectionException("mismatched-assets", "The resolved assets file does not identify this project. Restore the project again.", assets);
         return new(project, assets, properties.TryGetProperty("NETCoreSdkVersion", out var sdk) ? sdk.GetString() : null);
     }
+
+    // dotnet restore has nothing to do for packages.config, so the advice to run it would lead nowhere.
+    internal static InspectionException Unrestored(string project, string assets, string advice)
+        => File.Exists(Path.Combine(Path.GetDirectoryName(project)!, "packages.config"))
+            ? new("unsupported-project", $"{Path.GetFileName(project)} uses packages.config, which ref does not read.", project)
+            : new("restore-required", advice, assets);
 
     // Reason says why dotnet takes this SDK here; an SDK directory that was named itself has none.
     public static async Task<(string Directory, string? Reason)> ResolveSdkAsync(string input, CancellationToken cancellationToken = default)

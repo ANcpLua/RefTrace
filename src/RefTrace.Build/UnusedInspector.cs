@@ -100,9 +100,8 @@ public static partial class UnusedInspector
                     notes.Add($"skipped {shownProject} ({eval.Framework}): not built by the solution and not restored");
                     continue;
                 }
-                throw new InspectionException("restore-required",
-                    $"Project '{shownProject}' has no restored assets file. Run `dotnet restore` (or pass --build) before `ref unused`.",
-                    eval.AssetsPath);
+                throw ProjectInputs.Unrestored(eval.ProjectPath, eval.AssetsPath,
+                    $"Project '{shownProject}' has no restored assets file. Run `dotnet restore` (or pass --build) before `ref unused`.");
             }
 
             var assets = AssetsInspector.ReadTargetAssets(eval.AssetsPath, NonEmpty(eval.Framework), NonEmpty(eval.RuntimeIdentifier));

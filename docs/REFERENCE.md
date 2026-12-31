@@ -105,7 +105,8 @@ runtime identifier records `net10.0/linux-x64` beside `net10.0`. That target is 
 In a solution or directory, `--framework` leaves out the projects that are not for it.
 
 `assets`, `packages`, `why` and `check` accept an optional project: project file, `.slnx` or
-`.sln` solution, directory, or explicit assets JSON. Omission means `.`. Directory discovery
+`.sln` solution, directory, or explicit assets JSON. Omission means `.`. A directory with one
+`.slnx`, or with one `.sln` and no `.slnx`, means that solution. In any other, discovery
 excludes build outputs, version-control folders and symlinked subdirectories. `assets` and
 `packages` need a single project; several produce `ambiguous-project` with candidate paths.
 `why` and `check` read all of them, four at a time, and `review` includes all of them too.
@@ -113,8 +114,8 @@ MSBuild's evaluated `ProjectAssetsFile` is honored, and its recorded project ide
 the project. Missing or mismatched restore evidence requires the caller to restore the project. A
 multi-targeted project gets `ProjectAssetsFile` only from the props file that restore writes;
 before its first restore RefTrace names `project.assets.json` in `MSBuildProjectExtensionsPath`
-and returns `restore-required`. A project that uses `packages.config` never gets this file, and
-`dotnet restore` has nothing to do for it.
+and returns `restore-required`. A project with a `packages.config` never gets this file, so without it
+such a project returns `unsupported-project`.
 
 The `why` command takes the dependency first and shows one deterministic shortest path for each
 project that has it, including the root project. The other direct dependencies that lead to it
@@ -950,7 +951,7 @@ configuration, and `-f` restricts inspection to one target framework.
      `ref check --forbid-package` to fail on a specific package). `<PrunePackageReference>` is recommended only
      for `Microsoft.Testing.Extensions.Telemetry`.
 
-`unused` exits 2 with `restore-required`, `build-required`, `evaluation-failed`, `build-failed`, or
+`unused` exits 2 with `restore-required`, `unsupported-project` (`packages.config`), `build-required`, `evaluation-failed`, `build-failed`, or
 `mismatched-assets` when required artifacts are missing or unreadable. It also exits 2, with
 `unreadable-source`, instead of calling a package unused when only the source could show its use, because the
 compiler strips its `[Conditional]` attributes, and a source file could not be read. Otherwise it exits 1 when any finding has
@@ -1199,7 +1200,7 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `restore-required`, `build-required`, `mismatched-assets`, `unreadable-source`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
 `package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`, `cache-lock-timeout`,
-`invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
+`invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `unsupported-project`, `inconclusive-policy`, `diagnostics-unavailable`,
 `access-denied`, `io-error`, `timeout` and `cancelled`. Absolute paths are machine-specific.
 
 Asked of several projects or frameworks, `why` returns the report of the first one that has the

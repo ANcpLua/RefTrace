@@ -61,7 +61,8 @@ dotnet tool install RefTrace
 | Which NuGet packages are dead, over-scoped, leaking through helper libraries, or bloated? | `ref unused [solution] [--gate] [-c <configuration>] [-f <framework>] [--build]` | MSBuild evaluation, `project.assets.json`, PE/IL metadata (`layers`), and C# source scanning for `[Conditional]` attributes; exit 1 on actionable findings |
 
 `[project]` is a project, a `.slnx` or `.sln` solution, a directory, or a restored assets file; leave it out for the
-current directory. `why` and `check` read every project of a solution or directory, and every framework of a project.
+current directory. A directory with one solution means that solution. `why` and `check` read every project of a
+solution or directory, and every framework of a project.
 `packages` and `assets` show one of each: name the project, and add `--framework net11.0` when it has several.
 RefTrace asks MSBuild where a project keeps its assets. It does not restore or build; when the restore is missing or
 belongs to another project, it returns `restore-required` or `mismatched-assets` and you run `dotnet restore`. Quote
@@ -125,7 +126,7 @@ agents that read that file), for example:
   `ref api <PackageId> <new version> --since <old version>`.
 - Before you add or raise a package: `ref review . --catalog-only --json`, then `ref why <package> --json`.
 - After `dotnet restore`, prove a boundary for every project: `ref check --forbid-package 'Unwanted.*' --json` exits
-  with 0. Name the solution, `ref check MyApp.slnx …`, when the folder also holds projects it doesn't list.
+  with 0.
 - A DLL that must stay free of reflection: `ref reflection <file> --fail-on-findings --json` exits with 0.
 - Before you push, see what the build and Rider say about the files you changed:
   `ref warnings --files <file> <file>` exits with 0. In a gate: `ref warnings --gate`.

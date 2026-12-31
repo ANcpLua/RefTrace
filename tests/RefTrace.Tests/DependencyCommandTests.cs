@@ -398,14 +398,45 @@ public sealed class DependencyCommandTests(TestContext context)
     [TestMethod]
     [DataRow("packages")]
     [DataRow("why", "Alpha")]
-    public async Task AProjectThatWasNeverRestored_SaysWhatPackagesConfigMeans(params string[] question)
+    [DataRow("unused")]
+    public async Task AProjectWithPackagesConfig_IsNotSentToDotnetRestore(params string[] question)
     {
         var project = Project("Old");
+        await File.WriteAllTextAsync(Path.Combine(Root, "Old", "packages.config"), "<packages/>", context.CancellationToken);
 
-        var result = await Run([.. question, project, "--plain"]);
+        var result = await Run([.. question, project, "--json"]);
 
         Assert.AreEqual(2, result.Exit);
-        Assert.Contains("If dotnet restore has nothing to do, the project uses packages.config, which ref does not read.", result.Error);
+        var data = Data(result.Output, "error");
+        Assert.AreEqual("unsupported-project", data.GetProperty("code").GetString());
+        Assert.AreEqual("Old.csproj uses packages.config, which ref does not read.", data.GetProperty("message").GetString());
+    }
+
+    [TestMethod]
+    [DataRow("why", "Alpha")]
+    [DataRow("packages")]
+    [DataRow("check", "--forbid-package=Beta")]
+    public async Task AFolderWithOneSolution_MeansTheProjectsItLists(params string[] question)
+    {
+        Restored("App", ("net11.0", ["Alpha"]));
+        Project("Unlisted");
+        Solution("App");
+
+        var result = await Run([.. question, Root, "--plain"]);
+
+        Assert.AreEqual(0, result.Exit, result.Error);
+        Assert.DoesNotContain("Unlisted", result.Output);
+    }
+
+    [TestMethod]
+    public async Task Why_APackageThatNoProjectHas_IsOneLine()
+    {
+        Restored("App", ("net8.0", ["Alpha"]), ("net11.0", ["Alpha"]));
+        Restored("Lib", ("net11.0", ["Alpha"]));
+
+        var result = await Run("why", "Absent", Root, "--plain");
+
+        Assert.AreEqual(Lines("No dependency path to 'Absent' in 2 projects."), result.Output, result.Error);
     }
 
     [TestMethod]

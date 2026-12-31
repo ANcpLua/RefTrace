@@ -48,9 +48,8 @@ What you say before that is a guess, so call it one.
   `data.isEmpty` is `false` in the `--json` report.
 - `diff` compares what the compiled methods do, without the source. Give it two Release builds or two Debug builds: of one
   each it lists no changed method bodies, and says so.
-- `restore-required` or `Not restored: A`: run `dotnet restore` with the path of that project and ask again. A folder can
-  hold projects its solution doesn't list; `ref check App.slnx …` leaves them out. `ambiguous-target`: pick one with
-  `--framework`.
+- `restore-required` or `Not restored: A`: run `dotnet restore` with the path of that project and ask again.
+  `ambiguous-target`: pick one with `--framework`.
 - `effects`, `shapes`, `layers` and `unused` read compiled output, so build first; an old DLL gives an old answer.
 - `--json` gives a report to parse.
 - Say what the answer covers: the DLL, project, version or time window it was about.

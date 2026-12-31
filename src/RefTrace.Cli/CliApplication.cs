@@ -430,8 +430,7 @@ public static partial class CliApplication
         var unread = errors.OfType<ErrorReport>().Where(error => read.Length == 0 || error.Code != "target-not-found").ToArray();
         if (read.Length == 0 || (needsAll && unread.Length != 0))
             throw new InspectionException(unread[0].Code, string.Join(Environment.NewLine, UnreadLines(unread))
-                + (unread[0].Code == "restore-required" ? Environment.NewLine + "Restore each by its path. If dotnet restore has nothing to do there, the project uses packages.config, "
-                    + "which ref does not read. To leave one out, name a solution or project without it." : ""),
+                + (unread[0].Code == "restore-required" ? Environment.NewLine + "Restore each by its path, or name a solution or project without it." : ""),
                 Path.GetFullPath(input), unread.SelectMany(error => error.Candidates ?? []).Distinct(StringComparer.Ordinal).ToArray() is { Length: > 0 } targets ? targets : null);
         return (read, unread);
     }
@@ -565,11 +564,12 @@ public static partial class CliApplication
     // What stands below the paths. A project is named with a framework only when another one of it has the dependency.
     internal static IEnumerable<string> WhyNotes(WhyReport why)
     {
-        var missing = (why.Reports ?? []).GroupBy(report => report.Project, StringComparer.Ordinal).SelectMany(project => project.Any(report => report.Trace.Found)
+        var projects = (why.Reports ?? []).GroupBy(report => report.Project, StringComparer.Ordinal).ToArray();
+        var missing = projects.SelectMany(project => project.Any(report => report.Trace.Found)
             ? project.Where(report => !report.Trace.Found).Select(WhyHeading) : [Path.GetFileNameWithoutExtension(project.Key!)]).ToArray();
         if (why.Hint is not null) yield return why.Hint;
+        else if (!why.Trace.Found) yield return $"No dependency path to '{why.Trace.Dependency}' in {(projects.Length == 0 ? why.Target : CliText.Plural(projects.Length, "project"))}.";
         else if (missing.Length != 0) yield return "Not in: " + string.Join(", ", missing);
-        else if (!why.Trace.Found) yield return $"No dependency path to '{why.Trace.Dependency}' in {why.Target}.";
         foreach (var line in UnreadLines(why.UnreadProjects ?? [])) yield return line;
     }
 
