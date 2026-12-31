@@ -22,6 +22,21 @@ public sealed record PackageEntry(string Path, byte[] Bytes, string? ReferencedB
 public sealed record PackageContents(string Id, string Version, string Sha256, string Framework,
     IReadOnlyList<string> Frameworks, IReadOnlyList<PackageEntry> Assemblies);
 
+public sealed record PackageDiffDependency(string Framework, string Id, string Version);
+
+public sealed record PackageDiffSnapshot(
+    string Id,
+    string Version,
+    string Source,
+    string Sha256,
+    string? Description,
+    string? Tags,
+    string? SelectedFramework,
+    IReadOnlyList<string> Frameworks,
+    IReadOnlyList<PackageEntry> Assemblies,
+    IReadOnlyDictionary<string, string> Files,
+    IReadOnlyList<PackageDiffDependency> Dependencies);
+
 // Reads a NuGet V3 source: the service index names the registration resource, the registration lists each
 // version with its listed flag, publish date and package URL.
 public sealed partial class PackageFeed : IDisposable
@@ -239,6 +254,69 @@ public static class PackageArchive
         }
     }
 
+    // Reads archive file hashes, .nuspec metadata/dependencies, and managed assemblies (including analyzer-only
+    // packages that ship no lib/ or ref/ folders) for `ref diff`.
+    public static PackageDiffSnapshot ReadForDiff(byte[] package, string source, string? framework = null)
+    {
+        try
+        {
+            using var archive = new ZipArchive(new MemoryStream(package, writable: false), ZipArchiveMode.Read);
+            var specs = archive.Entries.Where(entry => !entry.FullName.Contains('/', StringComparison.Ordinal)
+                && entry.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (specs.Length != 1)
+                throw new InspectionException("invalid-artifact", "A NuGet package has exactly one .nuspec file at its root.", source);
+
+            var (id, version, description, tags, dependencies) = ReadNuspec(specs[0], source);
+            var files = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in archive.Entries.Where(entry => !string.IsNullOrEmpty(entry.Name))
+                .OrderBy(entry => entry.FullName, StringComparer.Ordinal))
+            {
+                files[entry.FullName] = Convert.ToHexStringLower(SHA256.HashData(Bytes(entry, source)));
+            }
+
+            var libraries = archive.Entries.Select(entry => (Entry: entry, Parts: entry.FullName.Split('/')))
+                .Where(item => item.Parts.Length == 3 && item.Parts[0] is "ref" or "lib"
+                    && item.Parts[2].EndsWith(".dll", StringComparison.OrdinalIgnoreCase)).ToArray();
+            var frameworks = libraries.Select(item => item.Parts[1]).Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(Rank).ThenBy(name => name, StringComparer.Ordinal).ToArray();
+
+            string? selected = null;
+            List<PackageEntry> assemblies = [];
+            if (frameworks.Length > 0)
+            {
+                selected = framework is null ? frameworks[0]
+                    : frameworks.FirstOrDefault(name => string.Equals(name, framework, StringComparison.OrdinalIgnoreCase))
+                        ?? throw new InspectionException("target-not-found",
+                            $"The package has no assemblies for '{framework}'. Its framework folders are given as candidates.", framework, frameworks);
+                assemblies.AddRange(libraries.Where(item => string.Equals(item.Parts[1], selected, StringComparison.OrdinalIgnoreCase))
+                    .GroupBy(item => item.Parts[2], StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.OrderBy(item => item.Parts[0] == "ref" ? 0 : 1).First().Entry)
+                    .Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))));
+                assemblies.AddRange(BuildReferences(archive, selected, assemblies, source));
+            }
+            else if (framework is not null)
+            {
+                throw new InspectionException("target-not-found",
+                    $"The package has no lib/ or ref/ framework folder '{framework}'.", framework, []);
+            }
+            else
+            {
+                assemblies.AddRange(archive.Entries
+                    .Where(entry => entry.FullName.StartsWith("analyzers/", StringComparison.OrdinalIgnoreCase)
+                        && entry.FullName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(entry => entry.FullName, StringComparer.Ordinal)
+                    .Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))));
+            }
+
+            return new(id, version, source, Convert.ToHexStringLower(SHA256.HashData(package)), description, tags,
+                selected, frameworks, assemblies.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray(), files, dependencies);
+        }
+        catch (InvalidDataException)
+        {
+            throw new InspectionException("invalid-artifact", "The file is not a NuGet package: it is no readable zip archive.", source);
+        }
+    }
+
     // A package can hand a consumer an assembly through its build files instead of lib/: a <Reference> item
     // with a HintPath next to the .targets or .props file. MSTest.TestFramework does this for
     // MSTest.TestFramework.Extensions.dll on net8.0 and net9.0. Conditions in the build file can select another
@@ -281,6 +359,54 @@ public static class PackageArchive
                         yield return new(assembly.FullName, Bytes(assembly, source), buildFile.FullName);
                 }
             }
+        }
+    }
+
+    private static (string Id, string Version, string? Description, string? Tags, IReadOnlyList<PackageDiffDependency> Dependencies)
+        ReadNuspec(ZipArchiveEntry spec, string source)
+    {
+        try
+        {
+            using var stream = spec.Open();
+            var metadata = LoadXml(stream).Root?.Elements().FirstOrDefault(element => element.Name.LocalName == "metadata");
+            var id = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "id")?.Value;
+            var version = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "version")?.Value;
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(version))
+                throw new InspectionException("invalid-artifact", "The package's .nuspec names no ID and version.", source);
+            var description = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "description")?.Value?.Trim();
+            var tags = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "tags")?.Value?.Trim();
+            var deps = new List<PackageDiffDependency>();
+            var depsElement = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "dependencies");
+            if (depsElement is not null)
+            {
+                foreach (var child in depsElement.Elements())
+                {
+                    if (child.Name.LocalName == "dependency")
+                    {
+                        var depId = child.Attribute("id")?.Value;
+                        if (!string.IsNullOrWhiteSpace(depId))
+                            deps.Add(new("(any)", depId.Trim(), child.Attribute("version")?.Value?.Trim() ?? ""));
+                    }
+                    else if (child.Name.LocalName == "group")
+                    {
+                        var tfm = child.Attribute("targetFramework")?.Value?.Trim();
+                        var groupName = string.IsNullOrEmpty(tfm) ? "(any)" : tfm;
+                        foreach (var dep in child.Elements().Where(e => e.Name.LocalName == "dependency"))
+                        {
+                            var depId = dep.Attribute("id")?.Value;
+                            if (!string.IsNullOrWhiteSpace(depId))
+                                deps.Add(new(groupName, depId.Trim(), dep.Attribute("version")?.Value?.Trim() ?? ""));
+                        }
+                    }
+                }
+            }
+            return (id.Trim(), version.Trim(), string.IsNullOrEmpty(description) ? null : description,
+                string.IsNullOrEmpty(tags) ? null : tags,
+                deps.OrderBy(d => d.Framework, StringComparer.OrdinalIgnoreCase).ThenBy(d => d.Id, StringComparer.OrdinalIgnoreCase).ToArray());
+        }
+        catch (XmlException)
+        {
+            throw new InspectionException("invalid-artifact", "The package's .nuspec is not readable XML.", source);
         }
     }
 

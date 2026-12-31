@@ -169,6 +169,10 @@ internal static class TerminalRenderer
             case ShapesReport shapes:
                 Shapes(console, shapes);
                 break;
+            case DiffReport diff:
+                console.Write(new Text(DiffText.Render(diff)));
+                console.WriteLine();
+                break;
             case AotInspectionReport assessment:
                 Evidence(console, assessment.SourcePath, "static AOT evidence");
                 console.Write(new Panel(Text("Compatibility not established · publish validation required")).BorderColor(Color.Yellow));

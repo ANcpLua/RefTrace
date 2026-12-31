@@ -23,6 +23,7 @@ What you say before that is a guess, so call it one.
 | Which side effects does this change add? | `ref effects <new.dll> --since <old.dll>` |
 | Which API does this package have? | `ref api <package> <version> --type '*Client*'` |
 | What changed between two versions? | `ref api <package> <new> --since <old>` |
+| What changed between two DLLs, `.nupkg`s, files or folders? | `ref diff <old> <new>` (alias `dif`; interactive paste in a TTY) |
 | Which version does this project resolve? | `ref packages <project> --package '<package>'` |
 | Why is this package here? | `ref why <package> <project>` |
 | Which packages and version pins are unused, or set for too many projects? | `ref unused` |

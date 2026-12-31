@@ -1,0 +1,260 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using System.Security.Cryptography;
+using RefTrace.Core;
+
+namespace RefTrace.Metadata;
+
+public sealed record DiffAssemblyInput(byte[] Bytes, string SourcePath, string? TimestampUtc = null);
+
+public sealed record DiffAssemblyComparison(
+    DiffSide Before,
+    DiffSide After,
+    DiffAssemblyResult Result);
+
+/// <summary>
+///     Compares two managed assemblies across identity, public API, static effects, shapes, and layers.
+///     Method-body normalized-IL diffing integrates into <c>AddedMethods</c>, <c>RemovedMethods</c>, and
+///     <c>ChangedMethods</c> once the shared normalizer lands.
+/// </summary>
+public static class DiffInspector
+{
+    public const string PendingIlNormalizerStatus = "pending-il-normalizer";
+
+    public static DiffReport CompareAssemblies(string oldPath, string newPath, string typePattern = "*")
+    {
+        var fullOld = Path.GetFullPath(oldPath);
+        var fullNew = Path.GetFullPath(newPath);
+        var oldBytes = File.ReadAllBytes(fullOld);
+        var newBytes = File.ReadAllBytes(fullNew);
+        var oldTime = File.GetLastWriteTimeUtc(fullOld).ToString("O");
+        var newTime = File.GetLastWriteTimeUtc(fullNew).ToString("O");
+        var comparison = CompareAssemblyPair(
+            new(oldBytes, fullOld, oldTime),
+            new(newBytes, fullNew, newTime),
+            typePattern);
+        var notes = BuildNotes(comparison.Before, comparison.After);
+        return new(
+            "assembly",
+            comparison.Before,
+            comparison.After,
+            PendingIlNormalizerStatus,
+            [comparison.Result],
+            Notes: notes);
+    }
+
+    public static DiffAssemblyComparison CompareAssemblyPair(
+        DiffAssemblyInput before,
+        DiffAssemblyInput after,
+        string typePattern = "*")
+    {
+        var oldSha = Convert.ToHexStringLower(SHA256.HashData(before.Bytes));
+        var newSha = Convert.ToHexStringLower(SHA256.HashData(after.Bytes));
+        var oldReport = ReadAssembly(before.Bytes, before.SourcePath, typePattern);
+        var newReport = ReadAssembly(after.Bytes, after.SourcePath, typePattern);
+        var oldDebug = IsDebugBuild(before.Bytes);
+        var newDebug = IsDebugBuild(after.Bytes);
+
+        var beforeSide = new DiffSide(
+            before.SourcePath,
+            "assembly",
+            oldReport.Identity.Name,
+            oldReport.Identity.Version,
+            oldReport.InformationalVersion,
+            oldReport.TargetFramework,
+            oldReport.ModuleVersionId,
+            before.TimestampUtc,
+            oldSha,
+            oldReport.IsReferenceAssembly,
+            oldDebug);
+        var afterSide = new DiffSide(
+            after.SourcePath,
+            "assembly",
+            newReport.Identity.Name,
+            newReport.Identity.Version,
+            newReport.InformationalVersion,
+            newReport.TargetFramework,
+            newReport.ModuleVersionId,
+            after.TimestampUtc,
+            newSha,
+            newReport.IsReferenceAssembly,
+            newDebug);
+
+        var identical = string.Equals(oldSha, newSha, StringComparison.Ordinal);
+        if (identical)
+        {
+            return new(
+                beforeSide,
+                afterSide,
+                new(newReport.Identity.Name, true, [], [], [], []));
+        }
+
+        var oldPkgAsm = new PackageAssembly(before.SourcePath, oldReport.Identity, oldReport.TargetFramework,
+            oldReport.InformationalVersion, oldReport.IsReferenceAssembly, oldReport.Types);
+        var newPkgAsm = new PackageAssembly(after.SourcePath, newReport.Identity, newReport.TargetFramework,
+            newReport.InformationalVersion, newReport.IsReferenceAssembly, newReport.Types);
+        var apiChanges = ApiComparison.Compare([oldPkgAsm], [newPkgAsm]);
+        var effectChanges = CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
+        var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
+        var layerChanges = CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
+
+        // Method-body normalized-IL diff (addedMethods/removedMethods/changedMethods) attaches here once shared.
+        return new(
+            beforeSide,
+            afterSide,
+            new(newReport.Identity.Name, false, apiChanges, effectChanges, shapeChanges, layerChanges));
+    }
+
+    public static Ward.EquatableArray<string> BuildNotes(DiffSide before, DiffSide after)
+    {
+        var notes = ImmutableArray.CreateBuilder<string>();
+        if (before.IsDebugBuild.HasValue && after.IsDebugBuild.HasValue && before.IsDebugBuild != after.IsDebugBuild)
+        {
+            var left = before.IsDebugBuild.Value ? "Debug" : "Release";
+            var right = after.IsDebugBuild.Value ? "Debug" : "Release";
+            notes.Add($"Debug vs Release ({left} vs {right}): JIT optimizations differ, so IL body diffs may include compiler noise.");
+        }
+        notes.Add("Method-body normalized-IL diff is not wired yet (pending-il-normalizer); showing API, effects, shapes, and layers.");
+        return notes.ToImmutable();
+    }
+
+    private static AssemblyReport ReadAssembly(byte[] bytes, string sourcePath, string typePattern)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        return AssemblyInspector.Read(stream, sourcePath, typePattern);
+    }
+
+    private static bool IsDebugBuild(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var pe = new PEReader(stream);
+        if (!pe.HasMetadata) return false;
+        var reader = pe.GetMetadataReader();
+        if (!reader.IsAssembly) return false;
+        var names = new MetadataNames(reader);
+        foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
+        {
+            var attribute = reader.GetCustomAttribute(handle);
+            if (names.Method(attribute.Constructor).Type != "System.Diagnostics.DebuggableAttribute") continue;
+            var blob = reader.GetBlobReader(attribute.Value);
+            if (blob.Length < 4 || blob.ReadUInt16() != 1) return false;
+            var modes = (DebuggableAttribute.DebuggingModes)blob.ReadInt32();
+            return (modes & DebuggableAttribute.DebuggingModes.DisableOptimizations) != 0;
+        }
+        return false;
+    }
+
+    private static Ward.EquatableArray<DiffEffectChange> CompareEffects(
+        byte[] oldBytes,
+        string oldPath,
+        byte[] newBytes,
+        string newPath)
+    {
+        using var oldStream = new MemoryStream(oldBytes, writable: false);
+        using var newStream = new MemoryStream(newBytes, writable: false);
+        var oldEffects = EffectsInspector.Read([(oldStream, oldPath)], new());
+        var newEffects = EffectsInspector.Read([(newStream, newPath)], new());
+        var beforeMap = IndexEffects(oldEffects.Methods);
+        var afterMap = IndexEffects(newEffects.Methods);
+
+        var changes = ImmutableArray.CreateBuilder<DiffEffectChange>();
+        foreach (var key in beforeMap.Keys.Union(afterMap.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+        {
+            var hasBefore = beforeMap.TryGetValue(key, out var before);
+            var hasAfter = afterMap.TryGetValue(key, out var after);
+            var oldCats = hasBefore ? CategoriesOf(before!) : new HashSet<string>(StringComparer.Ordinal);
+            var newCats = hasAfter ? CategoriesOf(after!) : new HashSet<string>(StringComparer.Ordinal);
+            var gained = newCats.Except(oldCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
+            var lost = oldCats.Except(newCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
+            if (gained.IsEmpty && lost.IsEmpty) continue;
+            var sample = hasAfter ? after! : before!;
+            var change = !hasBefore ? "added" : !hasAfter ? "removed" : "changed";
+            changes.Add(new(sample.Assembly, sample.Type, sample.Method, sample.Signature, change, gained, lost));
+        }
+
+        return changes.ToImmutable();
+    }
+
+    private static Dictionary<string, MethodEffectSummary> IndexEffects(IReadOnlyList<MethodEffectSummary> methods)
+    {
+        var map = new Dictionary<string, MethodEffectSummary>(StringComparer.Ordinal);
+        foreach (var method in methods)
+            map.TryAdd(EffectMethod.WithoutFileHash($"{method.Assembly}|{method.Signature}"), method);
+        return map;
+    }
+
+    private static HashSet<string> CategoriesOf(MethodEffectSummary summary)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var category in summary.DirectCategories) set.Add(category);
+        foreach (var category in summary.TransitiveCategories) set.Add(category);
+        return set;
+    }
+
+    private static Ward.EquatableArray<DiffItemChange> CompareShapes(
+        byte[] oldBytes,
+        string oldPath,
+        byte[] newBytes,
+        string newPath)
+    {
+        using var oldStream = new MemoryStream(oldBytes, writable: false);
+        using var newStream = new MemoryStream(newBytes, writable: false);
+        var before = ShapesInspector.Read([(oldStream, oldPath)]);
+        var after = ShapesInspector.Read([(newStream, newPath)]);
+
+        var changes = ImmutableArray.CreateBuilder<DiffItemChange>();
+        DiffSets(changes, "unreachable",
+            before.UnreachableMethods.Select(static m => m.Signature),
+            after.UnreachableMethods.Select(static m => m.Signature));
+        DiffSets(changes, "captive-dependency",
+            before.CaptiveDependencies.Select(static c => $"{c.SingletonImplementation} -> {c.CapturedService} ({c.CapturedLifetime})"),
+            after.CaptiveDependencies.Select(static c => $"{c.SingletonImplementation} -> {c.CapturedService} ({c.CapturedLifetime})"));
+        DiffSets(changes, "ctor-cycle",
+            before.ConstructorCycles.Select(static c => $"{c.Scope}: {string.Join(" <-> ", c.Nodes)}"),
+            after.ConstructorCycles.Select(static c => $"{c.Scope}: {string.Join(" <-> ", c.Nodes)}"));
+        DiffSets(changes, "decorator",
+            before.Decorators.Select(static d => $"{d.Type} : {d.ServiceType} ({d.Kind})"),
+            after.Decorators.Select(static d => $"{d.Type} : {d.ServiceType} ({d.Kind})"));
+        DiffSets(changes, "gate",
+            before.Gates.Select(static g => $"{g.Caller} -> {g.GateType}.{g.GateMethod} [{g.Key}]"),
+            after.Gates.Select(static g => $"{g.Caller} -> {g.GateType}.{g.GateMethod} [{g.Key}]"));
+        return changes.ToImmutable();
+    }
+
+    private static Ward.EquatableArray<DiffItemChange> CompareLayers(
+        byte[] oldBytes,
+        string oldPath,
+        byte[] newBytes,
+        string newPath)
+    {
+        using var oldStream = new MemoryStream(oldBytes, writable: false);
+        using var newStream = new MemoryStream(newBytes, writable: false);
+        var before = LayersInspector.Read([(oldStream, oldPath)]);
+        var after = LayersInspector.Read([(newStream, newPath)]);
+
+        var changes = ImmutableArray.CreateBuilder<DiffItemChange>();
+        DiffSets(changes, "namespace-dependency",
+            before.NamespaceDependencies.Select(static d => $"{d.SourceNamespace} => {d.TargetNamespace}"),
+            after.NamespaceDependencies.Select(static d => $"{d.SourceNamespace} => {d.TargetNamespace}"));
+        DiffSets(changes, "cycle",
+            before.Cycles.Select(static c => $"{c.Scope}: {string.Join(" <-> ", c.Nodes)}"),
+            after.Cycles.Select(static c => $"{c.Scope}: {string.Join(" <-> ", c.Nodes)}"));
+        return changes.ToImmutable();
+    }
+
+    private static void DiffSets(
+        ImmutableArray<DiffItemChange>.Builder changes,
+        string kind,
+        IEnumerable<string> before,
+        IEnumerable<string> after)
+    {
+        var oldSet = new HashSet<string>(before, StringComparer.Ordinal);
+        var newSet = new HashSet<string>(after, StringComparer.Ordinal);
+        foreach (var removed in oldSet.Except(newSet, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            changes.Add(new(kind, "removed", removed));
+        foreach (var added in newSet.Except(oldSet, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            changes.Add(new(kind, "added", added));
+    }
+}

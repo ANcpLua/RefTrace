@@ -19,7 +19,8 @@ public static partial class CliApplication
     // machine replaces the processes and folders of `ref warnings`, `ref outdated` and `ref cleanup`, so tests run
     // without a build, jb or a package source.
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
-        HttpMessageHandler? packageSource, CancellationToken cancellationToken, MachineHost? machine = null)
+        HttpMessageHandler? packageSource, CancellationToken cancellationToken, MachineHost? machine = null,
+        TextReader? input = null, bool? isInteractive = null)
     {
         var root = new RootCommand("Trace .NET dependencies and assemblies.") { HelpName = "ref" };
         var json = new Option<bool>("--json") { Description = "Write JSON.", Recursive = true };
@@ -250,6 +251,7 @@ public static partial class CliApplication
         AddEffectsCommand(root, json, output, error);
         AddShapesCommand(root, json, plain, output, error);
         AddApiCommand(root, json, plain, output, error, packageSource);
+        AddDiffCommand(root, json, plain, output, error, input, isInteractive);
         AddReviewCommand(root, json, plain, output, error);
         AddWarningsCommand(root, json, output, error, machine);
         AddOutdatedCommand(root, json, output, error, machine);
