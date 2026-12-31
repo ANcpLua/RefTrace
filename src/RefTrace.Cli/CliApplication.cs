@@ -15,7 +15,7 @@ public static partial class CliApplication
         CancellationToken cancellationToken = default)
         => RunAsync(args, output, error, packageSource: null, cancellationToken);
 
-    // packageSource replaces the HTTP transport of `ref api`, so tests can serve a package source from memory.
+    // packageSource replaces the HTTP transport of `ref api` and `ref diff`, so tests can serve a package source from memory.
     // machine replaces the processes and folders of `ref warnings`, `ref outdated` and `ref cleanup`, so tests run
     // without a build, jb or a package source.
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
@@ -251,7 +251,7 @@ public static partial class CliApplication
         AddEffectsCommand(root, json, output, error);
         AddShapesCommand(root, json, plain, output, error);
         AddApiCommand(root, json, plain, output, error, packageSource);
-        AddDiffCommand(root, json, plain, output, error, input, isInteractive);
+        AddDiffCommand(root, json, plain, output, error, input, isInteractive, packageSource);
         AddReviewCommand(root, json, plain, output, error);
         AddWarningsCommand(root, json, output, error, machine);
         AddOutdatedCommand(root, json, output, error, machine);

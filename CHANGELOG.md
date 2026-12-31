@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+* **`ref diff <package> <old version> [<new version>]`:** downloads both versions of a package and says what changed,
+  such as `ref diff Serilog 4.3.0 4.4.2`. Without the new version it takes the newest listed stable one.
+
 ## 0.28.0
 
 * **`ref diff` (alias `dif`):** says what changed between two builds of a DLL or EXE, two `.nupkg` packages, two

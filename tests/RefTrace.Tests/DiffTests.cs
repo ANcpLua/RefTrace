@@ -404,6 +404,34 @@ public sealed class DiffTests(TestContext context)
         => [.. report.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray()
             .Select(a => $"{a.GetProperty("name").GetString()} {(a.GetProperty("identicalBytes").GetBoolean() ? "same" : "differs")}")];
 
+    // The source lists 1.0.0, 2.0.0, a hidden 2.1.0 and a prerelease of 3.0.0.
+    [TestMethod]
+    [DataRow("2.1.0", "2.1.0", DisplayName = "two versions")]
+    [DataRow(null, "2.0.0", DisplayName = "the newest stable one")]
+    public async Task PackageVersions_AreFetchedAndCompared(string? newVersion, string expected)
+    {
+        using var source = PackageApiTests.DemoSource();
+        await using var output = new StringWriter();
+        string[] versions = [.. new[] { "1.0.0", newVersion }.OfType<string>()];
+
+        var exit = await CliApplication.RunAsync(["diff", "Demo", .. versions, "--source", PackageApiTests.Source, "--json"], output, output, source, context.CancellationToken);
+
+        Assert.AreEqual(0, exit, output.ToString());
+        using var doc = JsonDocument.Parse(output.ToString());
+        var data = doc.RootElement.GetProperty("data");
+        Assert.AreEqual($"1.0.0 -> {expected}", $"{data.GetProperty("before").GetProperty("version")} -> {data.GetProperty("after").GetProperty("version")}");
+        Assert.AreSequenceEqual(["lib/net10.0/Demo.dll differs"], ComparedAssemblies(doc));
+    }
+
+    [TestMethod]
+    public async Task ThreeArguments_AreAPackageAndTwoVersions()
+    {
+        var result = await Fixtures.RunCliAsync(context, "diff", s_fixture, s_fixture, "1.0.0", "--plain");
+
+        Assert.AreEqual(2, result.Exit);
+        Assert.Contains("ref diff Serilog 4.3.0 4.4.2", result.Error);
+    }
+
     [TestMethod]
     public void Render_KeepsTheNamespacesWhereTwoNamesWouldReadTheSame()
     {

@@ -29,6 +29,7 @@ ref api Some.Package 2.0.0 --since 1.4.0
 ref api path/to/Some.Package.2.0.0.nupkg --framework netstandard2.0 --type 'Some.Namespace.*'
 ref diff path/to/old.dll path/to/new.dll
 ref dif path/to/old.nupkg path/to/new.nupkg --framework net10.0
+ref diff Serilog 4.3.0 4.4.2
 ref diff
 ref sdk path/to/App.csproj
 ref review . --catalog-only
@@ -969,13 +970,14 @@ does not establish AOT compatibility.
   a version and members by their whole signature, so a changed signature is one removed and one added line,
   and a type that moved to another assembly of the same package is no change. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
-* **Packages in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both packages have,
-  or the one of `--framework`. When they share none, a note says which two were taken. An assembly that lies in both is
-  taken from `lib/`, because one in `ref/` has no method bodies. Every other DLL or EXE of the package (`analyzers/`,
-  `tools/`, build tasks) is compared with the one at the same path, so an analyzer that lies in the folders of three
-  Roslyn versions is compared three times. Native DLLs and satellite assemblies are compared by the hash of the file, as
-  every file of the package is. Of the `.nuspec` the ID, the version, the description, the tags and the dependencies are
-  compared, and any other change in it shows as another hash.
+* **Packages in `ref diff`:** `ref diff Serilog 4.3.0 4.4.2` downloads both versions from `--source`, and without the
+  second one it takes the newest listed stable version. Of `lib/` and `ref/` one framework folder is compared: the
+  newest that both packages have, or the one of `--framework`. When they share none, a note says which two were taken.
+  An assembly that lies in both is taken from `lib/`, because one in `ref/` has no method bodies. Every other DLL or EXE
+  of the package (`analyzers/`, `tools/`, build tasks) is compared with the one at the same path, so an analyzer that
+  lies in the folders of three Roslyn versions is compared three times. Native DLLs and satellite assemblies are
+  compared by the hash of the file, as every file of the package is. Of the `.nuspec` the ID, the version, the
+  description, the tags and the dependencies are compared, and any other change in it shows as another hash.
 * **Directories in `ref diff`:** Each managed DLL and EXE that both directories have at the same path is compared,
   except satellite assemblies. `git diff --no-index` then compares both directories as a whole, so its part also lists
   files that only one of them has, native DLLs, and each DLL that was built again as a binary file that differs, also

@@ -24,6 +24,7 @@ What you say before that is a guess, so call it one.
 | Which API does this package have? | `ref api <package> <version> --type '*Client*'` |
 | What changed between two versions? | `ref api <package> <new> --since <old>` |
 | What changed between two builds: DLLs, packages, or folders such as what runs on a server and what was built? | `ref diff <old> <new>` (alias `dif`) |
+| What does an update of a package really change? | `ref diff <package> <old version> <new version>` |
 | Which version does this project resolve? | `ref packages <project> --package '<package>'` |
 | Why is this package here? | `ref why <package> <project>` |
 | Which packages and version pins are unused, or set for too many projects? | `ref unused` |

@@ -11,14 +11,14 @@ namespace RefTrace.Tests;
 [TestClass]
 public sealed class PackageApiTests(TestContext context)
 {
-    private const string Source = "https://feed.example/v3/index.json";
+    internal const string Source = "https://feed.example/v3/index.json";
     private const string Registration = "https://feed.example/registration/";
 
     private static readonly byte[] Fixture = File.ReadAllBytes(LanguageMetadataTests.FixturePath());
     private static readonly byte[] Model = File.ReadAllBytes(typeof(ApiType).Assembly.Location);
 
     // A package source held in memory: URL to status and body.
-    private sealed class MemorySource : HttpMessageHandler
+    internal sealed class MemorySource : HttpMessageHandler
     {
         private readonly Dictionary<string, (HttpStatusCode Status, byte[] Body)> _answers = new(StringComparer.Ordinal);
         public List<string> Requests { get; } = [];
@@ -62,7 +62,7 @@ public sealed class PackageApiTests(TestContext context)
         => $$"""{"catalogEntry":{"version":"{{version}}","published":"{{published}}"{{(listed is null ? "" : ",\"listed\":" + (listed.Value ? "true" : "false"))}}},"packageContent":"https://feed.example/demo.{{version}}.nupkg"}""";
 
     // 1.0.0 sits on a page of its own that the registration only links; 2.1.0 is unlisted; 3.0.0-rc.1 is a prerelease.
-    private static MemorySource DemoSource()
+    internal static MemorySource DemoSource()
     {
         var source = new MemorySource()
             .Add(Source, $$"""{"resources":[{"@type":["Ignored"],"@id":"https://feed.example/ignored/"},{"@type":"RegistrationsBaseUrl/3.6.0","@id":"{{Registration}}"}]}""")

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO.Enumeration;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using NuGet.Versioning;
 using RefTrace.Core;
 using RefTrace.Metadata;
 
@@ -18,19 +19,25 @@ public static partial class CliApplication
         TextWriter output,
         TextWriter error,
         TextReader? input,
-        bool? isInteractive)
+        bool? isInteractive,
+        HttpMessageHandler? packageSource)
     {
-        var command = new Command("diff", "Compare two DLL/EXE assemblies, NuGet packages (.nupkg), files, or directories. Alias: dif.");
+        var command = new Command("diff", "Compare two DLL/EXE assemblies, NuGet packages (.nupkg), files, or directories, or two versions of a package: ref diff Serilog 4.3.0 4.4.2. Alias: dif.");
         command.Aliases.Add("dif");
         var oldPath = new Argument<string?>("old")
         {
             Arity = ArgumentArity.ZeroOrOne,
-            Description = "Old assembly, .nupkg, file, or directory."
+            Description = "Old assembly, .nupkg, file, or directory; or the ID of a package."
         };
         var newPath = new Argument<string?>("new")
         {
             Arity = ArgumentArity.ZeroOrOne,
-            Description = "New assembly, .nupkg, file, or directory."
+            Description = "New assembly, .nupkg, file, or directory; or the old version of the package."
+        };
+        var newVersion = new Argument<string?>("version")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            Description = "New version of the package (default: the newest listed stable version)."
         };
         var framework = new Option<string>("--framework", "-f")
         {
@@ -43,13 +50,19 @@ public static partial class CliApplication
         };
         command.Arguments.Add(oldPath);
         command.Arguments.Add(newPath);
+        command.Arguments.Add(newVersion);
         command.Options.Add(framework);
         command.Options.Add(type);
+        var source = new Option<string>("--source") { DefaultValueFactory = _ => PackageFeed.NuGetOrg, Description = "NuGet V3 service index of the package source." };
+        command.Options.Add(source);
         command.SetAction((parse, token) => ExecuteDiffAsync(
             parse.GetValue(json),
             parse.GetValue(plain),
             parse.GetValue(oldPath),
             parse.GetValue(newPath),
+            parse.GetValue(newVersion),
+            parse.GetValue(source)!,
+            packageSource,
             parse.GetValue(framework),
             parse.GetValue(type)!,
             output,
@@ -65,6 +78,9 @@ public static partial class CliApplication
         bool asPlain,
         string? oldArg,
         string? newArg,
+        string? newVersion,
+        string source,
+        HttpMessageHandler? packageSource,
         string? framework,
         string typePattern,
         TextWriter output,
@@ -75,10 +91,19 @@ public static partial class CliApplication
     {
         try
         {
-            var resolved = await DiffInputParser.ResolveArgsAsync(oldArg, newArg, input, error, interactive, token)
-                .ConfigureAwait(false);
-            var report = await DiffRunner.RunAsync(resolved.OldPath, resolved.NewPath, framework, typePattern, resolved.IgnoredInput, token)
-                .ConfigureAwait(false);
+            DiffReport report;
+            if (DiffRunner.IsPackageWithVersion(oldArg, newArg))
+            {
+                using var feed = new PackageFeed(packageSource);
+                report = await DiffRunner.CompareVersionsAsync(feed, source, oldArg!, newArg!, newVersion, framework, typePattern, token).ConfigureAwait(false);
+            }
+            else
+            {
+                if (newVersion is not null)
+                    throw new InspectionException("invalid-argument", "Three arguments are the ID of a package, its old and its new version: ref diff Serilog 4.3.0 4.4.2.", newVersion);
+                var resolved = await DiffInputParser.ResolveArgsAsync(oldArg, newArg, input, error, interactive, token).ConfigureAwait(false);
+                report = await DiffRunner.RunAsync(resolved.OldPath, resolved.NewPath, framework, typePattern, resolved.IgnoredInput, token).ConfigureAwait(false);
+            }
             if (asJson) WriteJson(output, "diff", report);
             else if (asPlain) await output.WriteLineAsync(DiffText.Render(report).AsMemory(), token).ConfigureAwait(false);
             else TerminalRenderer.Render("diff", report, output);
@@ -273,8 +298,8 @@ internal static class DiffRunner
 
         if (oldIsPkg && newIsPkg)
         {
-            var report = await ComparePackagesAsync(oldPath, newPath, framework, typePattern, ignoredInput, token).ConfigureAwait(false);
-            return report;
+            return ComparePackages(await ReadPackageAsync(oldPath, token).ConfigureAwait(false), await ReadPackageAsync(newPath, token).ConfigureAwait(false),
+                framework, typePattern, ignoredInput, token);
         }
 
         if (oldIsAsm || newIsAsm || oldIsPkg || newIsPkg)
@@ -357,16 +382,36 @@ internal static class DiffRunner
         return (results.ToImmutable(), status);
     }
 
-    private static async Task<DiffReport> ComparePackagesAsync(
-        string oldPath,
-        string newPath,
+    private sealed record PackageInput(string Source, byte[] Bytes, string? TimestampUtc);
+
+    private static async Task<PackageInput> ReadPackageAsync(string path, CancellationToken token)
+        => new(path, await File.ReadAllBytesAsync(path, token).ConfigureAwait(false), File.GetLastWriteTimeUtc(path).ToString("O"));
+
+    // `Serilog 4.3.0`: nothing on the disk has the name, and the second one is a version.
+    internal static bool IsPackageWithVersion(string? id, string? version)
+        => id is not null && version is not null && NuGetVersion.TryParse(version, out _) && !Path.Exists(id) && !Path.Exists(version);
+
+    internal static async Task<DiffReport> CompareVersionsAsync(PackageFeed feed, string source, string id, string oldVersion, string? newVersion, string? framework, string typePattern, CancellationToken token)
+    {
+        var releases = await feed.ReleasesAsync(source, id, token).ConfigureAwait(false);
+        return ComparePackages(await DownloadAsync(oldVersion).ConfigureAwait(false), await DownloadAsync(newVersion).ConfigureAwait(false), framework, typePattern, [], token);
+
+        async Task<PackageInput> DownloadAsync(string? version)
+        {
+            var file = await feed.DownloadAsync(PackageFeed.Select(id, releases, version, prerelease: false), token).ConfigureAwait(false);
+            return new(file.Source, file.Bytes, file.Published);
+        }
+    }
+
+    private static DiffReport ComparePackages(
+        PackageInput before,
+        PackageInput after,
         string? framework,
         string typePattern,
         Ward.EquatableArray<string> ignoredInput,
         CancellationToken token)
     {
-        var oldBytes = await File.ReadAllBytesAsync(oldPath, token).ConfigureAwait(false);
-        var newBytes = await File.ReadAllBytesAsync(newPath, token).ConfigureAwait(false);
+        var ((oldPath, oldBytes, oldTime), (newPath, newBytes, newTime)) = (before, after);
         var oldSnap = PackageArchive.ReadForDiff(oldBytes, oldPath, framework);
         var newSnap = PackageArchive.ReadForDiff(newBytes, newPath, framework);
         var notes = ImmutableArray.CreateBuilder<string>();
@@ -389,8 +434,6 @@ internal static class DiffRunner
             }
         }
 
-        var oldTime = File.GetLastWriteTimeUtc(oldPath).ToString("O");
-        var newTime = File.GetLastWriteTimeUtc(newPath).ToString("O");
         var beforeSide = new DiffSide(oldPath, "package", oldSnap.Id, oldSnap.Version, null, oldSnap.SelectedFramework, null, oldTime, oldSnap.Sha256);
         var afterSide = new DiffSide(newPath, "package", newSnap.Id, newSnap.Version, null, newSnap.SelectedFramework, null, newTime, newSnap.Sha256);
 
