@@ -25,6 +25,13 @@ public static class DiffInspector
     public const string NormalizedIlStatus = "normalized-il";
     public const string NotComparedStatus = "not-compared";
 
+    public static bool IsManaged(byte[] bytes)
+    {
+        using var pe = new PEReader(new MemoryStream(bytes, writable: false));
+        try { return pe.HasMetadata; }
+        catch (BadImageFormatException) { return false; }
+    }
+
     public static DiffReport CompareAssemblies(string oldPath, string newPath, string typePattern = "*")
     {
         var fullOld = Path.GetFullPath(oldPath);

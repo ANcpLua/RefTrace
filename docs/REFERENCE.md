@@ -969,11 +969,13 @@ does not establish AOT compatibility.
   a version and members by their whole signature, so a changed signature is one removed and one added line,
   and a type that moved to another assembly of the same package is no change. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
-* **Packages in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both packages have,
-  or the one of `--framework`. When they share none, a note says which two were taken. Every other DLL of the package
-  (`analyzers/`, `tools/`, build tasks) is compared with the one at the same path, so an analyzer that lies in the
-  folders of three Roslyn versions is compared three times. Native DLLs and satellite assemblies are compared by the
-  hash of the file alone. `--type` limits the API, the methods, the attributes and the effects, not the shapes and
+* **Packages and directories in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both
+  packages have, or the one of `--framework`. When they share none, a note says which two were taken. Every other DLL or
+  EXE of the package (`analyzers/`, `tools/`, build tasks), and every one of a directory, is compared with the one at the
+  same path, so an analyzer that lies in the folders of three Roslyn versions is compared three times. Native DLLs and
+  satellite assemblies are compared by the hash of the file alone, and an assembly that can't be read is named in a
+  note. In a directory `git diff --no-index` compares the other files, and it lists each DLL that was built again as a
+  binary file that differs, also when nothing in it changed. `--type` limits the API, the methods, the attributes and the effects, not the shapes and
   layers.
 * **Method bodies in `ref diff`:** A method is changed when its compiled body does something else, and a rebuild of the
   same source changes nothing. `MethodBodies.cs` writes each body as text: names and values in place of tokens, the long

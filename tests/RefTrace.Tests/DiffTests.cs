@@ -300,13 +300,53 @@ public sealed class DiffTests(TestContext context)
 
         Assert.AreEqual(0, result.Exit, result.Output);
         using var doc = JsonDocument.Parse(result.Output);
-        var assemblies = doc.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray()
-            .Select(a => $"{a.GetProperty("name").GetString()} {(a.GetProperty("identicalBytes").GetBoolean() ? "same" : "differs")}").ToArray();
         Assert.AreSequenceEqual(
         [
-            "analyzers/dotnet/roslyn5.0/cs/Gen.dll same", "analyzers/dotnet/roslyn5.6/cs/Gen.dll differs", "RefTrace.EffectsSince differs", "tools/net10.0/any/Gen.dll differs"
-        ], assemblies);
+            "analyzers/dotnet/roslyn5.0/cs/Gen.dll same", "analyzers/dotnet/roslyn5.6/cs/Gen.dll differs", "Gen.dll differs", "tools/net10.0/any/Gen.dll differs"
+        ], ComparedAssemblies(doc));
     }
+
+    [TestMethod]
+    public async Task FolderDiff_ComparesTheAssembliesThatBothFoldersHave()
+    {
+        var before = Directory.CreateDirectory(Path.Combine(TempDir(), "plugins")).Parent!.FullName;
+        var after = Directory.CreateDirectory(Path.Combine(TempDir(), "plugins")).Parent!.FullName;
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
+        File.Copy(OrdersPath("New"), Path.Combine(after, "App.dll"));
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "plugins", "Same.exe"));
+        File.Copy(OrdersPath("Old"), Path.Combine(after, "plugins", "Same.exe"));
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "Gone.dll"));
+        await File.WriteAllTextAsync(Path.Combine(before, "native.dll"), "machine code", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "native.dll"), "other machine code", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(before, "app.json"), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "app.json"), "two\n", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+
+        Assert.AreEqual(0, result.Exit, result.Output);
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreSequenceEqual(["App.dll differs", "plugins/Same.exe same"], ComparedAssemblies(doc));
+        Assert.Contains("+two", doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!);
+    }
+
+    [TestMethod]
+    public async Task FolderDiff_SaysWhichAssemblyItCouldNotRead()
+    {
+        var (before, after) = (TempDir(), TempDir());
+        var broken = await File.ReadAllBytesAsync(OrdersPath("New"), context.CancellationToken);
+        broken.AsSpan(broken.AsSpan().IndexOf("BSJB"u8) + 32, 64).Fill(0xff);
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
+        await File.WriteAllBytesAsync(Path.Combine(after, "App.dll"), broken, context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--plain");
+
+        Assert.AreEqual(0, result.Exit, result.Error);
+        Assert.Contains("Note: App.dll: not compared.", result.Output);
+    }
+
+    private static string[] ComparedAssemblies(JsonDocument report)
+        => [.. report.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray()
+            .Select(a => $"{a.GetProperty("name").GetString()} {(a.GetProperty("identicalBytes").GetBoolean() ? "same" : "differs")}")];
 
     [TestMethod]
     public void Render_KeepsTheNamespacesWhereTwoNamesWouldReadTheSame()

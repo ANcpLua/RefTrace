@@ -125,8 +125,8 @@ public sealed record DiffReport(
     EquatableArray<string> Notes = default)
 {
     public bool IsEmpty =>
-        Mode == "text"
-            ? string.IsNullOrEmpty(TextDiff)
+        TextDiff is not null
+            ? TextDiff.Length == 0
             : Assemblies.All(static assembly => assembly.IsEmpty)
               && (Package is null
                   || (Package.Files.IsEmpty

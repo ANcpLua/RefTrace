@@ -254,6 +254,11 @@ public static class PackageArchive
         }
     }
 
+    // Satellite assemblies hold translations and no code; their files are compared like all others.
+    public static bool IsAssemblyFile(string path)
+        => (path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+           && !path.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase);
+
     // Reads archive file hashes, .nuspec metadata/dependencies, and the assemblies for `ref diff`: those of one framework
     // folder of lib/ and ref/, and every other DLL of the package (analyzers/, tools/, tasks/).
     public static PackageDiffSnapshot ReadForDiff(byte[] package, string source, string? framework = null)
@@ -299,10 +304,7 @@ public static class PackageArchive
                 throw new InspectionException("target-not-found",
                     $"The package has no lib/ or ref/ framework folder '{framework}'.", framework, []);
             }
-            // Satellite assemblies hold translations and no code; their files are compared by hash like all others.
-            var others = archive.Entries.Except(libraries.Select(static item => item.Entry))
-                .Where(entry => entry.FullName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    && !entry.FullName.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase))
+            var others = archive.Entries.Except(libraries.Select(static item => item.Entry)).Where(static entry => IsAssemblyFile(entry.FullName))
                 .ExceptBy(assemblies.Select(static entry => entry.Path).ToArray(), static entry => entry.FullName, StringComparer.Ordinal);
             assemblies.AddRange(others.Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))));
 

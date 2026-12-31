@@ -252,7 +252,7 @@ internal static class DiffRunner
         {
             if (framework is not null)
                 throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
-            return await RunTextDiffAsync(oldPath, newPath, "directory", ignoredInput, token).ConfigureAwait(false);
+            return await CompareDirectoriesAsync(oldPath, newPath, typePattern, ignoredInput, token).ConfigureAwait(false);
         }
 
         var oldExt = Path.GetExtension(oldPath);
@@ -282,6 +282,58 @@ internal static class DiffRunner
         if (framework is not null)
             throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
         return await RunTextDiffAsync(oldPath, newPath, "file", ignoredInput, token).ConfigureAwait(false);
+    }
+
+    // git says of two DLLs only that they differ, so the assemblies that both folders have are compared as well.
+    private static async Task<DiffReport> CompareDirectoriesAsync(string oldPath, string newPath, string typePattern, Ward.EquatableArray<string> ignoredInput, CancellationToken token)
+    {
+        var report = await RunTextDiffAsync(oldPath, newPath, "directory", ignoredInput, token).ConfigureAwait(false);
+        var notes = ImmutableArray.CreateBuilder<string>();
+        var (assemblies, status) = CompareAssemblies(
+            AssemblyFiles(oldPath).Intersect(AssemblyFiles(newPath), StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                .Select(name => (name, Read(Path.Combine(oldPath, name)), Read(Path.Combine(newPath, name)))),
+            typePattern, notes, token);
+        return report with { Mode = "directory", Assemblies = assemblies, MethodBodyDiffStatus = status, Notes = [.. report.Notes, .. notes] };
+
+        static IEnumerable<string> AssemblyFiles(string root)
+            => Directory.EnumerateFiles(root, "*", new EnumerationOptions { RecurseSubdirectories = true }).Where(PackageArchive.IsAssemblyFile)
+                .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'));
+        static DiffAssemblyInput Read(string file) => new(File.ReadAllBytes(file), file, File.GetLastWriteTimeUtc(file).ToString("O"));
+    }
+
+    // The pairs are read one after the other: a folder that was published with its runtime holds hundreds of megabytes.
+    private static (Ward.EquatableArray<DiffAssemblyResult> Assemblies, string MethodBodyStatus) CompareAssemblies(
+        IEnumerable<(string Name, DiffAssemblyInput Before, DiffAssemblyInput After)> pairs,
+        string typePattern,
+        ImmutableArray<string>.Builder notes,
+        CancellationToken token)
+    {
+        var results = ImmutableArray.CreateBuilder<DiffAssemblyResult>();
+        var status = "not-applicable";
+        foreach (var (name, before, after) in pairs)
+        {
+            token.ThrowIfCancellationRequested();
+            // A native DLL has nothing to compare but its bytes, and that they differ stands in the list of files.
+            if (!DiffInspector.IsManaged(before.Bytes) || !DiffInspector.IsManaged(after.Bytes)) continue;
+            if (status == "not-applicable") status = DiffInspector.NormalizedIlStatus;
+            if (before.Bytes.AsSpan().SequenceEqual(after.Bytes))
+            {
+                results.Add(new(name, true, [], [], [], []));
+                continue;
+            }
+            try
+            {
+                var pair = DiffInspector.CompareAssemblyPair(before, after, typePattern);
+                if (DiffInspector.MethodBodyStatus(pair.Before, pair.After) != DiffInspector.NormalizedIlStatus) status = DiffInspector.NotComparedStatus;
+                notes.AddRange(DiffInspector.BuildNotes(pair.Before, pair.After).Concat(pair.Notes).Select(note => $"{name}: {note}"));
+                results.Add(pair.Result with { Name = name });
+            }
+            catch (Exception exception) when (exception is BadImageFormatException or InspectionException)
+            {
+                notes.Add($"{name}: not compared. {exception.Message}");
+            }
+        }
+        return (results.ToImmutable(), status);
     }
 
     private static async Task<DiffReport> ComparePackagesAsync(
@@ -329,29 +381,11 @@ internal static class DiffRunner
         var newAsmMap = newSnap.Assemblies.ToDictionary(NameInPackage, StringComparer.OrdinalIgnoreCase);
         var addedAssemblies = newAsmMap.Keys.Except(oldAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
         var removedAssemblies = oldAsmMap.Keys.Except(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
-        var assemblyResults = ImmutableArray.CreateBuilder<DiffAssemblyResult>();
-        var methodBodyStatus = DiffInspector.NormalizedIlStatus;
-        foreach (var name in oldAsmMap.Keys.Intersect(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
-        {
-            var oldEntry = oldAsmMap[name];
-            var newEntry = newAsmMap[name];
-            try
-            {
-                var pair = DiffInspector.CompareAssemblyPair(
-                    new(oldEntry.Bytes, $"{oldPath}!/{oldEntry.Path}", oldTime),
-                    new(newEntry.Bytes, $"{newPath}!/{newEntry.Path}", newTime),
-                    typePattern);
-                if (DiffInspector.MethodBodyStatus(pair.Before, pair.After) != DiffInspector.NormalizedIlStatus)
-                    methodBodyStatus = DiffInspector.NotComparedStatus;
-                foreach (var note in DiffInspector.BuildNotes(pair.Before, pair.After).Concat(pair.Notes))
-                    notes.Add($"{name}: {note}");
-                assemblyResults.Add(name == newEntry.Path ? pair.Result with { Name = name } : pair.Result);
-            }
-            catch (Exception ex) when (ex is BadImageFormatException or InspectionException { Code: "unsupported-artifact" })
-            {
-                // Native or non-assembly DLL next to managed ones.
-            }
-        }
+        var (assemblies, methodBodyStatus) = CompareAssemblies(
+            oldAsmMap.Keys.Intersect(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).Select(name => (name,
+                new DiffAssemblyInput(oldAsmMap[name].Bytes, $"{oldPath}!/{oldAsmMap[name].Path}", oldTime),
+                new DiffAssemblyInput(newAsmMap[name].Bytes, $"{newPath}!/{newAsmMap[name].Path}", newTime))),
+            typePattern, notes, token);
 
         var summary = new DiffPackageSummary(
             oldSnap.SelectedFramework,
@@ -363,8 +397,7 @@ internal static class DiffRunner
             depChanges,
             addedAssemblies,
             removedAssemblies);
-        return new("package", beforeSide, afterSide, methodBodyStatus,
-            assemblyResults.ToImmutable(), summary, IgnoredInput: ignoredInput, Notes: notes.ToImmutable());
+        return new("package", beforeSide, afterSide, methodBodyStatus, assemblies, summary, IgnoredInput: ignoredInput, Notes: notes.ToImmutable());
     }
 
     // A framework folder of lib/ or ref/ holds one assembly of a name, and the two packages can differ in the folder.
@@ -461,7 +494,7 @@ internal static class DiffRunner
         var after = new DiffSide(newPath, kind, Path.GetFileName(newPath), null, null, null, null,
             (kind == "file" ? File.GetLastWriteTimeUtc(newPath) : Directory.GetLastWriteTimeUtc(newPath)).ToString("O"), newSha);
         return new("text", before, after, "not-applicable", [], TextDiff: stdout.TrimEnd(), IgnoredInput: ignoredInput,
-            Notes: ["Used git diff --no-index for non-.NET inputs."]);
+            Notes: ["The text is compared with git diff --no-index."]);
     }
 
     private sealed class DependencyKeyComparer : IEqualityComparer<(string Framework, string Id)>
@@ -492,12 +525,6 @@ internal static partial class DiffText
             lines.Add($"Ignored input: {string.Join(" ", report.IgnoredInput)}");
         foreach (var note in report.Notes)
             lines.Add($"Note: {note}");
-
-        if (report.Mode == "text")
-        {
-            lines.Add(string.IsNullOrEmpty(report.TextDiff) ? "No differences." : report.TextDiff);
-            return string.Join(Environment.NewLine, lines);
-        }
 
         if (report.Package is { } pkg)
         {
@@ -545,6 +572,7 @@ internal static partial class DiffText
         }
 
         if (report.IsEmpty) lines.Add("No differences.");
+        if (!string.IsNullOrEmpty(report.TextDiff)) lines.Add(report.TextDiff);
         return string.Join(Environment.NewLine, lines);
     }
 
