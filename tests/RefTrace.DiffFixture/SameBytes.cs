@@ -8,7 +8,8 @@ namespace RefTrace.Diff;
 //
 // That holds only while both versions have as many rows before these. So the projects compile this file before the other
 // cases, the anonymous types of all files have as many properties and letters in both versions, and signatures, local
-// variables and attributes name as many types.
+// variables and attributes name as many types. DiffTruthTableTests.SameBytes_HasTheSameBytesInBothBuilds is red when they
+// don't.
 public static class SameBytes
 {
 #if NEW

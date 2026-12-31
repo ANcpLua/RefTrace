@@ -989,19 +989,20 @@ does not establish AOT compatibility.
   the state machine of an async method or iterator and what an iterator does in a `finally` block belong to the method
   they are written in, because their own names hold ordinals that any member above can shift. So a renamed local
   variable, a comment, members in another order, another folder or another version give no difference, and a changed
-  `const` names every method that uses it. A renamed range variable of a query (`let`, a second `from`) does count,
-  because its name is the name of a property. `override` that became `new virtual`, `[SkipLocalsInit]` and another
-  calling convention of a function pointer count as well. The line and the path that the compiler fills in for
-  `[CallerLineNumber]` and `[CallerFilePath]` don't count when the called method lies in the same assembly. The
-  attribute of a method in another assembly can't be seen from here, so there a moved line and another folder do count.
-  A member that is `[CompilerGenerated]` in both builds is not listed: a record with one more field shows its two
-  constructors, not its `Equals`. A changed method of a type with `[GeneratedCode]` is counted in a note, and the
-  effects of such a type are left out. Of the same source, only 1 to 10 % of the bodies are equal between Debug and
-  Release (three projects, 2026-12-31), and a reference assembly has none. Changed bodies are then not listed,
-  `methodBodyDiffStatus` is `not-compared`, and a note says why. An async method that one build compiles to a state
-  machine and the other with `runtime-async=on` is counted in a note as well. Another version of the compiler can write
-  other IL for the same source, and the report can't tell. Checked on 2026-12-31 on three pairs of `ANcpLua.Ward`
-  packages (1.0.1 to 1.0.4): the 18 types it named are those of the 18 files that git shows as changed.
+  `const` names every method that uses it. A renamed range variable of a query (`let`, a second `from`) does count, and
+  so does a renamed property of an anonymous object that never leaves its method: compiled, both look like a property
+  whose name ends up in JSON. `override` that became `new virtual`, `[SkipLocalsInit]` and another calling convention of
+  a function pointer count as well. The line and the path that the compiler fills in for `[CallerLineNumber]` and
+  `[CallerFilePath]` don't count when the called method lies in the same assembly. The attribute of a method in another
+  assembly can't be seen from here, so there a moved line and another folder do count. A member that is
+  `[CompilerGenerated]` in both builds is not listed: a record with one more field shows its two constructors, not its
+  `Equals`. A changed method of a type with `[GeneratedCode]` is counted in a note, and the effects of such a type are
+  left out. Of the same source, only 1 to 10 % of the bodies are equal between Debug and Release (three projects,
+  2026-12-31), and a reference assembly has none. Changed bodies are then not listed, `methodBodyDiffStatus` is
+  `not-compared`, and a note says why. An async method that one build compiles to a state machine and the other with
+  `runtime-async=on` is counted in a note as well. Another version of the compiler can write other IL for the same
+  source, and the report can't tell. Checked on 2026-12-31 on three pairs of `ANcpLua.Ward` packages (1.0.1 to 1.0.4):
+  the 18 types it named are those of the 18 files that git shows as changed.
 * **Attributes in `ref diff`:** `attributeChanges` says which attribute the assembly, the module, a type, a member, a
   parameter or a type parameter lost, gained or has with another value, for what both builds hold: a removed
   `[Authorize]` changes no method body. `[MethodImpl]`, `[StructLayout]`, `[FieldOffset]`, `[MarshalAs]` and

@@ -1,3 +1,5 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using RefTrace.Cli;
 using RefTrace.Core;
 using RefTrace.Metadata;
@@ -53,6 +55,7 @@ public sealed class DiffTruthTableTests
         Row("AnonymousTypes", changed: [".Answer(Int32)"]),
         Row("ArrayContents", changed: [".Mark()", ".Steps()", ".Weights()"]),
         Row("BesideTheInstructions", changed: [".Locked()", ".ProcessId()", ".Uncleared(Int32)"]),
+        Row("BesideTheLine", changed: [".Limit(Int32)", ".Text()"]),
         Row("CalledOverload", changed: [".Append(System.Text.StringBuilder)", ".Cut(System.Decimal)", ".Name(String)"]),
         Row("CallerLine", changed: [".Reworded()"]),
         Row("Callers", changed: [".Price(Int32)"]),
@@ -62,6 +65,8 @@ public sealed class DiffTruthTableTests
         ]),
         Row("Comparison", changed: [".IsBefore(Int32,Int32)", ".IsWithin(Int32,Int32)", ".SumTo(Int32)"]),
         Row("Constants", changed: [".IsFull(Int32)", ".IsUrgent(RefTrace.Diff.Constants+Level)"]),
+        Row("Conversions", changed: ["+Money.op_Explicit(RefTrace.Diff.Conversions+Money) -> Int64"],
+            added: ["+Money.op_Explicit(RefTrace.Diff.Conversions+Money) -> Double"]),
         Row("FunctionPointers", changed: [".Called(IntPtr,Int32)"]),
         Row("Initializers", changed:
         [
@@ -93,6 +98,8 @@ public sealed class DiffTruthTableTests
         // --- The change stands in code that the compiler put somewhere else ---
         Row("ExtensionMembers", changed: [".Tripled(String)"], added: [".Added(String)"]),
         Row("FirstLambda", changed: [".CountPositive(Int32[])"]),
+        Row("HandedOut", changed: [".Rows(Int32[])"]),
+        Row("ImportedInside", changed: [".ProcessId()"]),
         Row("InsideAsync", changed:
         [
             ".BecameAsync(System.Threading.Tasks.Task`1<Int32>)", ".BodyAsync(System.Threading.Tasks.Task`1<Int32>)",
@@ -112,13 +119,13 @@ public sealed class DiffTruthTableTests
         [
             ".AsDelegate()", ".Capturing(Int32)", ".Generic(<1>:!!0[])", ".Iterator(Int32)", ".Plain(Int32)", ".Recursive(Int32)"
         ]),
+        Row("InstanceMembers", changed: ["+Cached.Shared(Int32[])"], added: ["+Cached.SaveAsync()", "+Cached.Sum(Int32[])"]),
         Row("OtherCapture", changed: [".InIterator(Int32[])", ".InLambda(Int32[])"]),
+        Row("OtherLocalFunction", changed: [".IsEven(Int32)", ".Run(Int32)"]),
         Row("SwappedLambdas", changed: [".Chain(Int32[])"]),
 
-        // --- Named although nothing changed ---
-        // The compiler keeps a range variable of a query as a property of an anonymous type, and there it looks like the
-        // property in AnonymousTypes, whose name counts. docs/REFERENCE.md says so.
-        Row("RangeVariable", changed: [".Rest(Int32[],Int32)"])
+        // --- Named although nothing changed: docs/REFERENCE.md says so ---
+        Row("UnseenNames", changed: [".Product(Int32)", ".Rest(Int32[],Int32)"])
     ];
 
     private static TestDataRow<(string, string[], string[], string[])> Row(string type,
@@ -149,6 +156,8 @@ public sealed class DiffTruthTableTests
     public void Diff_NamesTheAttributesThatSaySomethingElse()
         => Assert.AreSequenceEqual(
         [
+            "added assembly RefTrace.Diff: none, now [System.CLSCompliant(False)]",
+            "added method RefTrace.Diff.Attributes.Came(): none, now [System.ComponentModel.EditorBrowsable(1)]",
             "added method RefTrace.Diff.BesideTheInstructions.Locked(): none, now [MethodImpl(Synchronized)]",
             "added method RefTrace.Diff.BesideTheInstructions.Uncleared(Int32): none, now [System.Runtime.CompilerServices.SkipLocalsInit]",
             "changed field RefTrace.Diff.AttributesInTables+Placed.Value: [FieldOffset(4)], now [FieldOffset(8)]",
@@ -208,6 +217,24 @@ public sealed class DiffTruthTableTests
         var report = DiffInspector.CompareAssemblies(Build("Old"), Build("OldAgain"));
         Assert.AreNotEqual(report.Before.Mvid, report.After.Mvid);
         Assert.IsTrue(report.IsEmpty, DiffText.Render(report));
+    }
+
+    // SameBytes is a trap for whoever takes equal bytes for equal methods, and only as long as they are equal. Set and Both
+    // are its other half: the same methods with other bytes.
+    [TestMethod]
+    public void SameBytes_HasTheSameBytesInBothBuilds()
+    {
+        Assert.AreEqual(BytesOf("Old", static name => name is not ("Set" or "Both")), BytesOf("New", static name => name is not ("Set" or "Both")));
+        Assert.AreNotEqual(BytesOf("Old", static name => name is "Set" or "Both"), BytesOf("New", static name => name is "Set" or "Both"));
+    }
+
+    private static string BytesOf(string version, Func<string, bool> isAskedFor)
+    {
+        using var pe = new PEReader(File.OpenRead(Build(version)));
+        var reader = pe.GetMetadataReader();
+        var type = reader.TypeDefinitions.Select(reader.GetTypeDefinition).Single(type => reader.GetString(type.Name) == "SameBytes");
+        return List(type.GetMethods().Select(reader.GetMethodDefinition).Where(method => isAskedFor(reader.GetString(method.Name)))
+            .Select(method => $"{reader.GetString(method.Name)} {Convert.ToHexString(pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes()!)}"));
     }
 
     // A row with a misspelled type would find nothing, and pass where nothing is expected.
