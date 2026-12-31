@@ -30,14 +30,16 @@ public sealed class FixedClock(DateTime now) : IClock
 
 public static class Clocks
 {
-    [Effects("non-determinism")] public static DateTime Now() => DateTime.Now;
+    [Effects("environment", "non-determinism")] public static DateTime Now() => DateTime.Now;
     [Effects("non-determinism")] public static DateTime UtcNow() => DateTime.UtcNow;
-    [Effects("non-determinism")] public static DateTime Today() => DateTime.Today;
+    [Effects("environment", "non-determinism")] public static DateTime Today() => DateTime.Today;
+    [Effects("environment", "non-determinism")] public static DateTimeOffset DateTimeOffsetNow() => DateTimeOffset.Now;
     [Effects("non-determinism")] public static DateTimeOffset OffsetNow() => DateTimeOffset.UtcNow;
     [Effects("non-determinism")] public static long Ticks() => Environment.TickCount64;
     [Effects("non-determinism")] public static long Timestamp() => Stopwatch.GetTimestamp();
     [Effects("non-determinism")] public static DateTimeOffset SystemProvider() => TimeProvider.System.GetUtcNow();
     [Effects("non-determinism")] public static DateTimeOffset PassedProvider(TimeProvider time) => time.GetUtcNow();
+    [Effects("environment", "non-determinism")] public static DateTimeOffset PassedProviderLocalNow(TimeProvider time) => time.GetLocalNow();
     [Effects("non-determinism")] public static TimeSpan ProviderElapsedOneArg(TimeProvider time, long start) => time.GetElapsedTime(start);
     [Effects] public static TimeSpan ProviderElapsedTwoArgs(TimeProvider time, long start, long end) => time.GetElapsedTime(start, end);
     [Effects] public static TimeSpan StopwatchElapsedTwoArgs(long start, long end) => Stopwatch.GetElapsedTime(start, end);

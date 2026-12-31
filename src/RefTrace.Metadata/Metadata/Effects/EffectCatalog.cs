@@ -84,6 +84,12 @@ internal static class EffectCatalog
         return null;
     }
 
+    // Calls already classified as non-determinism (clock reads) that also read the local time zone.
+    public static bool ReadsLocalTimeZone(string type, string member)
+        => type == "System.DateTime" && member is "get_Now" or "get_Today"
+           || type == "System.DateTimeOffset" && member == "get_Now"
+           || type == "System.TimeProvider" && member == "GetLocalNow";
+
     // Decided at each call: a format, a culture or a comparison among the arguments settles it.
     public static (EffectKind Kind, string Reason)? ClassifyCulture(EffectMethodReference called, EffectType on, IReadOnlyList<EffectValue> arguments)
         => ReadsCulture(called, on, arguments)
