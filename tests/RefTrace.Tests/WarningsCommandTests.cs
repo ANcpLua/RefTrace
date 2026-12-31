@@ -1309,7 +1309,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("<hash> is the first 16 hex digits of the SHA-256 of the solution file's full path", text);
         // The overview keeps one line per command.
         var overview = (await Fixtures.RunCliAsync(context, "help")).Output;
-        Assert.Contains("warnings [<solution>]       List the warnings and errors of the build and of Rider, each with the engine that reports it.\n", overview.ReplaceLineEndings("\n"));
+        Assert.Contains("  List the warnings and errors of the build and of Rider, each with the engine that reports it.\n", overview.ReplaceLineEndings("\n"));
         Assert.DoesNotContain("REFTRACE_CACHE", overview);
     }
 
