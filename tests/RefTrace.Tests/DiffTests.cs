@@ -386,6 +386,8 @@ public sealed class DiffTests(TestContext context)
     public async Task FolderDiff_SaysWhichAssemblyItCouldNotRead()
     {
         var (before, after) = (TempDir(), TempDir());
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "Native.exe"));
+        await File.WriteAllTextAsync(Path.Combine(after, "Native.exe"), "machine code", context.CancellationToken);
         var broken = await File.ReadAllBytesAsync(OrdersPath("New"), context.CancellationToken);
         broken.AsSpan(broken.AsSpan().IndexOf("BSJB"u8) + 32, 64).Fill(0xff);
         File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
@@ -395,6 +397,7 @@ public sealed class DiffTests(TestContext context)
 
         Assert.AreEqual(0, result.Exit, result.Error);
         Assert.Contains("Note: App.dll: not compared.", result.Output);
+        Assert.Contains("Note: Native.exe: not compared. Only the old one is managed code.", result.Output);
     }
 
     private static string[] ComparedAssemblies(JsonDocument report)

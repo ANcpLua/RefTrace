@@ -334,7 +334,9 @@ internal static class DiffRunner
             {
                 var (before, after) = (readBefore(), readAfter());
                 // A native DLL has nothing to compare but its bytes, and that they differ stands in the list of files.
-                if (!DiffInspector.IsManaged(before.Bytes) || !DiffInspector.IsManaged(after.Bytes)) continue;
+                var (wasManaged, isManaged) = (DiffInspector.IsManaged(before.Bytes), DiffInspector.IsManaged(after.Bytes));
+                if (wasManaged != isManaged) notes.Add($"{name}: not compared. Only the {(isManaged ? "new" : "old")} one is managed code.");
+                if (!wasManaged || !isManaged) continue;
                 if (status == "not-applicable") status = DiffInspector.NormalizedIlStatus;
                 if (before.Bytes.AsSpan().SequenceEqual(after.Bytes))
                 {

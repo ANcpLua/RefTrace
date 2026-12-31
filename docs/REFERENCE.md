@@ -1008,18 +1008,18 @@ does not establish AOT compatibility.
   `[Serializable]` are read from the flags and tables that the compiler makes of them. Attributes that stand for a
   keyword or tell of the compiler's own work (`[Nullable]`, `[IsReadOnly]`, `[AsyncStateMachine]`, `[Debugger…]`,
   `[GeneratedCode]`) are left out, and one that RefTrace doesn't know is shown. The version, the framework and Debug or
-  Release stand at the head of the report, and the file version and the informational version are left out. The order of
-  attributes and of named arguments, the place in the source that `[TestMethod]` and `[Fact]` take as a path and a line,
-  and the version in the assembly name of a `typeof` don't count. An enum from another assembly shows its number, and
-  when it isn't an `int` the attribute shows its bytes. With `--type` the attributes of the assembly and the module are
-  left out.
+  Release stand at the head of the report, and the file version is left out. The informational version stands in the
+  JSON report. The order of attributes and of named arguments, the place in the source that `[TestMethod]` and `[Fact]`
+  take as a path and a line, and the version in the assembly name of a `typeof` don't count. An enum from another
+  assembly shows its number, and when it isn't an `int` the attribute shows its bytes. With `--type` the attributes of
+  the assembly and the module are left out.
 * **Types, constants and embedded files in `ref diff`:** `typeChanges` says of each type that isn't public or protected
   which base class and interfaces it has now, and whether it is new or gone (`type`), and of each constant that isn't
   either which value it has (`constant`): an enum that is only parsed or written as text is in no method body. The
-  public ones stand in `apiChanges`. For a struct with sequential layout, public or not, it also says when its fields
-  are others or stand in another order (`struct`), which is what a native call sees. `resourceChanges` names each
-  embedded file that is new, gone or has another content, with its size and the start of its SHA-256; with `--type` it
-  is empty. Of a `.resources` file that both builds have it names the entries, such as a text of a `.resx` before and
+  public and protected ones stand in `apiChanges`. For a struct with sequential layout, public or not, it also says when
+  its fields are others or stand in another order (`struct`), which is what a native call sees. `resourceChanges` names
+  each embedded file that is new, gone or has another content, with its size and the start of its SHA-256; with `--type`
+  it is empty. Of a `.resources` file that both builds have it names the entries, such as a text of a `.resx` before and
   after, or the XAML of a window in `App.g.resources`. One whose entries ask for a reader of another assembly, as images
   in WinForms do, is compared as a whole. When nothing differs but the bytes, as after a rebuild with another version,
   the text ends with `No differences found, only other bytes.`
