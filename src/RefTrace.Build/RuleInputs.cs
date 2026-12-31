@@ -156,9 +156,11 @@ public static partial class RuleInputs
         return OperatingSystem.IsMacOS() ? error.HResult == 35 : error.HResult == 11;
     }
 
-    internal static FileStream AcquireCacheLock(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
+    internal static FileStream AcquireCacheLock(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken,
+        TimeProvider? timeProvider = null)
     {
-        var deadline = Environment.TickCount64 + (long)Math.Max(1, timeout.TotalMilliseconds);
+        var clock = timeProvider ?? TimeProvider.System;
+        var started = clock.GetTimestamp();
         var announced = false;
         while (true)
         {
@@ -167,7 +169,7 @@ public static partial class RuleInputs
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException error) when (IsLockContention(error) && Environment.TickCount64 < deadline)
+            catch (IOException error) when (IsLockContention(error) && clock.GetElapsedTime(started) < timeout)
             {
                 if (!announced)
                 {
@@ -185,9 +187,11 @@ public static partial class RuleInputs
         }
     }
 
-    internal static async Task<FileStream> AcquireCacheLockAsync(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken)
+    internal static async Task<FileStream> AcquireCacheLockAsync(string lockPath, TimeSpan timeout, TextWriter? progress, CancellationToken cancellationToken,
+        TimeProvider? timeProvider = null)
     {
-        var deadline = Environment.TickCount64 + (long)Math.Max(1, timeout.TotalMilliseconds);
+        var clock = timeProvider ?? TimeProvider.System;
+        var started = clock.GetTimestamp();
         var announced = false;
         while (true)
         {
@@ -196,7 +200,7 @@ public static partial class RuleInputs
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException error) when (IsLockContention(error) && Environment.TickCount64 < deadline)
+            catch (IOException error) when (IsLockContention(error) && clock.GetElapsedTime(started) < timeout)
             {
                 if (!announced)
                 {
@@ -204,7 +208,7 @@ public static partial class RuleInputs
                     if (progress is not null)
                         await progress.WriteLineAsync($"ref warnings: waiting for another run to release the inspection cache lock ({lockPath}).".AsMemory(), cancellationToken).ConfigureAwait(false);
                 }
-                await Task.Delay(25, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(25), clock, cancellationToken).ConfigureAwait(false);
             }
             catch (IOException error) when (IsLockContention(error))
             {

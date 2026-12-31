@@ -38,6 +38,15 @@ public static class Clocks
     [Effects("non-determinism")] public static long Timestamp() => Stopwatch.GetTimestamp();
     [Effects("non-determinism")] public static DateTimeOffset SystemProvider() => TimeProvider.System.GetUtcNow();
     [Effects("non-determinism")] public static DateTimeOffset PassedProvider(TimeProvider time) => time.GetUtcNow();
+    [Effects("non-determinism")] public static TimeSpan ProviderElapsedOneArg(TimeProvider time, long start) => time.GetElapsedTime(start);
+    [Effects] public static TimeSpan ProviderElapsedTwoArgs(TimeProvider time, long start, long end) => time.GetElapsedTime(start, end);
+    [Effects] public static TimeSpan StopwatchElapsedTwoArgs(long start, long end) => Stopwatch.GetElapsedTime(start, end);
+    [Effects("environment")] public static TimeZoneInfo ProviderLocalTimeZone(TimeProvider time) => time.LocalTimeZone;
+    [Effects("environment")] public static DateTime DateTimeToUniversal(DateTime value) => value.ToUniversalTime();
+    [Effects("environment")] public static long DateTimeToFileTime(DateTime value) => value.ToFileTime();
+    [Effects("environment")] public static long DateTimeToFileTimeUtc(DateTime value) => value.ToFileTimeUtc();
+    [Effects("environment")] public static DateTime DateTimeFromFileTime(long fileTime) => DateTime.FromFileTime(fileTime);
+    [Effects("environment")] public static DateTimeOffset DateTimeOffsetFromFileTime(long fileTime) => DateTimeOffset.FromFileTime(fileTime);
     [Effects("non-determinism")] public static Func<DateTime> InLambda() => () => DateTime.UtcNow;
     [Effects("non-determinism")] public static Func<long> AsMethodGroup() => Stopwatch.GetTimestamp;
     [Effects("non-determinism")] public static DateTime ByInterface(IClock clock) => clock.Now;

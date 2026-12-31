@@ -177,7 +177,7 @@ public static partial class CliApplication
             {
                 var report = await AotPublishInspector.RunAsync(parse.GetValue(publishProject)!, parse.GetValue(publishRid)!,
                     parse.GetValue(publishOutput)!, TimeSpan.FromSeconds(parse.GetValue(publishTimeout)),
-                    parse.GetValue(dotnet)!, token, parse.GetValue(publishFramework)).ConfigureAwait(false);
+                    parse.GetValue(dotnet)!, token, parse.GetValue(publishFramework), machine?.Time).ConfigureAwait(false);
                 if (parse.GetValue(json)) WriteJson(output, "aot-publish", report);
                 else if (parse.GetValue(plain)) await output.WriteLineAsync($"Publish: {report.Outcome}; exit code: {report.ExitCode}; log: {report.LogPath}".AsMemory(), token).ConfigureAwait(false);
                 else TerminalRenderer.Render("aot-publish", report, output);
