@@ -28,7 +28,8 @@ public static partial class CliApplication
         var plain = new Option<bool>("--plain") { Description = "Write plain text.", Recursive = true };
         root.Options.Add(plain);
 
-        var versions = new Command("versions", "Compare NuGet package versions.");
+        // ref review's collector calls it with an index it has downloaded. A person who types it means ref outdated.
+        var versions = new Command("versions", "Compare the versions in a saved NuGet index.") { Hidden = true };
         var indexFile = new Argument<string>("index") { Description = "Local NuGet flat-container index JSON." };
         var currentVersion = new Option<string>("--current") { Required = true, Description = "Currently selected package version." };
         var versionsPrerelease = new Option<bool>("--prerelease") { Description = "Compare a stable current version with prereleases too." };

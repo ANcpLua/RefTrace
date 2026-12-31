@@ -246,6 +246,16 @@ public sealed class CliTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task Help_HasAQuestionForEveryCommandAndFitsTheScreen()
+    {
+        var overview = (await RunAsync("help")).Output.ReplaceLineEndings("\n").Split('\n');
+
+        var commands = overview.Where(line => line.StartsWith("  ", StringComparison.Ordinal)).Select(line => line.Trim().Split(' ')[0]);
+        Assert.AreSequenceEqual(CliHelp.Questions.Select(question => question.Command), commands);
+        Assert.IsLessThanOrEqualTo(90, overview.Max(line => line.Length));
+    }
+
+    [TestMethod]
     [DataRow("help")]
     [DataRow("--help")]
     [DataRow("-h")]

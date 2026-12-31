@@ -6,6 +6,36 @@ namespace RefTrace.Cli;
 
 internal static class CliHelp
 {
+    // Whoever reads the overview has a question and looks for its command, so it goes by questions: the packages of a
+    // project, one package or DLL, the code, a running program, ref itself.
+    internal static readonly (string Command, string Question)[] Questions =
+    [
+        ("why", "Why is a package here, and who brings it in?"),
+        ("packages", "Which packages and versions does a project use?"),
+        ("outdated", "Which packages, tools and SDKs have a newer version?"),
+        ("unused", "Which packages can go?"),
+        ("check", "Fail when a forbidden package is there."),
+        ("review", "What would each update change?"),
+        ("api", "Which API does a package have, or what changed in it?"),
+        ("diff", "What changed between two builds, packages or folders?"),
+        ("assembly", "What is in this DLL?"),
+        ("effects", "Which methods touch the clock, files or statics?"),
+        ("shapes", "Which methods are dead, which DI wiring is a trap?"),
+        ("layers", "Do namespaces reach where they must not?"),
+        ("reflection", "Which calls need reflection or dynamic code?"),
+        ("aot", "Does it work as Native AOT?"),
+        ("warnings", "Which warnings do the build and Rider report?"),
+        ("suppressions", "Which suppressions can go?"),
+        ("cleanup", "Format the files you name the way Rider does."),
+        ("sdk", "Which SDK does a folder use, and why?"),
+        ("processes", "Which .NET programs are running?"),
+        ("runtime", "Which DLLs has one of them loaded, and from where?"),
+        ("assets", "The packages and referenced projects as one list."),
+        ("update", "Update ref itself."),
+        ("version", "Which version of ref is this?"),
+        ("help", "How is a command used?")
+    ];
+
     internal static void Configure(RootCommand root, Option<bool> json, TextWriter output, TextWriter error)
     {
         var details = new HelpAction { MaxWidth = 88 };
@@ -50,12 +80,15 @@ internal static class CliHelp
 
     private static void WriteOverview(RootCommand root, TextWriter output)
     {
-        output.WriteLine("ref — trace .NET dependencies and assemblies");
+        output.WriteLine("ref — answers questions about .NET packages, DLLs and builds");
         output.WriteLine("Usage: ref <command> [options]");
         output.WriteLine();
-        var rows = root.Subcommands.Where(command => !command.Hidden)
-            .Select(command => (Label: string.Join(' ', new[] { command.Name }
-                .Concat(command.Arguments.Select(ArgumentLabel))), Description: (command.Description ?? "").Split('\n')[0].TrimEnd())).ToArray();
+        // A command without a question comes last, with the first line of its description.
+        var questions = Questions.ToDictionary(static item => item.Command, static item => item.Question, StringComparer.Ordinal);
+        var rows = root.Subcommands.Where(static command => !command.Hidden)
+            .OrderBy(command => Array.FindIndex(Questions, item => item.Command == command.Name) is var place && place < 0 ? int.MaxValue : place)
+            .Select(command => (Label: string.Join(' ', command.Arguments.Select(ArgumentLabel).Prepend(command.Name)),
+                Description: questions.GetValueOrDefault(command.Name) ?? (command.Description ?? "").Split('\n')[0].TrimEnd())).ToArray();
         var width = rows.Max(item => item.Label.Length) + 2;
         foreach (var item in rows) output.WriteLine("  " + item.Label.PadRight(width) + item.Description);
         output.WriteLine();

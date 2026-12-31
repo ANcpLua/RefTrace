@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* **`ref help`** goes by questions: each command stands with the question it answers, the ones for the packages of a project
+  first. `versions`, which reads a saved NuGet index for `ref review`, is no longer in the list.
 * **`ref diff <package> <old version> [<new version>]`:** downloads both versions of a package and says what changed,
   such as `ref diff Serilog 4.3.0 4.4.2`. Without the new version it takes the newest listed stable one.
 * **`ref diff`** names an effect only for a method that changed itself, and counts the ones that came through a method it
