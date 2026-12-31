@@ -206,7 +206,9 @@ internal static class TerminalRenderer
         {
             Out = output, Ansi = color ? AnsiSupport.Detect : AnsiSupport.No,
             ColorSystem = color ? ColorSystemSupport.Detect : ColorSystemSupport.NoColors,
-            Interactive = InteractionSupport.No
+            Interactive = InteractionSupport.No,
+            // By default Spectre turns escape codes on again under GitHub Actions and other CI, also for a file.
+            Enrichment = new() { UseDefaultEnrichers = false }
         });
         // A pipe has no width. A break in the middle of a name or a path would hide it from grep.
         if (!output.IsTerminal) console.Profile.Width = int.MaxValue;

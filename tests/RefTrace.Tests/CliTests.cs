@@ -406,7 +406,7 @@ public sealed class CliTests(TestContext context)
     public async Task OutputThatIsNoTerminal_IsNotBrokenAtAWidth(params string[] command)
     {
         var name = "Long." + new string('x', 150);
-        var path = Path.Combine(context.TestTempDirectory!, name);
+        var path = Path.Combine(context.TestTempDirectory!, "project.assets.json");
         await File.WriteAllTextAsync(path, Fixtures.Assets.Replace("Beta", name, StringComparison.Ordinal), context.CancellationToken);
 
         var result = await RunAsync([command[0], path, .. command[1..]]);
