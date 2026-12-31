@@ -178,10 +178,14 @@ public sealed class DiffTruthTableTests
             "changed type RefTrace.Diff.BaseTypes+Voice: RefTrace.Diff.BaseTypes+Quiet, now RefTrace.Diff.BaseTypes+Loud"
         ], There.TypeChanges.Select(c => $"{c.Change} {c.Kind} {c.Name}: {string.Join(", now ", new[] { c.Before, c.After }.OfType<string>())}").Order(StringComparer.Ordinal));
 
-    // It has as many bytes as before.
+    // Embedded.txt has as many bytes as before, and Texts.resources is made of a .resx.
     [TestMethod]
-    public void Diff_NamesAnotherEmbeddedFile()
-        => Assert.AreSequenceEqual(["changed Embedded.txt"], There.ResourceChanges.Select(c => $"{c.Change} {c.Name}"));
+    public void Diff_NamesAnotherEmbeddedFileAndTheTextsOfAResx()
+        => Assert.AreSequenceEqual(
+        [
+            "added Texts.resources/Added: \"new\"", "changed Embedded.txt: 4 bytes, now 4 bytes",
+            "changed Texts.resources/Greeting: \"Hello\", now \"Good\\nevening\"", "removed Texts.resources/Gone: \"bye\""
+        ], There.ResourceChanges.Select(c => $"{c.Change} {c.Name}: {string.Join(", now ", new[] { c.Before, c.After }.OfType<string>().Select(static text => text.Split(", sha256")[0]))}").Order(StringComparer.Ordinal));
 
     [TestMethod]
     public void Diff_CountsWhatAGeneratorWroteInANote()

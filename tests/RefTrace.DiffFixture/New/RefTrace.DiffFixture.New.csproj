@@ -12,6 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Embedded.txt" LogicalName="Embedded.txt" />
+    <EmbeddedResource Update="Texts.resx" LogicalName="Texts.resources" />
     <!-- SameBytes.cs says why it comes first. -->
     <Compile Include="../SameBytes.cs" />
     <Compile Include="../*.cs" Exclude="../SameBytes.cs" />

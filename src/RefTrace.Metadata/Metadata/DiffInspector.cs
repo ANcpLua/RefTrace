@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Resources;
 using System.Security.Cryptography;
 using RefTrace.Core;
 
@@ -118,7 +119,7 @@ public static class DiffInspector
                 CompareAttributes(before.Bytes, after.Bytes, typePattern),
                 // A struct that is new or gone has a line of its own already.
                 [.. CompareTexts(HiddenDeclarations(before.Bytes, typePattern), HiddenDeclarations(after.Bytes, typePattern)).Where(static c => c is not { Kind: "struct", Change: not "changed" })],
-                typePattern == "*" ? CompareTexts(Resources(before.Bytes), Resources(after.Bytes)) : []),
+                typePattern == "*" ? CompareResources(before.Bytes, after.Bytes) : []),
             methods.Notes);
     }
 
@@ -256,19 +257,62 @@ public static class DiffInspector
             : names.Type(type));
     }
 
+    // A .resources file is a list of its own: the texts of a .resx, and in App.g.resources the XAML of each window. When
+    // both builds have it, its entries are compared.
+    private static ImmutableArray<DiffItemChange> CompareResources(byte[] oldBytes, byte[] newBytes)
+    {
+        var (before, after) = (Resources(oldBytes), Resources(newBytes));
+        var pairs = before.Keys.Union(after.Keys).Select(name => (Name: name, Then: before.GetValueOrDefault(name), Now: after.GetValueOrDefault(name)))
+            .Where(static file => file.Then is null || file.Now is null || !file.Then.AsSpan().SequenceEqual(file.Now))
+            .Select(static file => file is { Then: { } then, Now: { } now } && Entries(file.Name, then) is { } old && Entries(file.Name, now) is { } current ? (old, current) : (Whole(file.Name, file.Then), Whole(file.Name, file.Now)))
+            .ToArray();
+        return CompareTexts([.. pairs.SelectMany(static pair => pair.Item1)], [.. pairs.SelectMany(static pair => pair.Item2)]);
+
+        static (string Kind, string Name, string Text)[] Whole(string name, byte[]? content) => content is null ? [] : [("resource", name, Describe(content))];
+    }
+
+    private static string Describe(byte[] content) => $"{content.Length} bytes, sha256:{Convert.ToHexStringLower(SHA256.HashData(content))[..12]}";
+
+    private static (string Kind, string Name, string Text)[]? Entries(string name, byte[] content)
+    {
+        if (!name.EndsWith(".resources", StringComparison.Ordinal)) return null;
+        try
+        {
+            using var reader = new ResourceReader(new MemoryStream(content, writable: false));
+            var entries = new List<(string, string, string)>();
+            for (var entry = reader.GetEnumerator(); entry.MoveNext();)
+            {
+                reader.GetResourceData((string)entry.Key, out var type, out var data);
+                entries.Add(("resource", $"{name}/{entry.Key}", type == "ResourceTypeCode.String" && data.Length <= 500 ? Text(data) : Describe(data)));
+            }
+            return [.. entries];
+        }
+        // Images in a WinForms .resx ask for a reader of another assembly.
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or BadImageFormatException or FormatException or IOException or InvalidOperationException)
+        {
+            return null;
+        }
+
+        static string Text(byte[] data)
+        {
+            using var reader = new BinaryReader(new MemoryStream(data, writable: false));
+            return $"\"{reader.ReadString().Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal)}\"";
+        }
+    }
+
     // The files inside the assembly: texts, templates, a list as JSON.
-    private static (string Kind, string Name, string Text)[] Resources(byte[] bytes)
+    private static Dictionary<string, byte[]> Resources(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes, writable: false);
         using var pe = new PEReader(stream);
         var reader = pe.GetMetadataReader();
-        return [.. reader.ManifestResources.Select(reader.GetManifestResource).Where(static r => r.Implementation.IsNil).Select(r => ("resource", reader.GetString(r.Name), Content(r)))];
+        return reader.ManifestResources.Select(reader.GetManifestResource).Where(static resource => resource.Implementation.IsNil)
+            .ToDictionary(resource => reader.GetString(resource.Name), Content, StringComparer.Ordinal);
 
-        string Content(ManifestResource resource)
+        byte[] Content(ManifestResource resource)
         {
             var content = pe.GetSectionData(pe.PEHeaders.CorHeader!.ResourcesDirectory.RelativeVirtualAddress + (int)resource.Offset).GetReader();
-            var length = content.ReadInt32();
-            return $"{length} bytes, sha256:{Convert.ToHexStringLower(SHA256.HashData(content.ReadBytes(length)))[..12]}";
+            return content.ReadBytes(content.ReadInt32());
         }
     }
 

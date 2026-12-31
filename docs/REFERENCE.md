@@ -1012,8 +1012,10 @@ does not establish AOT compatibility.
   value it has (`constant`): an enum that is only parsed or written as text is in no method body. The public ones stand
   in `apiChanges`. For a struct with sequential layout, public or not, it also says when its fields are others or stand
   in another order (`struct`), which is what a native call sees. `resourceChanges` names each embedded file that is new,
-  gone or has another content, with its size and the start of its SHA-256; with `--type` it is empty. When nothing
-  differs but the bytes, as after a rebuild with another version, the text ends with
+  gone or has another content, with its size and the start of its SHA-256; with `--type` it is empty. Of a `.resources`
+  file that both builds have it names the entries, such as a text of a `.resx` before and after, or the XAML of a window
+  in `App.g.resources`. One whose entries ask for a reader of another assembly, as images in WinForms do, is compared as
+  a whole. When nothing differs but the bytes, as after a rebuild with another version, the text ends with
   `No differences found, only other bytes.`
 * **Missing nodes:** NuGet may retain a dependency constraint for a library excluded from
   a consuming project's target. Such nodes are marked `unresolved`, never silently presented
