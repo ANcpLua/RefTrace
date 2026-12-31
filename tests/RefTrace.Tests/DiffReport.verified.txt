@@ -1,0 +1,221 @@
+Before: <old> | v<version> | .NETCoreApp,Version=v11.0 | <build> | <time> | sha256:<hash>
+After:  <new> | v<version> | .NETCoreApp,Version=v11.0 | <build> | <time> | sha256:<hash>
+Note: Not listed: 1 changed method(s) in types that a source generator wrote.
+Assembly RefTrace.Diff: 22 API types, 136 methods, 12 attributes, 10 declarations, 4 embedded files, 1 effect, 1 layer
+  api changed RefTrace.Diff.AddedMethod
+    + public static System.Int32 Newcomer(System.String path)
+  api added RefTrace.Diff.AddedType
+    + public static System.Int32 Run(System.Int32 value)
+  api changed RefTrace.Diff.ChangedParameters
+    - public static System.Int32 Send(System.String text)
+    + public static System.Int32 Send(System.String text, System.Int32 times)
+  api changed RefTrace.Diff.CompilerHelpers
+    + public static System.String Joined(System.String first, System.String second)
+  api changed RefTrace.Diff.Constants
+    - public static const System.Int32 Limit = 100
+    + public static const System.Int32 Limit = 200
+  api changed RefTrace.Diff.Constants+Level
+    - public static const RefTrace.Diff.Constants+Level High = 1
+    + public static const RefTrace.Diff.Constants+Level High = 2
+    + public static const RefTrace.Diff.Constants+Level Middle = 1
+  api changed RefTrace.Diff.Conversions+Money
+    + public static System.Double op_Explicit(RefTrace.Diff.Conversions+Money money)
+  api changed RefTrace.Diff.ExtensionMembers
+    + extension(System.String text) public System.Int32 Added()
+    + public static System.Int32 Added(this System.String text)
+  api changed RefTrace.Diff.InsideAsync
+    + public static const System.Int32 Newcomer = 1
+  api changed RefTrace.Diff.InsideIterator
+    + public static const System.Int32 Newcomer = 1
+  api changed RefTrace.Diff.InsideLambda
+    + public static const System.Int32 Newcomer = 1
+  api changed RefTrace.Diff.InsideLocalFunction
+    + public static const System.Int32 Newcomer = 1
+  api changed RefTrace.Diff.InstanceMembers+Cached
+    + public System.Int32 Sum(System.Int32[] items)
+    + public virtual System.Threading.Tasks.Task SaveAsync()
+  api changed RefTrace.Diff.NewOverload
+    + public static System.String Describe(System.String value)
+  api changed RefTrace.Diff.RemovedMethod
+    - public static System.Int32 Dropped(System.Int32 value)
+  api removed RefTrace.Diff.RemovedType
+    - public static System.String Run(System.Guid id)
+  api changed RefTrace.Diff.RenamedLocals
+    - public static T[] InTypeParameter<T>(T item)
+    + public static TItem[] InTypeParameter<TItem>(TItem item)
+  api changed RefTrace.Diff.ShiftedCallSites
+    + public static System.Object LengthOf(System.Object text)
+  api changed RefTrace.Diff.ShiftedLambdas
+    + public static System.Int32 CountEven(System.Int32[] items)
+    + public static System.Int32[] Negatives(System.Int32[] items)
+  api changed RefTrace.Diff.ShiftedLocalFunctions
+    + public static System.Int32 Successor(System.Int32 value)
+  api changed RefTrace.Diff.ShiftedOverloads
+    + public static System.Int64[] Twice(System.Int64[] items)
+  api changed RefTrace.Diff.ShiftedStateMachines
+    + public static System.Collections.Generic.IEnumerable`1<System.Int32> AddedItems(System.Int32 first)
+    + public static System.Threading.Tasks.Task`1<System.Int32> AddedAsync(System.Threading.Tasks.Task`1<System.Int32> pending)
+  effect added RefTrace.Diff.AddedMethod.Newcomer(String): +filesystem,mutable-static
+  layer namespace-dependency removed: RefTrace.Diff => System.Diagnostics.CodeAnalysis
+  method + RefTrace.Diff.AddedMethod.Newcomer(String)
+  method + RefTrace.Diff.AddedType.Run(Int32)
+  method + RefTrace.Diff.ChangedParameters.Send(String,Int32)
+  method + RefTrace.Diff.CompilerHelpers.Joined(String,String)
+  method + RefTrace.Diff.Conversions+Money.op_Explicit(Conversions+Money) -> Double
+  method + RefTrace.Diff.ExtensionMembers.Added(String)
+  method + RefTrace.Diff.InstanceMembers+Cached.SaveAsync()
+  method + RefTrace.Diff.InstanceMembers+Cached.Sum(Int32[])
+  method + RefTrace.Diff.NewOverload.Describe(String)
+  method + RefTrace.Diff.ShiftedCallSites.LengthOf(Object)
+  method + RefTrace.Diff.ShiftedLambdas.CountEven(Int32[])
+  method + RefTrace.Diff.ShiftedLambdas.Negative(Int32)
+  method + RefTrace.Diff.ShiftedLambdas.Negatives(Int32[])
+  method + RefTrace.Diff.ShiftedLocalFunctions.Successor(Int32)
+  method + RefTrace.Diff.ShiftedOverloads.Twice(Int64[])
+  method + RefTrace.Diff.ShiftedStateMachines.AddedAsync(Task`1<Int32>)
+  method + RefTrace.Diff.ShiftedStateMachines.AddedItems(Int32)
+  method - RefTrace.Diff.ChangedParameters.Send(String)
+  method - RefTrace.Diff.RemovedMethod.Dropped(Int32)
+  method - RefTrace.Diff.RemovedType.Run(Guid)
+  method ~ RefTrace.Diff.Accessors+Money.op_Addition(Accessors+Money,Accessors+Money)
+  method ~ RefTrace.Diff.Accessors.get_Level()
+  method ~ RefTrace.Diff.Accessors.get_Limit()
+  method ~ RefTrace.Diff.AnonymousTypes.Answer(Int32)
+  method ~ RefTrace.Diff.ArrayContents.Mark()
+  method ~ RefTrace.Diff.ArrayContents.Steps()
+  method ~ RefTrace.Diff.ArrayContents.Weights()
+  method ~ RefTrace.Diff.BesideTheInstructions.Locked()
+  method ~ RefTrace.Diff.BesideTheInstructions.ProcessId()
+  method ~ RefTrace.Diff.BesideTheInstructions.Uncleared(Int32)
+  method ~ RefTrace.Diff.BesideTheLine.Limit(Int32)
+  method ~ RefTrace.Diff.BesideTheLine.Text()
+  method ~ RefTrace.Diff.CalledOverload.Append(StringBuilder)
+  method ~ RefTrace.Diff.CalledOverload.Cut(Decimal)
+  method ~ RefTrace.Diff.CalledOverload.Name(String)
+  method ~ RefTrace.Diff.CallerLine.Reworded()
+  method ~ RefTrace.Diff.Callers.Price(Int32)
+  method ~ RefTrace.Diff.CatchBlocks.AddedFilter(String)
+  method ~ RefTrace.Diff.CatchBlocks.CaughtType(String)
+  method ~ RefTrace.Diff.CatchBlocks.Covered(String,String)
+  method ~ RefTrace.Diff.CatchBlocks.Filter(String)
+  method ~ RefTrace.Diff.CatchBlocks.Order(String)
+  method ~ RefTrace.Diff.CatchBlocks.Traded(String)
+  method ~ RefTrace.Diff.Comparison.IsBefore(Int32,Int32)
+  method ~ RefTrace.Diff.Comparison.IsWithin(Int32,Int32)
+  method ~ RefTrace.Diff.Comparison.SumTo(Int32)
+  method ~ RefTrace.Diff.Constants.IsFull(Int32)
+  method ~ RefTrace.Diff.Constants.IsUrgent(Constants+Level)
+  method ~ RefTrace.Diff.Conversions+Money.op_Explicit(Conversions+Money) -> Int64
+  method ~ RefTrace.Diff.ExtensionMembers.Tripled(String)
+  method ~ RefTrace.Diff.FirstLambda.CountPositive(Int32[])
+  method ~ RefTrace.Diff.FunctionPointers.Called(IntPtr,Int32)
+  method ~ RefTrace.Diff.HandedOut.Rows(Int32[])
+  method ~ RefTrace.Diff.ImportedInside.ProcessId()
+  method ~ RefTrace.Diff.Initializers+Backoff..ctor()
+  method ~ RefTrace.Diff.Initializers+Backoff..ctor(String)
+  method ~ RefTrace.Diff.Initializers+Rules..cctor()
+  method ~ RefTrace.Diff.Initializers+Settings..ctor()
+  method ~ RefTrace.Diff.Initializers+Settings..ctor(String)
+  method ~ RefTrace.Diff.Initializers..cctor()
+  method ~ RefTrace.Diff.InsideAsync.BecameAsync(Task`1<Int32>)
+  method ~ RefTrace.Diff.InsideAsync.BodyAsync(Task`1<Int32>)
+  method ~ RefTrace.Diff.InsideAsync.DeepAsync(Task`1<Int32[]>,Int32)
+  method ~ RefTrace.Diff.InsideAsync.GenericAsync`1(Task`1<!!0[]>)
+  method ~ RefTrace.Diff.InsideAsync.LambdaAsync(Task`1<Int32[]>)
+  method ~ RefTrace.Diff.InsideIterator+Bag`1.System.Collections.Generic.IEnumerable<T>.GetEnumerator()
+  method ~ RefTrace.Diff.InsideIterator.Async(Task`1<Int32>[])
+  method ~ RefTrace.Diff.InsideIterator.Body(Int32)
+  method ~ RefTrace.Diff.InsideIterator.Finally(Int32[])
+  method ~ RefTrace.Diff.InsideIterator.Generic`1(!!0[])
+  method ~ RefTrace.Diff.InsideLambda+Box`1.Count()
+  method ~ RefTrace.Diff.InsideLambda.Async()
+  method ~ RefTrace.Diff.InsideLambda.Capturing(Int32[],Int32)
+  method ~ RefTrace.Diff.InsideLambda.Generic`1(!!0[])
+  method ~ RefTrace.Diff.InsideLambda.Nested(Int32[][])
+  method ~ RefTrace.Diff.InsideLambda.Plain(Int32[])
+  method ~ RefTrace.Diff.InsideLocalFunction.AsDelegate()
+  method ~ RefTrace.Diff.InsideLocalFunction.Capturing(Int32)
+  method ~ RefTrace.Diff.InsideLocalFunction.Generic`1(!!0[])
+  method ~ RefTrace.Diff.InsideLocalFunction.Iterator(Int32)
+  method ~ RefTrace.Diff.InsideLocalFunction.Plain(Int32)
+  method ~ RefTrace.Diff.InsideLocalFunction.Recursive(Int32)
+  method ~ RefTrace.Diff.InstanceMembers+Cached.Shared(Int32[])
+  method ~ RefTrace.Diff.Jumps.Shift(Int32)
+  method ~ RefTrace.Diff.Jumps.SumOfPositive(Int32[])
+  method ~ RefTrace.Diff.LooksGenerated+Descending.System.Collections.Generic.IComparer<System.Int32>.Compare(Int32,Int32)
+  method ~ RefTrace.Diff.LooksGenerated.Call()
+  method ~ RefTrace.Diff.LooksGenerated.Text()
+  method ~ RefTrace.Diff.MovedCall.Exists(String)
+  method ~ RefTrace.Diff.MovedCall.Size(String)
+  method ~ RefTrace.Diff.NewOverload.Run()
+  method ~ RefTrace.Diff.Numbers.MaxBytes()
+  method ~ RefTrace.Diff.Numbers.Retries()
+  method ~ RefTrace.Diff.Numbers.Share()
+  method ~ RefTrace.Diff.Numbers.Timeout()
+  method ~ RefTrace.Diff.Operands.Calls()
+  method ~ RefTrace.Diff.Operands.Fields(Operands+Range)
+  method ~ RefTrace.Diff.Operands.Locals(Int32[])
+  method ~ RefTrace.Diff.Operands.Parameters(Int32,Int32)
+  method ~ RefTrace.Diff.Operators+Square.Label()
+  method ~ RefTrace.Diff.Operators.Combine(Int32,Int32)
+  method ~ RefTrace.Diff.Operators.Convert(Int64)
+  method ~ RefTrace.Diff.Operators.IsStopped()
+  method ~ RefTrace.Diff.Operators.Overflow(Int32,Int32)
+  method ~ RefTrace.Diff.Operators.Shift(Int32)
+  method ~ RefTrace.Diff.Operators.Stop()
+  method ~ RefTrace.Diff.OtherCapture.InIterator(Int32[])
+  method ~ RefTrace.Diff.OtherCapture.InLambda(Int32[])
+  method ~ RefTrace.Diff.OtherLocalFunction.IsEven(Int32)
+  method ~ RefTrace.Diff.OtherLocalFunction.Run(Int32)
+  method ~ RefTrace.Diff.Overloads.Count(List`1<String>)
+  method ~ RefTrace.Diff.Overloads.Half(Int64)
+  method ~ RefTrace.Diff.Overloads.Make()
+  method ~ RefTrace.Diff.Overrides+Circle.Name()
+  method ~ RefTrace.Diff.SameBytes.CaughtType(String)
+  method ~ RefTrace.Diff.SameBytes.Field()
+  method ~ RefTrace.Diff.SameBytes.OtherMethod(Int32,Int32)
+  method ~ RefTrace.Diff.SameBytes.OwnMethod(Int32)
+  method ~ RefTrace.Diff.SameBytes.Text()
+  method ~ RefTrace.Diff.SameBytes.Type(Object)
+  method ~ RefTrace.Diff.SameBytes.TypeArgument()
+  method ~ RefTrace.Diff.ShiftedLambdas.Filtered(Int32[])
+  method ~ RefTrace.Diff.ShiftedOverloads.Twice(String[])
+  method ~ RefTrace.Diff.ShiftedStateMachines.WaitAsync(Task`1<Int32>)
+  method ~ RefTrace.Diff.StringSwitch.Country(String)
+  method ~ RefTrace.Diff.SwappedLambdas.Chain(Int32[])
+  method ~ RefTrace.Diff.Texts.Greeting(String)
+  method ~ RefTrace.Diff.Texts.Status()
+  method ~ RefTrace.Diff.TypeArguments.OfAMethod()
+  method ~ RefTrace.Diff.TypeArguments.OfAParameter`2()
+  method ~ RefTrace.Diff.TypeArguments.OfARank()
+  method ~ RefTrace.Diff.TypeArguments.OfAType()
+  method ~ RefTrace.Diff.TypeArguments.OfAnArgument()
+  method ~ RefTrace.Diff.TypeArguments.OfAnArray()
+  method ~ RefTrace.Diff.UnseenNames.Product(Int32)
+  method ~ RefTrace.Diff.UnseenNames.Rest(Int32[],Int32)
+  attribute added on assembly RefTrace.Diff: [System.CLSCompliant(False)]
+  attribute removed on assembly RefTrace.Diff: [System.Runtime.CompilerServices.InternalsVisibleTo("RefTrace.Diff.Friend")]
+  attribute added on method RefTrace.Diff.Attributes.Came(): [System.ComponentModel.EditorBrowsable(1)]
+  attribute removed on method RefTrace.Diff.Attributes.Gone(): [System.ComponentModel.Description("gone")]
+  attribute changed on method RefTrace.Diff.Attributes.OtherValue(): [System.ComponentModel.Description("one")] -> [System.ComponentModel.Description("two")]
+  attribute changed on type RefTrace.Diff.AttributesInTables+Packed: [StructLayout(Sequential, Pack = 1)] -> [StructLayout(Sequential, Pack = 4)]
+  attribute changed on field RefTrace.Diff.AttributesInTables+Placed.Value: [FieldOffset(4)] -> [FieldOffset(8)]
+  attribute removed on type RefTrace.Diff.AttributesInTables+Stored: [Serializable]
+  attribute changed on parameter RefTrace.Diff.AttributesInTables.Absolute(Boolean) value: [MarshalAs(Bool)] -> [MarshalAs(I1)]
+  attribute removed on type parameter RefTrace.Diff.AttributesInTables.NameOf`1() T: [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(1)]
+  attribute added on method RefTrace.Diff.BesideTheInstructions.Locked(): [MethodImpl(Synchronized)]
+  attribute added on method RefTrace.Diff.BesideTheInstructions.Uncleared(Int32): [System.Runtime.CompilerServices.SkipLocalsInit]
+  type changed RefTrace.Diff.BaseTypes+Visitor: System.Object, RefTrace.Diff.BaseTypes+IGuest -> System.Object
+  type changed RefTrace.Diff.BaseTypes+Voice: RefTrace.Diff.BaseTypes+Quiet -> RefTrace.Diff.BaseTypes+Loud
+  constant changed RefTrace.Diff.HiddenConstants+Step.Second: 1 -> 2
+  constant added RefTrace.Diff.HiddenConstants+Step.Third: 3
+  constant changed RefTrace.Diff.Initializers.Factor: 2 -> 3
+  constant changed RefTrace.Diff.InsideAsync.Factor: 2 -> 3
+  constant changed RefTrace.Diff.InsideIterator.Factor: 2 -> 3
+  constant changed RefTrace.Diff.InsideLambda.Factor: 2 -> 3
+  constant changed RefTrace.Diff.InsideLocalFunction.Factor: 2 -> 3
+  struct changed RefTrace.Diff.StructFields+Pair: Int32 First, Int32 Second -> Int32 Second, Int32 First
+  resource changed Embedded.txt: 4 bytes, sha256:2c8b08da5ce6 -> 4 bytes, sha256:27dd8ed44a83
+  resource added Texts.resources/Added: "new"
+  resource removed Texts.resources/Gone: "bye"
+  resource changed Texts.resources/Greeting: "Hello" -> "Good\nevening"

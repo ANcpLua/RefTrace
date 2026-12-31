@@ -19,5 +19,6 @@
     <!-- Output of the real engines, recorded once: see the README.md of each folder of Recorded. -->
     <None Include="Recorded/**" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../plugins/debug-trace/skills/ref/SKILL.md" Link="Skill/SKILL.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="DiffReport.verified.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

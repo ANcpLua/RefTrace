@@ -242,7 +242,7 @@ public sealed class DiffTruthTableTests
     public void Table_HasOneRowForEachTypeOfTheFixture()
         => Assert.AreEqual(List(TypesOf("Old").Union(TypesOf("New"))), List(Table.Select(row => row.Value.Type)));
 
-    private static string Build(string version)
+    internal static string Build(string version)
     {
         var configuration = new DirectoryInfo(AppContext.BaseDirectory).Name;
         return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..",
