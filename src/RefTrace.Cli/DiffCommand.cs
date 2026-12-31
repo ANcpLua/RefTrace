@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.CommandLine;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using RefTrace.Core;
 using RefTrace.Metadata;
 
@@ -474,7 +475,7 @@ internal static class DiffRunner
     }
 }
 
-internal static class DiffText
+internal static partial class DiffText
 {
     public static string Render(DiffReport report)
     {
@@ -522,20 +523,33 @@ internal static class DiffText
                 var deltas = new List<string>(2);
                 if (!eff.Gained.IsEmpty) deltas.Add($"+{string.Join(",", eff.Gained)}");
                 if (!eff.Lost.IsEmpty) deltas.Add($"-{string.Join(",", eff.Lost)}");
-                lines.Add($"  effect {eff.Change} {eff.Signature}: {string.Join(' ', deltas)}");
+                lines.Add($"  effect {eff.Change} {ShortenParameters(eff.Signature)}: {string.Join(' ', deltas)}");
             }
             foreach (var shape in asm.ShapeChanges)
-                lines.Add($"  shape {shape.Kind} {shape.Change}: {shape.Name}");
+                lines.Add($"  shape {shape.Kind} {shape.Change}: {ShortenParameters(shape.Name)}");
             foreach (var layer in asm.LayerChanges)
                 lines.Add($"  layer {layer.Kind} {layer.Change}: {layer.Name}");
-            foreach (var method in asm.AddedMethods) lines.Add($"  method + {method}");
-            foreach (var method in asm.RemovedMethods) lines.Add($"  method - {method}");
-            foreach (var method in asm.ChangedMethods) lines.Add($"  method ~ {method}");
+            foreach (var method in asm.AddedMethods) lines.Add($"  method + {ShortenParameters(method)}");
+            foreach (var method in asm.RemovedMethods) lines.Add($"  method - {ShortenParameters(method)}");
+            foreach (var method in asm.ChangedMethods) lines.Add($"  method ~ {ShortenParameters(method)}");
         }
 
         if (report.IsEmpty) lines.Add("No differences.");
         return string.Join(Environment.NewLine, lines);
     }
+
+    // Strips namespace prefixes from parameter types for compact terminal output; JSON keeps full metadata names.
+    internal static string ShortenParameters(string signature)
+    {
+        var open = signature.IndexOf('(');
+        var close = signature.LastIndexOf(')');
+        if (open < 0 || close <= open + 1) return signature;
+        var shortened = NamespacePrefix().Replace(signature[(open + 1)..close], "");
+        return signature[..(open + 1)] + shortened + signature[close..];
+    }
+
+    [GeneratedRegex(@"\b(?:[A-Za-z_][A-Za-z0-9_]*\.)+(?=[A-Za-z_][A-Za-z0-9_`]*)", RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex NamespacePrefix();
 
     internal static string DescribeSide(DiffSide side)
     {

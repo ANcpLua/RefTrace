@@ -27,6 +27,9 @@ ref assembly path/to/library.dll --type 'Some.Namespace.Outer+Nested'
 ref api Some.Package
 ref api Some.Package 2.0.0 --since 1.4.0
 ref api path/to/Some.Package.2.0.0.nupkg --framework netstandard2.0 --type 'Some.Namespace.*'
+ref diff path/to/old.dll path/to/new.dll
+ref dif path/to/old.nupkg path/to/new.nupkg --framework net10.0
+ref diff
 ref sdk path/to/App.csproj
 ref review . --catalog-only
 ref review path/to/App.csproj --refresh --package 'NuGet.*'
@@ -1073,7 +1076,7 @@ Every structured report has an envelope:
 }
 ```
 
-Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `sdk`, `processes`, `runtime`,
+Kinds are `assets`, `packages`, `why`, `check`, `assembly`, `api`, `api-changes`, `diff`, `sdk`, `processes`, `runtime`,
 `versions`, `update`, `review`, `reflection`, `layers`, `effects`, `shapes`, `aot-inspect`, `aot-publish`, `warnings`, `outdated`, `cleanup`, `suppressions`, `unused`, and `error`. Consumers should check
 `schemaVersion` and tolerate additional fields. Removing fields or changing their meaning
 requires a new schema version. Error data has `code` and `message`; diagnostic text is not

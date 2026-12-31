@@ -40,57 +40,73 @@ public sealed class DiffTests(TestContext context)
     }
 
     [TestMethod]
-    [DataRow("two_with_trailing_text", "{file1} {dir2} Routine,What it does", 2, 3)]
-    [DataRow("quoted_single_and_double", "'{spaceFile1}' \"{spaceFile2}\"", 2, 0)]
-    [DataRow("drag_drop_escaped_spaces", "{escaped1} {escaped2} extra", 2, 1)]
-    [DataRow("unquoted_paths_with_spaces", "{spaceFile1} {spaceFile2} trailing", 2, 1)]
-    [DataRow("trailing_punctuation", "{file1}, {file2};", 2, 0)]
-    [DataRow("single_path_only", "{file1} ignored word", 1, 2)]
-    [DataRow("no_existing_paths", "nope.dll still_nope.dll", 0, 2)]
-    [DataRow("same_file_twice", "{file1} {file1}", 2, 0)]
-    public void Parse_ExtractsPathsFromSinglePaste(string caseName, string template, int expectedPaths, int expectedIgnored)
+    public void Parse_TwoPathsWithTrailingText_IgnoresProseAndSatelliteFolderWords()
+    {
+        var root = TempDir();
+        var file1 = Path.Combine(root, "post.md");
+        var dir2 = Path.Combine(root, "clip-dir");
+        Directory.CreateDirectory(dir2);
+        File.WriteAllText(file1, "a");
+
+        var parsed = DiffInputParser.Parse($"{file1} {dir2} Routine,What it does");
+        CollectionAssert.AreEqual(new[] { Path.GetFullPath(file1), Path.GetFullPath(dir2) }, parsed.Paths.ToArray());
+        CollectionAssert.AreEqual(new[] { "Routine,What", "it", "does" }, parsed.IgnoredTokens.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("'{spaceFile1}' \"{spaceFile2}\"", 0, DisplayName = "quoted_single_and_double")]
+    [DataRow("{escaped1} {escaped2} extra", 1, DisplayName = "drag_drop_escaped_spaces")]
+    [DataRow("{spaceFile1} {spaceFile2} trailing", 1, DisplayName = "unquoted_paths_with_spaces")]
+    public void Parse_PathsWithSpaces_ResolvesBothFiles(string template, int expectedIgnored)
+    {
+        var root = TempDir();
+        var spaceDir = Path.Combine(root, "my folder");
+        var spaceFile1 = Path.Combine(spaceDir, "old build.dll");
+        var spaceFile2 = Path.Combine(spaceDir, "new build.dll");
+        Directory.CreateDirectory(spaceDir);
+        File.WriteAllText(spaceFile1, "1");
+        File.WriteAllText(spaceFile2, "2");
+
+        var raw = template
+            .Replace("{spaceFile1}", spaceFile1, StringComparison.Ordinal)
+            .Replace("{spaceFile2}", spaceFile2, StringComparison.Ordinal)
+            .Replace("{escaped1}", spaceFile1.Replace(" ", "\\ ", StringComparison.Ordinal), StringComparison.Ordinal)
+            .Replace("{escaped2}", spaceFile2.Replace(" ", "\\ ", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        var parsed = DiffInputParser.Parse(raw);
+        CollectionAssert.AreEqual(new[] { Path.GetFullPath(spaceFile1), Path.GetFullPath(spaceFile2) }, parsed.Paths.ToArray());
+        Assert.HasCount(expectedIgnored, parsed.IgnoredTokens, string.Join("|", parsed.IgnoredTokens));
+    }
+
+    [TestMethod]
+    [DataRow("{file1}, {file2};", 2, 0)]
+    [DataRow("{file1} ignored word", 1, 2)]
+    [DataRow("nope.dll still_nope.dll", 0, 2)]
+    [DataRow("{file1} {file1}", 2, 0)]
+    public void Parse_CountsResolvedAndIgnoredTokens(string template, int expectedPaths, int expectedIgnored)
     {
         var root = TempDir();
         var file1 = Path.Combine(root, "post.md");
         var file2 = Path.Combine(root, "other.md");
-        var dir2 = Path.Combine(root, "clip-dir");
-        var spaceDir = Path.Combine(root, "my folder");
-        var spaceFile1 = Path.Combine(spaceDir, "old build.dll");
-        var spaceFile2 = Path.Combine(spaceDir, "new build.dll");
-        Directory.CreateDirectory(dir2);
-        Directory.CreateDirectory(spaceDir);
         File.WriteAllText(file1, "a");
         File.WriteAllText(file2, "b");
-        File.WriteAllText(spaceFile1, "1");
-        File.WriteAllText(spaceFile2, "2");
 
-        var escaped1 = spaceFile1.Replace(" ", "\\ ", StringComparison.Ordinal);
-        var escaped2 = spaceFile2.Replace(" ", "\\ ", StringComparison.Ordinal);
         var raw = template
             .Replace("{file1}", file1, StringComparison.Ordinal)
-            .Replace("{file2}", file2, StringComparison.Ordinal)
-            .Replace("{dir2}", dir2, StringComparison.Ordinal)
-            .Replace("{spaceFile1}", spaceFile1, StringComparison.Ordinal)
-            .Replace("{spaceFile2}", spaceFile2, StringComparison.Ordinal)
-            .Replace("{escaped1}", escaped1, StringComparison.Ordinal)
-            .Replace("{escaped2}", escaped2, StringComparison.Ordinal);
+            .Replace("{file2}", file2, StringComparison.Ordinal);
 
         var parsed = DiffInputParser.Parse(raw);
-        Assert.HasCount(expectedPaths, parsed.Paths, caseName);
-        Assert.HasCount(expectedIgnored, parsed.IgnoredTokens, $"{caseName}: ignored=[{string.Join("|", parsed.IgnoredTokens)}]");
-        var foundPaths = parsed.Paths.AsSpan();
-        if (caseName == "two_with_trailing_text")
-        {
-            Assert.AreEqual(Path.GetFullPath(file1), foundPaths[0]);
-            Assert.AreEqual(Path.GetFullPath(dir2), foundPaths[1]);
-            CollectionAssert.AreEqual(new[] { "Routine,What", "it", "does" }, parsed.IgnoredTokens.ToArray());
-        }
-        else if (caseName is "quoted_single_and_double" or "drag_drop_escaped_spaces" or "unquoted_paths_with_spaces")
-        {
-            Assert.AreEqual(Path.GetFullPath(spaceFile1), foundPaths[0]);
-            Assert.AreEqual(Path.GetFullPath(spaceFile2), foundPaths[1]);
-        }
+        Assert.HasCount(expectedPaths, parsed.Paths);
+        Assert.HasCount(expectedIgnored, parsed.IgnoredTokens, string.Join("|", parsed.IgnoredTokens));
     }
+
+    [TestMethod]
+    [DataRow("Ns.Type.M(Microsoft.CodeAnalysis.IOperation)", "Ns.Type.M(IOperation)")]
+    [DataRow("Ns.Type.M(System.Collections.Generic.Dictionary<System.String, System.Int32>)", "Ns.Type.M(Dictionary<String, Int32>)")]
+    [DataRow("Ns.Type.M(System.Collections.Generic.IReadOnlyList`1)", "Ns.Type.M(IReadOnlyList`1)")]
+    [DataRow("Ns.Type.M()", "Ns.Type.M()")]
+    public void ShortenParameters_StripsParameterNamespacesOnly(string input, string expected)
+        => Assert.AreEqual(expected, DiffText.ShortenParameters(input));
 
     [TestMethod]
     public void Parse_ExpandsTildeAgainstProvidedHome()

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+* **`ref diff` (alias `dif`):** compares two managed DLL/EXE builds, two `.nupkg` packages (including analyzer-only
+  packages, choosing the newest shared `lib/`/`ref/` framework folder when present, plus `.nuspec` `id`, `version`,
+  `description`, `tags`, dependencies, and archive entry SHA-256 hashes), or two directories / other files via
+  `git diff --no-index`. Supports a single-field interactive paste prompt in a TTY (handling two paths in one paste
+  with trailing text, quotes, `\ ` escapes, unquoted spaces, and `~/`, while ignoring bare prose words that match
+  culture folders such as `it`). Emits `schemaVersion: 2`, `kind: "diff"`, reports identity, public API, static
+  effects (matching file-local types via `EffectMethod.WithoutFileHash`), shapes, layers, and flags Debug vs Release
+  mismatches.
+
 ## 0.26.4
 
 * **Build:** moves from `ANcpLua.Fprog.Analyzers`, which `ANcpLua.Ward` absorbed, to Ward 1.0.3 through
