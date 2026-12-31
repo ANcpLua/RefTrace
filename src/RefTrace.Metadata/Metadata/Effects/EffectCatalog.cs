@@ -123,10 +123,18 @@ internal static class EffectCatalog
                or "get_UserName" or "get_ProcessId" or "get_ProcessPath" or "get_ProcessorCount" or "get_WorkingSet"
            || type == "System.IO.Path" && (member == "GetTempPath" || member == "GetFullPath" && parameters.Length == 1)
            || type == "System.AppContext" && member is "get_BaseDirectory" or "TryGetSwitch" or "GetData"
-           || type == "System.TimeZoneInfo" && member == "get_Local"
+           || type == "System.TimeZoneInfo" && (member is "get_Local" or "FindSystemTimeZoneById" or "TryFindSystemTimeZoneById"
+                   or "GetSystemTimeZones" or "ConvertTimeBySystemTimeZoneId"
+               || member == "ConvertTimeToUtc" && parameters is [{ Name: "System.DateTime" }]
+               || member == "ConvertTime" && parameters is [{ Name: "System.DateTime" }, { Name: "System.TimeZoneInfo" }]
+               || member is "IsDaylightSavingTime" or "IsAmbiguousTime" or "GetAmbiguousTimeOffsets"
+                   or "GetUtcOffset" or "IsInvalidTime" && parameters is [{ Name: "System.DateTime" }])
            || type == "System.TimeProvider" && member == "get_LocalTimeZone"
-           || type == "System.DateTime" && member is "ToLocalTime" or "ToUniversalTime" or "ToFileTime" or "ToFileTimeUtc" or "FromFileTime"
-           || type == "System.DateTimeOffset" && member is "ToLocalTime" or "get_LocalDateTime" or "FromFileTime"
+           || type == "System.DateTime" && member is "ToLocalTime" or "ToUniversalTime" or "ToFileTime" or "ToFileTimeUtc"
+               or "FromFileTime" or "ToBinary" or "FromBinary" or "IsDaylightSavingTime"
+           || type == "System.DateTimeOffset" && (member is "ToLocalTime" or "get_LocalDateTime" or "FromFileTime"
+               || member == ".ctor" && parameters is [{ Name: "System.DateTime" }] or [{ Name: "System.DateTime" }, { Name: "System.TimeSpan" }]
+               || member == "op_Implicit" && parameters is [{ Name: "System.DateTime" }])
            || type is "System.Globalization.CultureInfo" or "System.Threading.Thread" && member is "get_CurrentCulture" or "get_CurrentUICulture" or "set_CurrentCulture" or "set_CurrentUICulture"
                or "get_DefaultThreadCurrentCulture" or "get_DefaultThreadCurrentUICulture" or "set_DefaultThreadCurrentCulture" or "set_DefaultThreadCurrentUICulture"
            || type == "System.StringComparer" && member.StartsWith("get_CurrentCulture", StringComparison.Ordinal)

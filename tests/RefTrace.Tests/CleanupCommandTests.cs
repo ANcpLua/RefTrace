@@ -41,7 +41,7 @@ public sealed class CleanupCommandTests(TestContext context)
             await File.WriteAllTextAsync(checkout.Theirs, "class  X{ }\n", context.CancellationToken);
             foreach (string[] arguments in new[] { new[] { "init", "-q" }, ["add", "-A"], ["-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "-m", "base"] })
             {
-                var git = await ProcessCapture.RunAsync("git", arguments, checkout.Root, TimeSpan.FromMinutes(1), context.CancellationToken);
+                var git = await ProcessCapture.RunAsync("git", arguments, checkout.Root, TimeSpan.FromMinutes(1), context.CancellationToken, timeProvider: checkout.Host.Time);
                 Assert.AreEqual(0, git.ExitCode, git.Error);
             }
             // Another agent's uncommitted edit.
@@ -57,7 +57,7 @@ public sealed class CleanupCommandTests(TestContext context)
             var arguments = request.Arguments;
             if (request.Executable == "git")
                 return InGit
-                    ? await ProcessCapture.RunAsync(request.Executable, arguments, request.Directory, request.Timeout, token, request.Environment)
+                    ? await ProcessCapture.RunAsync(request.Executable, arguments, request.Directory, request.Timeout, token, request.Environment, timeProvider: Host.Time)
                     : new(128, "", "fatal: not a git repository (or any of the parent directories): .git");
             if (request.Executable == "dotnet" && arguments is ["--version"]) return new(0, "11.0.101\n", "");
             if (request.Executable == "dotnet" && arguments is ["tool", "list", ..])

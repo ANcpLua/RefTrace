@@ -13,11 +13,12 @@ public static class ProcessCapture
     // environment adds to the inherited variables; a null value removes one.
     public static async Task<ProcessResult> RunAsync(string executable, IEnumerable<string> arguments,
         string directory, TimeSpan timeout, CancellationToken cancellationToken = default,
-        IReadOnlyDictionary<string, string?>? environment = null)
+        IReadOnlyDictionary<string, string?>? environment = null, TimeProvider? timeProvider = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
+        var clock = timeProvider ?? TimeProvider.System;
+        using var timer = new CancellationTokenSource(timeout, clock);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         var start = new ProcessStartInfo(executable, arguments)
         {
             WorkingDirectory = directory, RedirectStandardOutput = true,

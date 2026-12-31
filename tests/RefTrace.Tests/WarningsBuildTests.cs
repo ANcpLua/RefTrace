@@ -81,7 +81,7 @@ public sealed class WarningsBuildTests(TestContext context)
             if (!arguments.Contains("inspectcode")) return await DotnetAsync(request, token);
             Inspections.Enqueue(request);
             JbEnvironment = (await ProcessCapture.RunAsync(OperatingSystem.IsWindows() ? "cmd.exe" : "env", OperatingSystem.IsWindows() ? ["/c", "set"] : [],
-                Root, TimeSpan.FromSeconds(30), token, request.Environment)).Output;
+                Root, TimeSpan.FromSeconds(30), token, request.Environment, timeProvider: Host.Time)).Output;
             var output = arguments.Single(argument => argument.StartsWith("--output=", StringComparison.Ordinal))["--output=".Length..];
             await File.WriteAllTextAsync(output, WarningsParityTests.Sarif(), token);
             return new(0, "", "");

@@ -310,11 +310,14 @@ public sealed class RuleInputsTests(TestContext context)
             RuleInputs.AcquireCacheLockAsync(lockPath, TimeSpan.FromSeconds(5), asyncProgress, context.CancellationToken, asyncClock));
         Assert.AreEqual("cache-lock-timeout", asyncError.Code);
         Assert.Contains("waiting for another run to release the inspection cache lock", asyncProgress.ToString());
+        Assert.IsGreaterThan(0, asyncClock.CreateTimerCalls, "AcquireCacheLockAsync must schedule its retry delay through the injected TimeProvider.");
     }
 
     private sealed class AdvancingTimestampProvider(TimeSpan step) : TimeProvider
     {
         private long _ticks;
+
+        public int CreateTimerCalls { get; private set; }
 
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
@@ -324,6 +327,12 @@ public sealed class RuleInputsTests(TestContext context)
             // First read captures start; second read stays within timeout to emit wait notice; third exceeds it.
             _ticks = current == 0 ? 1 : current + step.Ticks;
             return current;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            CreateTimerCalls++;
+            return System.CreateTimer(callback, state, dueTime, period);
         }
     }
 }

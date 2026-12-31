@@ -98,18 +98,20 @@ public static partial class RuleInputs
     // state of the rule inputs, or none. Callers running jb hold the returned lease until jb exits so concurrent
     // runs on the same solution with different rule states do not delete each other's cache mid-run.
     public static CacheLease AcquireCacheFolder(string cacheDirectory, string jb, string target, string key,
-        TimeSpan? lockTimeout = null, TextWriter? progress = null, CancellationToken cancellationToken = default)
+        TimeSpan? lockTimeout = null, TextWriter? progress = null, CancellationToken cancellationToken = default,
+        TimeProvider? timeProvider = null)
     {
         var (folder, stamp, lockPath) = CachePaths(cacheDirectory, jb, target);
-        var lockFile = AcquireCacheLock(lockPath, lockTimeout ?? DefaultCacheLockTimeout, progress, cancellationToken);
+        var lockFile = AcquireCacheLock(lockPath, lockTimeout ?? DefaultCacheLockTimeout, progress, cancellationToken, timeProvider);
         return InitializeCacheFolder(folder, stamp, key, lockFile);
     }
 
     public static async Task<CacheLease> AcquireCacheFolderAsync(string cacheDirectory, string jb, string target, string key,
-        TimeSpan? lockTimeout = null, TextWriter? progress = null, CancellationToken cancellationToken = default)
+        TimeSpan? lockTimeout = null, TextWriter? progress = null, CancellationToken cancellationToken = default,
+        TimeProvider? timeProvider = null)
     {
         var (folder, stamp, lockPath) = CachePaths(cacheDirectory, jb, target);
-        var lockFile = await AcquireCacheLockAsync(lockPath, lockTimeout ?? DefaultCacheLockTimeout, progress, cancellationToken).ConfigureAwait(false);
+        var lockFile = await AcquireCacheLockAsync(lockPath, lockTimeout ?? DefaultCacheLockTimeout, progress, cancellationToken, timeProvider).ConfigureAwait(false);
         return InitializeCacheFolder(folder, stamp, key, lockFile);
     }
 
