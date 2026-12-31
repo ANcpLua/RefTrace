@@ -70,8 +70,9 @@ passes them to RefTrace. Package/project library IDs match case-insensitively; r
 project paths are compared by their real on-disk path (resolving symlinks and the file
 system's case sensitivity). `--type` takes a type's own name, `Scaffold` or `List`, or its full
 metadata name, with `+` for nesting and a backtick followed by the generic parameter count:
-`Ward.Cli.Scaffold`, ``System.Collections.Generic.List`1``. Case counts. A `--type` that matches
-nothing ends with exit 2, because an empty answer reads as a clean one.
+`Ward.Cli.Scaffold`, ``System.Collections.Generic.List`1``. Case counts. A pattern with `*` or `?` is
+about the full name: `*Client*`, `Ward.*`. A `--type` that matches nothing ends with exit 2, because
+an empty answer reads as a clean one.
 
 `ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
 The document is written with line feeds on every platform. `ref warnings`, `ref outdated`, `ref cleanup`,
@@ -135,10 +136,10 @@ is the generated `MoveNext` of an async or iterator state machine, `declaredMeth
 `IteratorStateMachineAttribute` or `AsyncIteratorStateMachineAttribute`. A runtime-async
 method (C# 15, `runtime-async=on`) has no state machine: its calls have the method itself as
 `caller` and no `declaredMethod`. Lambdas and local functions are reported under their
-compiler-generated names only. Calls in types with `[GeneratedCode]` are counted in
-`generatedFindings` and not listed: the JSON source generator writes hundreds of them so that a
-program can be trimmed. `--fail-on-findings` counts the listed ones. `reflection`, `effects`,
-`layers` and `shapes` refuse a reference assembly, which has no code to read.
+compiler-generated names only. A call in a type with `[GeneratedCode]` has `isGenerated` in the JSON.
+The text counts these and lists the others, and `--fail-on-findings` leaves them out: the JSON source
+generator writes hundreds of them so that a program can be trimmed. `reflection`, `effects`, `layers`
+and `shapes` refuse a reference assembly, which has no code to read.
 
 `layers` reads managed metadata and IL across one or more DLL/EXE files without loading them
 to build the static type and namespace dependency graph. Every edge records its source type,
@@ -150,7 +151,7 @@ CLR root base types (`Object`, `ValueType`, `Enum`, `Delegate`) and compiler-inf
 attributes are omitted. `--forbid 'From=>To'` enforces repeatable case-sensitive glob rules
 matched against both namespace and metadata type name. There and in `--namespace` a namespace covers
 those below it, so `Shop.Domain=>Shop.Infrastructure` needs no `.*`, and `(global)` is the one without
-a name. A left side or a `--namespace` that matches nothing in the scanned files ends with exit 2;
+a name. A type covers those inside it. A left side or a `--namespace` that matches nothing in the scanned files ends with exit 2;
 that nothing matches the right side is what a kept rule looks like. Namespace cycles (and type
 cycles with `--types`) are computed via iterative Tarjan strongly connected components; `--cycles` turns any
 detected cycle into an exit-1 policy failure. Reflection, dynamic loading, and string-based DI
@@ -218,8 +219,11 @@ call that ends outside the scanned files has no known effect beyond the catalogu
 build: what each gained, with the path, and what it lost. Methods that have the new effect themselves come before the
 ones that only call them. A scanned assembly without an old build is new, and all its methods count as added; for the
 other assemblies it is read as it is now, so what they call there counts as unchanged. With
-`--pure` or `--forbid` only gained effects fail. Every report ends with the
-number of selected methods and the pure ones per assembly.
+`--pure` or `--forbid` only gained effects fail. Every report has the
+number of selected methods and the pure ones per assembly: at its end with `--pure`, `--forbid` or `--since`,
+else at its beginning, with how many methods each category has. Projects of the same build that the scanned
+ones use and that were not named stand there too (`notRead`; a PDB beside the DLL tells them from packages),
+because what they do is missing in the answer.
 
 An application of 8,580 methods took 1.2 s of CPU time on 2026-12-22 (nami's five assemblies, an M-series Mac). Code whose
 methods call each other in large circles takes longer: 39 s for the 16,330 methods of `System.Private.Xml` and two
@@ -989,7 +993,8 @@ does not establish AOT compatibility.
   a version and members by their whole signature, so a changed signature is one removed and one added line,
   and a type that moved to another assembly of the same package is no change. One that the
   newer assembly forwards to another assembly is `moved` (with `movedTo`) and not `removed`: code that uses it still finds
-  it. Its members are not compared. Two versions are compared in the
+  it. Its members are not compared. In the JSON of `api`, and of `assembly` with `--type`, `forwards` lists the
+  matching types that an assembly forwards, with the assembly each is in. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
 * **Packages in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both packages have,
   or the one of `--framework`. When they share none, a note says which two were taken. An assembly that lies in both is

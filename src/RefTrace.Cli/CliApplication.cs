@@ -140,9 +140,10 @@ public static partial class CliApplication
         reflection.SetAction(parse => Execute(parse.GetValue(json), "reflection", () =>
         {
             var report = ReflectionInspector.Read(parse.GetValue(reflectionFile)!);
-            return (report, parse.GetValue(failOnFindings) && report.Findings.Count != 0 ? 1 : 0,
-                $"Static method references: {report.Findings.Count}; in source-generated code: {report.GeneratedFindings}; method bodies scanned: {report.MethodBodiesScanned}.{Environment.NewLine}" +
-                string.Join(Environment.NewLine, report.Findings.Select(f => $"{f.Caller} IL_{f.IlOffset:x4} -> {f.TargetType}.{f.TargetMember} ({f.Category})"
+            var written = report.Findings.Where(static finding => !finding.IsGenerated).ToArray();
+            return (report, parse.GetValue(failOnFindings) && written.Length != 0 ? 1 : 0,
+                $"Static method references: {written.Length}, and {report.Findings.Count - written.Length} in source-generated code; method bodies scanned: {report.MethodBodiesScanned}.{Environment.NewLine}" +
+                string.Join(Environment.NewLine, written.Select(f => $"{f.Caller} IL_{f.IlOffset:x4} -> {f.TargetType}.{f.TargetMember} ({f.Category})"
                     + (f.DeclaredMethod is null ? "" : $"; declared method {f.DeclaredMethod}"))));
         }, output, error, parse.GetValue(plain)));
         root.Subcommands.Add(reflection);
@@ -156,7 +157,7 @@ public static partial class CliApplication
             var report = AotInspector.Read(parse.GetValue(aotFile)!);
             return (report, 0, $"Assessment: {report.Assessment}{Environment.NewLine}Code format: {report.ManagedCodeFormat}{Environment.NewLine}" +
                 $"Declared AOT compatible: {report.DeclaredAotCompatible?.ToString() ?? "not recorded"}{Environment.NewLine}" +
-                $"Reflection review points: {report.Reflection.Findings.Count}");
+                $"Reflection review points: {report.Reflection.Findings.Count(static finding => !finding.IsGenerated)}");
         }, output, error, parse.GetValue(plain)));
         aot.Subcommands.Add(aotInspect);
 

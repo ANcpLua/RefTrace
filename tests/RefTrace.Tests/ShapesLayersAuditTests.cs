@@ -697,9 +697,9 @@ namespace RefTrace.AuditFixtures.Shapes
     }
 
     // ASP.NET Core calls InvokeAsync by its name.
-    internal sealed class FrameworkMiddleware(string name)
+    internal sealed class FrameworkMiddleware<T>(T value)
     {
-        public Task InvokeAsync() => Task.FromResult(name);
+        public Task InvokeAsync() => Task.FromResult(value);
     }
 
     internal sealed class FrameworkForgotten(string name)
@@ -709,7 +709,7 @@ namespace RefTrace.AuditFixtures.Shapes
 
     public static class FrameworkBootstrapper
     {
-        public static Type Use() => UseMiddleware<FrameworkMiddleware>();
+        public static Type Use() => UseMiddleware<FrameworkMiddleware<string>>();
 
         public static object Forgotten() => new FrameworkForgotten("");
 

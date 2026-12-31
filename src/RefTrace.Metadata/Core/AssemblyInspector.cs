@@ -60,7 +60,7 @@ public static class AssemblyInspector
             isReferenceAssembly, references, types)
         {
             ForwardedTypes = [.. forwarded.Select(type => type.Name)],
-            Forwards = [.. forwarded.Where(type => PeMetadata.MatchesType(type.Name, typePattern))],
+            Forwards = [.. forwarded.Where(type => typePattern is not null && PeMetadata.MatchesType(type.Name, typePattern))],
             AssemblyMetadata = PeMetadata.AssemblyProperties(reader),
             MemorySafetyRulesVersion = PeMetadata.MemorySafetyRulesVersion(reader),
             DebugDirectoryKinds = pe.ReadDebugDirectory().Select(entry => entry.Type.ToString())

@@ -55,21 +55,23 @@ internal static class PeMetadata
     public static void RequireCode(Stream stream, string path)
     {
         using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
-        if (pe.HasMetadata && pe.GetMetadataReader() is { IsAssembly: true } reader && reader.GetAssemblyDefinition().GetCustomAttributes()
-                .Any(attribute => new MetadataNames(reader).Method(reader.GetCustomAttribute(attribute).Constructor).Type == "System.Runtime.CompilerServices.ReferenceAssemblyAttribute"))
-            throw new InspectionException("unsupported-artifact", "This is a reference assembly: it has signatures and no code. Take the DLL from bin/ or lib/ and not the one from ref/.", path);
+        if (pe.HasMetadata && pe.GetMetadataReader() is { IsAssembly: true } reader)
+        {
+            var names = new MetadataNames(reader);
+            if (reader.GetAssemblyDefinition().GetCustomAttributes().Any(attribute => names.Method(reader.GetCustomAttribute(attribute).Constructor).Type == "System.Runtime.CompilerServices.ReferenceAssemblyAttribute"))
+                throw new InspectionException("unsupported-artifact", "This is a reference assembly: it has signatures and no code. Take the DLL from bin/ or lib/ and not the one from ref/.", path);
+        }
         stream.Position = 0;
     }
 
     // A type by its full metadata name, or by its own name as it stands in the source: Scaffold for Ward.Cli.Scaffold, List
-    // for System.Collections.Generic.List`1.
+    // for System.Collections.Generic.List`1. A glob is about the full name alone: 'Core*' is no Infrastructure.CoreClient.
     public static bool MatchesType(string name, string? pattern)
-        => MatchesGlob(name, pattern) || MatchesGlob(name[(name.LastIndexOfAny(['.', '+']) + 1)..], pattern) || MatchesGlob(OwnName(name), pattern);
-
-    public static string OwnName(string type)
     {
-        var own = type[(type.LastIndexOfAny(['.', '+']) + 1)..];
-        return own.IndexOf('`', StringComparison.Ordinal) is > 0 and var arity ? own[..arity] : own;
+        if (MatchesGlob(name, pattern)) return true;
+        if (pattern.AsSpan().IndexOfAny(".+*?") >= 0) return false;
+        var own = name.AsSpan(name.LastIndexOfAny(['.', '+']) + 1);
+        return own.SequenceEqual(pattern) || (own.IndexOf('`') is > 0 and var arity && own[..arity].SequenceEqual(pattern));
     }
 
     // Exact linear-time glob matcher supporting only '*' and '?' wildcards (so '<', '>', '"' in generic names stay literal).

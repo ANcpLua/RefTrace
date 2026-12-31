@@ -508,12 +508,12 @@ public static class LayersInspector
         return new PEReader(buffer);
     }
 
-    // "Domain" is the namespace and all that lies below it.
+    // "Domain" is the namespace and all that lies below it, and a type covers those inside it.
     private static bool MatchesNamespaceFilter(string ns, string? filter)
         => PeMetadata.MatchesGlob(ns, filter) || PeMetadata.MatchesGlob(ns, filter + ".*") || (ns.Length == 0 && filter == "(global)");
 
     private static bool MatchesLayer(string pattern, string type)
-        => PeMetadata.MatchesGlob(type, pattern) || PeMetadata.MatchesGlob(type, pattern + ".*") || (pattern == "(global)" && !type.Contains('.', StringComparison.Ordinal));
+        => PeMetadata.MatchesGlob(type, pattern) || PeMetadata.MatchesGlob(type, pattern + ".*") || PeMetadata.MatchesGlob(type, pattern + "+*") || (pattern == "(global)" && !type.Contains('.', StringComparison.Ordinal));
 
     // Iterative Tarjan SCC so deep graphs never overflow the call stack.
     internal static IReadOnlyList<DependencyCycle> FindCycles(

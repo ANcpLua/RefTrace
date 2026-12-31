@@ -373,7 +373,7 @@ public sealed class PackageApiTests(TestContext context)
         Assert.IsLessThan(text.Output.IndexOf("## Added types", StringComparison.Ordinal), text.Output.IndexOf("## Removed types", StringComparison.Ordinal));
 
         var same = await RunAsync(null, "api", newer, "--since", newer);
-        Assert.Contains("- Types: 0 removed, 0 changed, 0 moved, 0 added", same.Output);
+        Assert.Contains("- Types: 0 added, 0 removed, 0 changed, 0 moved", same.Output);
         Assert.Contains("The declared public API of the two versions is the same", same.Output);
 
         var versioned = await RunAsync(null, "api", newer, "2.0.0", "--json");

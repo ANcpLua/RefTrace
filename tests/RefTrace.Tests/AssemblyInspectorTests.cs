@@ -94,7 +94,7 @@ public sealed class AssemblyInspectorTests
         builder.Serialize(image);
         using var stream = new MemoryStream(image.ToArray());
 
-        var report = AssemblyInspector.Read(stream, "forwarder.dll");
+        var report = AssemblyInspector.Read(stream, "forwarder.dll", "Example");
 
         CollectionAssert.AreEqual(new[] { "Forwarded.Example" }, report.ForwardedTypes.ToArray());
         Assert.AreEqual("Absent.Forwarder.Target", report.Forwards.Single().Assembly);
@@ -136,12 +136,12 @@ public sealed class AssemblyInspectorTests
         builder.Serialize(image);
         using var stream = new MemoryStream(image.ToArray());
 
-        var report = AssemblyInspector.Read(stream, "nested-forwarder.dll");
+        var report = AssemblyInspector.Read(stream, "nested-forwarder.dll", "Leaf");
 
         CollectionAssert.AreEqual(
             new[] { "Forwarded.Outer", "Forwarded.Outer+Inner", "Forwarded.Outer+Inner+Leaf" },
             report.ForwardedTypes.ToArray());
-        Assert.AreEqual("Target.Assembly", report.Forwards.Last().Assembly);
+        Assert.AreEqual(new("Forwarded.Outer+Inner+Leaf", "Target.Assembly"), report.Forwards.Single());
     }
 
     [TestMethod]

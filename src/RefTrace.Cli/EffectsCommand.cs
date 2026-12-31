@@ -85,13 +85,24 @@ internal static class EffectsText
     {
         List<string> lines = [];
         var isGate = report.ForbiddenCategories.Count > 0;
+        string[] summary =
+        [
+            .. report.Purity.Select(p => string.Create(CultureInfo.InvariantCulture, $"{p.Assembly}: {p.Methods} methods, {p.PureMethods} pure ({p.PureShare * 100:0.0} %)")),
+            .. report.NotRead.Count == 0 ? Array.Empty<string>() : [$"Not read, so what they do is missing here: {string.Join(", ", report.NotRead)}. Name their DLLs too."]
+        ];
         var files = report.Assemblies.Zip(report.SourcePaths).ToDictionary(a => a.First, a => a.Second, StringComparer.Ordinal);
         if (isGate) lines.AddRange(report.Violations.Select(v => Violation(v, files[v.Assembly])));
-        else if (report.Changes is null) lines.AddRange(report.Methods.SelectMany(m => m.Findings, (m, f) => $"{m.Signature}: {Finding(f)}"));
+        else if (report.Changes is null)
+        {
+            // A large assembly has hundreds of lines, so what it touches at all comes first.
+            var touched = report.Methods.SelectMany(m => m.Findings).CountBy(f => f.Category).OrderByDescending(c => c.Value).ThenBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key} {c.Value}").ToArray();
+            lines.AddRange([.. summary, .. touched.Length == 0 ? Array.Empty<string>() : [$"Methods by what they touch: {string.Join(", ", touched)}", ""]]);
+            lines.AddRange(report.Methods.SelectMany(m => m.Findings, (m, f) => $"{m.Signature}: {Finding(f)}"));
+            return string.Join(Environment.NewLine, lines);
+        }
         if (report.Changes is { } changes) AddChanges(lines, changes);
         if (lines.Count > 0) lines.Add("");
-        lines.AddRange(report.Purity.Select(p => string.Create(CultureInfo.InvariantCulture,
-            $"{p.Assembly}: {p.Methods} methods, {p.PureMethods} pure ({p.PureShare * 100:0.0} %)")));
+        lines.AddRange(summary);
         if (isGate)
         {
             var forbidden = report.ForbiddenCategories.Count == EffectsInspector.Categories.Count ? "every category" : string.Join(", ", report.ForbiddenCategories);

@@ -43,9 +43,9 @@ public static class EffectsInspector
         using var program = new EffectProgram(inputs);
         using var locations = new EffectLocations();
         var methods = Summaries(program, cultureIsFixed, query, locations);
-        var (changes, changed) = query.Since.Count == 0 ? (null, null) : Compare(program, inputs, methods, query);
-        // Of a type or method that is gone since the old build, only the change is left.
-        string[] types = [.. methods.Select(m => m.Summary.Type).Concat(changes?.Methods.Select(m => m.Type) ?? []).Distinct(StringComparer.Ordinal)];
+        var (changes, changed, oldTypes) = query.Since.Count == 0 ? (null, null, []) : Compare(program, inputs, methods, query);
+        // With --since a type that is gone is in the old build alone.
+        string[] types = [.. methods.Select(m => m.Summary.Type).Concat(oldTypes).Distinct(StringComparer.Ordinal)];
         foreach (var glob in query.Types.Where(glob => !types.Any(type => PeMetadata.MatchesType(type, glob))))
             throw InspectionException.NoTypeMatches(query.Method is null ? "scanned method" : $"scanned method '{query.Method}'", glob);
         if (types.Length == 0 && query.Method is not null)
@@ -80,6 +80,13 @@ public static class EffectsInspector
             [
                 .. methods.Select(m => m.Summary).GroupBy(m => m.Assembly, StringComparer.Ordinal)
                     .Select(g => new AssemblyPurity(g.Key, g.Count(), g.Count(m => m.PureInScannedAssemblies)))
+            ],
+            // The PDB beside it tells a project of the same build from a package.
+            NotRead =
+            [
+                .. program.Assemblies.Where(a => Path.IsPathRooted(a.SourcePath)).SelectMany(a => a.Reader.AssemblyReferences.Select(r => a.Reader.GetString(a.Reader.GetAssemblyReference(r).Name))
+                        .Where(name => File.Exists(Path.Combine(Path.GetDirectoryName(a.SourcePath)!, name + ".pdb"))))
+                    .Except(program.Assemblies.Select(a => a.Name), StringComparer.Ordinal).Order(StringComparer.Ordinal)
             ],
             Changes = changes,
             DebugAssemblies = [.. program.Assemblies.Where(a => a.IsDebugBuild).Select(a => a.Name)]
@@ -196,7 +203,7 @@ public static class EffectsInspector
 
     // --- Since -------------------------------------------------------------------------------------------------
 
-    private static (EffectChanges Changes, HashSet<string> Changed) Compare(EffectProgram program, IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
+    private static (EffectChanges Changes, HashSet<string> Changed, string[] OldTypes) Compare(EffectProgram program, IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
         List<(string Identity, MethodEffectSummary Summary)> methods, EffectsQuery query)
     {
         var scanned = program.Assemblies.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
@@ -204,7 +211,11 @@ public static class EffectsInspector
         var opened = new List<(Stream Stream, string Path)>(files.Count);
         try
         {
-            foreach (var file in files.Values) opened.Add((File.OpenRead(file), file));
+            foreach (var file in files.Values)
+            {
+                opened.Add((File.OpenRead(file), file));
+                PeMetadata.RequireCode(opened[^1].Stream, file);
+            }
             // An assembly without an old build is read as it is now: without it every call into it would seem to have
             // gained what the method there does.
             IReadOnlyList<(Stream Stream, string SourcePath)> oldInputs = [.. opened, .. inputs.Where((_, i) => !files.ContainsKey(program.Assemblies[i].Name))];
@@ -213,6 +224,7 @@ public static class EffectsInspector
             var before = new Dictionary<string, MethodEffectSummary>(StringComparer.Ordinal);
             foreach (var (identity, summary) in Summaries(old, oldCultureIsFixed, query, locations: null))
                 if (files.ContainsKey(summary.Assembly)) before.TryAdd(identity, summary);
+            string[] oldTypes = [.. before.Values.Select(m => m.Type)];
             var changes = new List<MethodEffectChange>();
             var changed = new HashSet<string>(StringComparer.Ordinal);
             var pairs = methods.Select(m => (m.Identity, Now: m.Summary, Then: before.Remove(m.Identity, out var then) ? then : null)).ToArray();
@@ -233,7 +245,7 @@ public static class EffectsInspector
             // The method that has the new effect itself comes before the ones that only call it.
             return (new([.. files.Values], [.. scanned.Where(name => !files.ContainsKey(name)).Order(StringComparer.Ordinal)],
                 [.. changes.OrderBy(c => c.Gained.Count == 0).ThenBy(c => c.Gained.Select(g => g.WitnessPath.Count).DefaultIfEmpty().Min())
-                    .ThenBy(c => c.Assembly, StringComparer.Ordinal).ThenBy(c => c.Type, StringComparer.Ordinal).ThenBy(c => c.Signature, StringComparer.Ordinal)]), changed);
+                    .ThenBy(c => c.Assembly, StringComparer.Ordinal).ThenBy(c => c.Type, StringComparer.Ordinal).ThenBy(c => c.Signature, StringComparer.Ordinal)]), changed, oldTypes);
         }
         finally
         {

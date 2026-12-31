@@ -12,7 +12,7 @@ using System.Reflection.PortableExecutable;
 namespace RefTrace.Tests;
 
 [TestClass]
-public sealed class ReflectionInspectorTests
+public sealed class ReflectionInspectorTests(TestContext context)
 {
     [TestMethod]
     public void Read_FindsCallsWithCallerOffsetCategoryAndAssembly()
@@ -239,13 +239,17 @@ public sealed class ReflectionInspectorTests
     }
 
     [TestMethod]
-    public void Read_CountsWhatASourceGeneratorWroteAndListsTheRest()
+    public async Task Reflection_CountsWhatASourceGeneratorWroteAndListsTheRest()
     {
-        var report = ReflectionInspector.Read(typeof(GeneratedReflectionSample).Assembly.Location);
+        var assembly = typeof(GeneratedReflectionSample).Assembly.Location;
 
-        Assert.IsGreaterThan(0, report.GeneratedFindings);
-        Assert.IsEmpty(report.Findings.Where(finding => finding.Caller.Contains(nameof(GeneratedReflectionSample), StringComparison.Ordinal)));
-        Assert.IsNotEmpty(report.Findings);
+        var findings = ReflectionInspector.Read(assembly).Findings.ToLookup(finding => finding.Caller.Split('.')[^2]);
+        var text = await Fixtures.RunCliAsync(context, "reflection", assembly, "--plain");
+
+        Assert.IsTrue(findings[nameof(GeneratedReflectionSample)].Single().IsGenerated);
+        Assert.IsFalse(findings[nameof(ReflectionSamples)].Any(finding => finding.IsGenerated));
+        Assert.DoesNotContain(nameof(GeneratedReflectionSample), text.Output);
+        Assert.Contains(nameof(ReflectionSamples), text.Output);
     }
 }
 

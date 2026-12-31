@@ -159,8 +159,7 @@ internal static class ApiMarkdown
 
     internal static string Render(PackageApiChangeReport report)
     {
-        // What can break a caller comes first.
-        var groups = new[] { ("removed", "Removed types"), ("changed", "Changed types"), ("moved", "Moved types"), ("added", "Added types") };
+        var groups = new[] { ("added", "Added types"), ("removed", "Removed types"), ("changed", "Changed types"), ("moved", "Moved types") };
         var heading = string.Equals(report.Before.Package, report.After.Package, StringComparison.OrdinalIgnoreCase)
             ? $"# {report.After.Package} {report.Before.Version} to {report.After.Version}"
             : $"# {report.Before.Package} {report.Before.Version} to {report.After.Package} {report.After.Version}";
@@ -173,7 +172,8 @@ internal static class ApiMarkdown
             $"- Members: {report.Types.Sum(type => type.Removed.Length)} removed, {report.Types.Sum(type => type.Added.Length)} added. A changed signature counts as one of each."
         ];
         if (report.Types.IsEmpty) lines.AddRange(["", "The declared public API of the two versions is the same in these framework folders."]);
-        foreach (var (change, title) in groups)
+        // What can break a caller comes first.
+        foreach (var (change, title) in groups.OrderBy(static group => group.Item1 == "added"))
         {
             var types = report.Types.Where(type => type.Change == change).ToArray();
             if (types.Length == 0) continue;

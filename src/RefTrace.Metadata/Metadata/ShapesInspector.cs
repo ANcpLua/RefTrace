@@ -46,7 +46,8 @@ public static class ShapesInspector
     // ASP.NET Core and the host create the type argument of these and call its public methods, so no call to them is in any IL.
     private static readonly HashSet<string> CreatesItsTypeArgument = new(StringComparer.Ordinal)
     {
-        "AddCheck", "AddHostedService", "AddOptions", "Configure", "MapGrpcService", "MapHub", "UseMiddleware", "UseStartup"
+        "AddCheck", "AddDbContext", "AddDbContextFactory", "AddDbContextPool", "AddEndpointFilter", "AddExceptionHandler", "AddHostedService", "AddHttpClient",
+        "AddOptions", "AddTypeActivatedCheck", "Configure", "ConfigureOptions", "MapGrpcService", "MapHub", "UseMiddleware", "UseStartup"
     };
 
     private static readonly string[] BuiltInGatePatterns =
@@ -82,7 +83,7 @@ public static class ShapesInspector
                 PeMetadata.RequireCode(opened[^1].Stream, fullPath);
             }
             return ReadCore(opened.Select(item => ((Stream)item.Stream, item.Path)).ToArray(),
-                entryPatterns ?? [], gateCallPatterns ?? [], policies, typeFilter);
+                entryPatterns ?? [], gateCallPatterns ?? [], policies, typeFilter, mustMatch: true);
         }
         finally
         {
@@ -90,6 +91,7 @@ public static class ShapesInspector
         }
     }
 
+    // `ref diff` reads each side on its own, and a type that is new or gone is missing on one of them.
     public static ShapesReport Read(
         IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
         IReadOnlyList<string>? entryPatterns = null,
@@ -99,7 +101,7 @@ public static class ShapesInspector
     {
         if (inputs.Count == 0)
             throw new InspectionException("invalid-argument", "Specify at least one managed DLL or EXE.");
-        return ReadCore(inputs, entryPatterns ?? [], gateCallPatterns ?? [], ValidatePolicyKinds(failOnKinds), typeFilter);
+        return ReadCore(inputs, entryPatterns ?? [], gateCallPatterns ?? [], ValidatePolicyKinds(failOnKinds), typeFilter, mustMatch: false);
     }
 
     private static string[] ValidatePolicyKinds(IReadOnlyList<string>? failOnKinds)
@@ -137,7 +139,8 @@ public static class ShapesInspector
         IReadOnlyList<string> entryPatterns,
         IReadOnlyList<string> gateCallPatterns,
         string[] failOnKinds,
-        string? typeFilter)
+        string? typeFilter,
+        bool mustMatch)
     {
         var graphBuilder = new CallGraphBuilder();
         var typeInfosByKey = new Dictionary<(string Assembly, string Type), TypeShapeInfo>();
@@ -280,7 +283,7 @@ public static class ShapesInspector
         }
 
         var graph = graphBuilder.Build();
-        if (typeFilter is not null && !typeInfosByKey.Keys.Any(key => MatchesTypeFilter(key.Type, typeFilter)))
+        if (mustMatch && typeFilter is not null && !typeInfosByKey.Keys.Any(key => MatchesTypeFilter(key.Type, typeFilter)))
             throw InspectionException.NoTypeMatches("type", typeFilter);
 
         // 1. Reachability & Unreachable private/internal methods.
@@ -615,7 +618,7 @@ public static class ShapesInspector
                     }
 
                     if (CreatesItsTypeArgument.Contains(target.Member) && targetHandle.Kind == HandleKind.MethodSpecification)
-                        createdByFramework.UnionWith(reader.GetMethodSpecification((MethodSpecificationHandle)targetHandle).DecodeSignature(sigTypes, null).Select(static type => (type.Assembly, type.Name)));
+                        createdByFramework.UnionWith(reader.GetMethodSpecification((MethodSpecificationHandle)targetHandle).DecodeSignature(sigTypes, null).Select(static type => (type.Assembly, StripGenericArgs(type.Name))));
 
                     // DI registration detection.
                     if (hasSig && TryParseDiLifetime(target.Type, target.Member) is { } lifetime)

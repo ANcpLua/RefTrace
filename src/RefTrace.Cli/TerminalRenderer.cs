@@ -285,13 +285,14 @@ internal static class TerminalRenderer
 
     private static void Reflection(IAnsiConsole console, ReflectionReport report)
     {
-        Evidence(console, report.SourcePath, $"Static IL · {report.MethodBodiesScanned} method bodies · {report.Findings.Count} review points · {report.GeneratedFindings} in source-generated code");
+        var written = report.Findings.Where(static finding => !finding.IsGenerated).ToArray();
+        Evidence(console, report.SourcePath, $"Static IL · {report.MethodBodiesScanned} method bodies · {written.Length} review points · {report.Findings.Count - written.Length} in source-generated code");
         var findings = Table("Caller / IL", "Target", "Category");
-        foreach (var finding in report.Findings.Take(40))
+        foreach (var finding in written.Take(40))
             findings.AddRow(Text($"{finding.Caller}\nIL_{finding.IlOffset:x4}" + (finding.DeclaredMethod is null ? "" : $"\ndeclared method {finding.DeclaredMethod}")),
                 Text($"{finding.TargetType}.{finding.TargetMember}"), Text(finding.Category));
-        if (report.Findings.Count != 0) console.Write(findings);
-        if (report.Findings.Count > 40) Note(console, "Showing the first 40 findings; use --json for all findings.");
+        if (written.Length != 0) console.Write(findings);
+        if (written.Length > 40) Note(console, "Showing the first 40 findings; use --json for all findings.");
         foreach (var limit in report.Limitations) Note(console, limit);
     }
 
@@ -396,6 +397,7 @@ internal static class TerminalRenderer
             if (report.Gates.Count > 40)
                 Note(console, "Showing the first 40 gate calls; use --json for all.");
         }
+        if (report.UnreachableMethods.Count > 0) Note(console, CliApplication.UnreachableMeans);
         foreach (var limit in report.Limitations) Note(console, limit);
     }
 }

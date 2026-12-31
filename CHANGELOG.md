@@ -4,20 +4,22 @@
 
 * **A name that matches nothing is an error (exit 2) and no clean answer:** `effects`, `shapes`, `assembly`, `api` and
   `diff` with `--type`, `effects --method`, and in `layers` `--namespace` and the left side of `--forbid`. Until now only
-  `effects --pure` and `effects --forbid` said so. `--type` also takes a type's own name: `Scaffold` for `Ward.Cli.Scaffold`,
-  `List` for ``List`1``. `effects --method` also takes the name behind its full type.
+  `effects --pure` and `effects --forbid` said so. `--type` also takes a type's own name, without `*`: `Scaffold` for
+  `Ward.Cli.Scaffold`, `List` for ``List`1``. `effects --method` also takes the name behind its full type.
 * **`ref layers --forbid 'Domain=>Infrastructure'` covers the namespaces below both sides**, as it did with `.*` behind
   them. A gate that passed can fail now, and rightly so. Violations and cycles stand before the dependencies, and the
   dependencies between the scanned namespaces before those on code outside the scan.
 * **`ref api --since` and `ref diff`:** a type that the newer assembly forwards to another one is `moved` (with `movedTo`)
   and no longer `removed`: `Azure.Identity` 1.21 seemed to have lost all its 55 types. The text of `ref api --since` lists
   what can break a caller first, and says how many members are gone.
-* **`ref reflection` counts the calls in types with `[GeneratedCode]` (`generatedFindings`)** and lists the others. An
-  assembly with a `JsonSerializerContext` had hundreds of rows, and `--fail-on-findings` could not pass.
+* **`ref reflection` counts the calls in types with `[GeneratedCode]` and lists the others**; the JSON keeps them, with
+  `isGenerated`. An assembly with a `JsonSerializerContext` had hundreds of rows, and `--fail-on-findings` could not pass.
+* **`ref effects` says which projects of the same build it did not read**, because what they do is missing in the answer,
+  a `PASS` included. Without a gate the numbers stand first: how many methods are pure, and what the others touch.
 * **`ref shapes`:** the public methods of a type handed to `UseMiddleware<T>`, `AddHostedService<T>`, `MapGrpcService<T>`,
-  `MapHub<T>`, `AddCheck<T>`, `AddOptions<T>`, `Configure<T>` or `UseStartup<T>` are called by the framework, so they are not
-  unreachable. Hosted services take part in the check for captive dependencies. A constructor that takes its own type, as
-  a copy constructor or a linked list does, is a cycle only when the type is registered.
+  `AddHttpClient<T>`, `Configure<T>` and a few more are called by the framework, so they are not unreachable. Hosted services take part in the check for captive dependencies. A constructor that takes its own type, as
+  a copy constructor or a linked list does, is a cycle only when the type is registered. One sentence says whose calls
+  the unreachable methods can still have.
 * **`ref assembly --type` shows the base class, the interfaces and the constraints** of a type.
 * **`effects`, `shapes`, `layers` and `reflection` refuse a reference assembly**: it has no code, so they found nothing.
 * **`ref outdated`:** falls back to one `dotnet package search --exact-match --prerelease` lookup when `dotnet list package --outdated` returns a non-version answer (such as `"Not found at the sources"`) for a prerelease package without `--prerelease`, and groups remaining unresolvable package answers per package, version, and answer into one `not checked:` line across the projects that hit them.
