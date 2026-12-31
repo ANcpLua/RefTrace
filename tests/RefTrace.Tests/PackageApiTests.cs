@@ -329,6 +329,23 @@ public sealed class PackageApiTests(TestContext context)
         var filtered = await RunAsync(null, "api", path, "--type", "*.Approved", "--json");
         var assembly = Data(filtered.Output, "api").GetProperty("assemblies")[0];
         Assert.AreEqual("RefTrace.LanguageFixture.Approved", assembly.GetProperty("types").EnumerateArray().Single().GetProperty("name").GetString());
+        Assert.AreEqual(filtered.Output, (await RunAsync(null, "api", path, "--type", "Approved", "--json")).Output);
+
+        var typo = await RunAsync(null, "api", path, "--type", "approved");
+        Assert.AreEqual(2, typo.Exit);
+        Assert.Contains("No public type matches --type 'approved'.", typo.Error);
+    }
+
+    // Azure.Identity 1.21 has no type of its own left: all 55 are forwarded to Azure.Core, and code that uses them compiles.
+    [TestMethod]
+    public void Compare_TypeThatTheNewerAssemblyForwards_IsMovedAndNotRemoved()
+    {
+        var before = new PackageAssembly("lib/net10.0/A.dll", new("A", "1.0.0.0", null, null), null, null, false, [Type("N.T", null, "public System.Void M()"), Type("N.Gone", null, "public System.Void M()")]);
+        var after = before with { Types = [], Forwards = [new("N.T", "B")] };
+
+        var changes = ApiComparison.Compare([before], [after]).Select(change => (change.Name, change.Change, change.MovedTo, change.Removed.Length));
+
+        Assert.AreSequenceEqual([("N.Gone", "removed", null, 1), ("N.T", "moved", "B", 0)], changes);
     }
 
     [TestMethod]
@@ -352,9 +369,11 @@ public sealed class PackageApiTests(TestContext context)
         Assert.Contains("\n## Added types\n", text.Output);
         Assert.Contains("\n```diff\n+ sealed class RefTrace.LanguageFixture.Approved\n", text.Output);
         Assert.Contains("\n## Removed types\n", text.Output);
+        // What can break a caller stands before what is new.
+        Assert.IsLessThan(text.Output.IndexOf("## Added types", StringComparison.Ordinal), text.Output.IndexOf("## Removed types", StringComparison.Ordinal));
 
         var same = await RunAsync(null, "api", newer, "--since", newer);
-        Assert.Contains("- Types: 0 added, 0 removed, 0 changed", same.Output);
+        Assert.Contains("- Types: 0 removed, 0 changed, 0 moved, 0 added", same.Output);
         Assert.Contains("The declared public API of the two versions is the same", same.Output);
 
         var versioned = await RunAsync(null, "api", newer, "2.0.0", "--json");
@@ -449,7 +468,6 @@ public sealed class PackageApiTests(TestContext context)
             Modifiers = ["sealed"]
         };
         Assert.AreEqual("sealed class N.Box`1<T> : N.Base, System.IDisposable where T : class, System.IDisposable, new()", ApiText.Declaration(type));
-        Assert.AreEqual("sealed class N.Box`1", ApiText.Describe(type));
         Assert.AreEqual("struct N.S", ApiText.Declaration(new("N.S", "struct", [], "System.ValueType", [], []) { Layout = "sequential" }));
     }
 

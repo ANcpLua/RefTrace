@@ -1,0 +1,54 @@
+namespace RefTrace.Tests;
+
+// An empty answer reads as a clean one. So every command takes a name the way people write it, says when nothing has that
+// name, and refuses a DLL without code instead of finding nothing in it.
+[TestClass]
+public sealed class TypeNameTests(TestContext context)
+{
+    private static readonly string s_old = DiffTruthTableTests.Build("Old");
+    private static readonly string s_new = DiffTruthTableTests.Build("New");
+    private static readonly string s_reference = Path.Combine(
+        Path.GetDirectoryName(s_old)!.Replace($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal),
+        "ref", Path.GetFileName(s_old));
+
+    private Task<(int Exit, string Output, string Error)> RunAsync(string line)
+        => Fixtures.RunCliAsync(context, [.. line.Split(' ').Select(part => part.Replace("<old>", s_old, StringComparison.Ordinal).Replace("<new>", s_new, StringComparison.Ordinal).Replace("<ref>", s_reference, StringComparison.Ordinal))]);
+
+    [TestMethod]
+    [DataRow("assembly <old> --type RefTrace.Diff.InsideLambda+Box`1", "assembly <old> --type Box")]
+    [DataRow("assembly <old> --type RefTrace.Diff.InsideLambda+Box`1", "assembly <old> --type Box`1")]
+    [DataRow("diff <old> <new> --type RefTrace.Diff.MovedCall", "diff <old> <new> --type MovedCall")]
+    [DataRow("effects <old> --type RefTrace.Diff.MovedCall", "effects <old> --type MovedCall")]
+    [DataRow("effects <old> --type MovedCall --method Size", "effects <old> --method RefTrace.Diff.MovedCall.Size")]
+    [DataRow("shapes <old> --type RefTrace.Diff.MovedCall", "shapes <old> --type MovedCall")]
+    [DataRow("layers <old> --forbid RefTrace.Diff.MovedCall=>System.IO.*", "layers <old> --forbid RefTrace.Diff.MovedCall=>System.IO")]
+    public async Task Name_IsReadAsPeopleWriteIt(string inFull, string asWritten)
+    {
+        var expected = await RunAsync(inFull + " --plain");
+        var actual = await RunAsync(asWritten + " --plain");
+
+        Assert.AreEqual((expected.Exit, ""), (actual.Exit, actual.Error));
+        Assert.AreEqual(expected.Output.Replace("System.IO.*", "System.IO", StringComparison.Ordinal), actual.Output);
+    }
+
+    [TestMethod]
+    [DataRow("assembly <old> --type movedcall", "No public type matches --type 'movedcall'. Write the type's own name")]
+    [DataRow("diff <old> <new> --type movedcall", "No type matches --type 'movedcall'. Write the type's own name")]
+    [DataRow("effects <old> --type movedcall", "No scanned method matches --type 'movedcall'. Write the type's own name")]
+    [DataRow("effects <old> --method Sise", "No scanned method matches --method 'Sise'. Write the method's name alone")]
+    [DataRow("effects <old> --since <new> --type movedcall", "No scanned method matches --type 'movedcall'.")]
+    [DataRow("shapes <old> --type movedcall", "No type matches --type 'movedcall'. Write the type's own name")]
+    [DataRow("layers <old> --namespace RefTrace.Dif", "No scanned namespace matches --namespace 'RefTrace.Dif'.")]
+    [DataRow("layers <old> --forbid RefTrace.Dif=>System", "No scanned type is in 'RefTrace.Dif', the left side of --forbid 'RefTrace.Dif=>System'.")]
+    [DataRow("effects <ref>", "This is a reference assembly: it has signatures and no code.")]
+    [DataRow("layers <ref>", "This is a reference assembly: it has signatures and no code.")]
+    [DataRow("reflection <ref>", "This is a reference assembly: it has signatures and no code.")]
+    [DataRow("shapes <ref>", "This is a reference assembly: it has signatures and no code.")]
+    public async Task NothingToLookAt_IsAnErrorAndNoCleanAnswer(string line, string message)
+    {
+        var result = await RunAsync(line);
+
+        Assert.AreEqual(2, result.Exit, result.Output);
+        Assert.Contains(message, result.Error);
+    }
+}

@@ -191,6 +191,16 @@ namespace RefTrace.Tests
             Assert.IsFalse(report.ConstructorCycles.Any(c =>
                 c.Nodes.Any(n => n.Contains("SelfCycleProtectedCopy", StringComparison.Ordinal))),
                 "Protected copy constructor must not be reported as a DI constructor cycle.");
+            Assert.IsFalse(report.ConstructorCycles.Any(c => c.Nodes.Contains("RefTrace.AuditFixtures.Shapes.SelfCycleList")),
+                "A linked list takes its own type, and the container never creates it.");
+        }
+
+        [TestMethod]
+        public void Shapes_TypesThatTheFrameworkCreatesAndCalls_AreReachable()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Framework*");
+
+            Assert.AreSequenceEqual(["RefTrace.AuditFixtures.Shapes.FrameworkForgotten.InvokeAsync"], report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}"));
         }
 
         [TestMethod]
@@ -339,12 +349,8 @@ namespace RefTrace.Tests
                 typeFilter: "RefTrace.AuditFixtures.Shapes.AuditGlobGeneric`1");
             Assert.IsGreaterThan(0, exactMatch.TypesScanned);
 
-            // Pattern with literal '<' and '>' must NOT falsely match a non-generic type whose name differs at '<'/'>'.
-            var fakeWildcard = ShapesInspector.Read(
-                [TestAssemblyPath],
-                typeFilter: "RefTrace.AuditFixtures.Shapes.AuditGlob<Literal>");
-            Assert.IsEmpty(fakeWildcard.UnreachableMethods,
-                "Literal '<' and '>' in glob patterns must not act as DOS wildcards matching AuditGlobXLiteralY.");
+            // Literal '<' and '>' are no DOS wildcards that would match AuditGlobXLiteralY. So nothing has this name, and that is an error.
+            Assert.ThrowsExactly<InspectionException>(() => ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.AuditGlob<Literal>"));
             Assert.IsTrue(
                 ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.AuditGlobXLiteralY")
                     .UnreachableMethods.Any(m => m.Method == "DeadGlobTarget"),
@@ -685,6 +691,31 @@ namespace RefTrace.AuditFixtures.Shapes
         public SelfCycleDirect Self { get; } = self;
     }
 
+    public sealed class SelfCycleList(SelfCycleList? next)
+    {
+        public SelfCycleList? Next { get; } = next;
+    }
+
+    // ASP.NET Core calls InvokeAsync by its name.
+    internal sealed class FrameworkMiddleware(string name)
+    {
+        public Task InvokeAsync() => Task.FromResult(name);
+    }
+
+    internal sealed class FrameworkForgotten(string name)
+    {
+        public Task InvokeAsync() => Task.FromResult(name);
+    }
+
+    public static class FrameworkBootstrapper
+    {
+        public static Type Use() => UseMiddleware<FrameworkMiddleware>();
+
+        public static object Forgotten() => new FrameworkForgotten("");
+
+        private static Type UseMiddleware<T>() => typeof(T);
+    }
+
     public interface ISelfCycleContract
     {
         int Value { get; }
@@ -718,8 +749,8 @@ namespace RefTrace.AuditFixtures.Shapes
 
     public static class SelfCycleBootstrapper
     {
-        public static (Type, Type) Register()
-            => DiAuditContainer.AddSingleton<ISelfCycleContract, SelfCycleViaInterface>();
+        public static ((Type, Type), Type) Register()
+            => (DiAuditContainer.AddSingleton<ISelfCycleContract, SelfCycleViaInterface>(), DiAuditContainer.AddSingleton<SelfCycleDirect>());
     }
 
     public static class DiAuditContainer

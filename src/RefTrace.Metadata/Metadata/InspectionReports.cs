@@ -11,7 +11,11 @@ public sealed record ReflectionFinding(string Caller, string CallerToken, int Il
 }
 public sealed record ReflectionReport(string SourcePath, string AssemblyName, string ModuleVersionId,
     int MethodBodiesScanned, string CatalogVersion, IReadOnlyList<ReflectionFinding> Findings,
-    IReadOnlyList<string> Limitations);
+    IReadOnlyList<string> Limitations)
+{
+    // Calls in what a source generator wrote.
+    public int GeneratedFindings { get; init; }
+}
 public sealed record CompatibilityAnnotation(string Owner, string Attribute, IReadOnlyList<string> Arguments, string ArgumentDecoding);
 public sealed record AotInspectionReport(string SourcePath, string Assessment, string ManagedCodeFormat,
     bool? DeclaredAotCompatible, bool? DeclaredTrimmable,

@@ -97,6 +97,7 @@ public sealed class AssemblyInspectorTests
         var report = AssemblyInspector.Read(stream, "forwarder.dll");
 
         CollectionAssert.AreEqual(new[] { "Forwarded.Example" }, report.ForwardedTypes.ToArray());
+        Assert.AreEqual("Absent.Forwarder.Target", report.Forwards.Single().Assembly);
         Assert.AreEqual("Absent.Forwarder.Target", report.References.Single().Name);
         Assert.IsEmpty(report.Types);
     }
@@ -140,6 +141,7 @@ public sealed class AssemblyInspectorTests
         CollectionAssert.AreEqual(
             new[] { "Forwarded.Outer", "Forwarded.Outer+Inner", "Forwarded.Outer+Inner+Leaf" },
             report.ForwardedTypes.ToArray());
+        Assert.AreEqual("Target.Assembly", report.Forwards.Last().Assembly);
     }
 
     [TestMethod]

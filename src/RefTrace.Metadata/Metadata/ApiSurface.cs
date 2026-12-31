@@ -220,7 +220,7 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
         {
             if (!Visible(handle) || IsExtensionScaffolding(handle)) continue;
             var name = GetTypeFromDefinition(reader, handle, 0).Text;
-            if (!System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, name, ignoreCase: false)) continue;
+            if (!PeMetadata.MatchesType(name, pattern)) continue;
             var type = reader.GetTypeDefinition(handle);
             var context = new Context(Names(type.GetGenericParameters()), []);
             var baseType = type.BaseType.IsNil ? null : Type(type.BaseType, context);

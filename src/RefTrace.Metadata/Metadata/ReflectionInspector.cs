@@ -13,6 +13,7 @@ public static class ReflectionInspector
     {
         var fullPath = Path.GetFullPath(path);
         using var stream = File.OpenRead(fullPath);
+        PeMetadata.RequireCode(stream, fullPath);
         return Read(stream, fullPath);
     }
 
@@ -30,7 +31,7 @@ public static class ReflectionInspector
         var names = new MetadataNames(reader);
         var declaredBy = MetadataOwners.StateMachineOwners(reader, names);
         var findings = new List<ReflectionFinding>();
-        var count = 0;
+        var (count, generated) = (0, 0);
         foreach (var handle in reader.MethodDefinitions)
         {
             var method = reader.GetMethodDefinition(handle);
@@ -46,6 +47,12 @@ public static class ReflectionInspector
                 var target = names.Method(MetadataTokens.EntityHandle(call.Token));
                 var classification = Classify(target.Assembly, target.Type, target.Member);
                 if (classification is null) continue;
+                // The JSON source generator is there so that a program can be trimmed, and what it writes looks up its own properties.
+                if (MetadataOwners.IsFromSourceGenerator(reader, names, method.GetDeclaringType()))
+                {
+                    generated++;
+                    continue;
+                }
                 findings.Add(new(location, "0x" + MetadataTokens.GetToken(handle).ToString("x8", CultureInfo.InvariantCulture),
                     call.Offset, call.Instruction.ToString(), target.Assembly, target.Type, target.Member,
                     classification.Value.Category, classification.Value.Reason)
@@ -59,7 +66,7 @@ public static class ReflectionInspector
             reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString(), count, "1", findings,
             ["Static IL method-reference catalog (calls and delegate targets); presence does not prove execution, reachability or AOT incompatibility.",
              "Absence does not exclude reflection behind dependencies, delegates, native code, or other APIs.",
-             "Reference assemblies may contain no implementation IL; source-level dataflow is not analyzed."]);
+             "Calls in types with [GeneratedCode] are counted and not listed; source-level dataflow is not analyzed."]) { GeneratedFindings = generated };
     }
 
     internal const string AssemblyLoadingCategory = "assembly-loading";

@@ -34,12 +34,21 @@ public static class DiffInspector
         catch (BadImageFormatException) { return false; }
     }
 
+    // Also one that isn't public: what its methods do is compared as well.
+    public static bool HasType(byte[] bytes, string typePattern)
+    {
+        using var pe = new PEReader(new MemoryStream(bytes, writable: false));
+        var (reader, names) = PeMetadata.OpenMetadata(pe, "A comparison needs a managed assembly.");
+        return reader.TypeDefinitions.Any(type => PeMetadata.MatchesType(names.Type(type), typePattern));
+    }
+
     public static DiffReport CompareAssemblies(string oldPath, string newPath, string typePattern = "*")
     {
         var fullOld = Path.GetFullPath(oldPath);
         var fullNew = Path.GetFullPath(newPath);
         var oldBytes = File.ReadAllBytes(fullOld);
         var newBytes = File.ReadAllBytes(fullNew);
+        if (!HasType(oldBytes, typePattern) && !HasType(newBytes, typePattern)) throw InspectionException.NoTypeMatches("type", typePattern);
         var oldTime = File.GetLastWriteTimeUtc(fullOld).ToString("O");
         var newTime = File.GetLastWriteTimeUtc(fullNew).ToString("O");
         var comparison = CompareAssemblyPair(
@@ -102,9 +111,9 @@ public static class DiffInspector
         }
 
         var oldPkgAsm = new PackageAssembly(before.SourcePath, oldReport.Identity, oldReport.TargetFramework,
-            oldReport.InformationalVersion, oldReport.IsReferenceAssembly, oldReport.Types);
+            oldReport.InformationalVersion, oldReport.IsReferenceAssembly, oldReport.Types) { Forwards = oldReport.Forwards };
         var newPkgAsm = new PackageAssembly(after.SourcePath, newReport.Identity, newReport.TargetFramework,
-            newReport.InformationalVersion, newReport.IsReferenceAssembly, newReport.Types);
+            newReport.InformationalVersion, newReport.IsReferenceAssembly, newReport.Types) { Forwards = newReport.Forwards };
         var apiChanges = ApiComparison.Compare([oldPkgAsm], [newPkgAsm]);
         var effectChanges = CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
         var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
@@ -225,7 +234,7 @@ public static class DiffInspector
         var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
         TypeDefinitionHandle[] written =
         [
-            .. reader.TypeDefinitions.Where(type => PeMetadata.MatchesGlob(names.Type(type), typePattern)
+            .. reader.TypeDefinitions.Where(type => PeMetadata.MatchesType(names.Type(type), typePattern)
                 && MetadataOwners.IsWritten(reader, names, type, stateMachines) && !MetadataOwners.IsFromSourceGenerator(reader, names, type))
         ];
         return
@@ -370,7 +379,7 @@ public static class DiffInspector
             var gained = newCats.Except(oldCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
             var lost = oldCats.Except(newCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
             var sample = hasAfter ? after.Method : before.Method;
-            if ((gained.IsEmpty && lost.IsEmpty) || generated.Contains(sample.Type) || !PeMetadata.MatchesGlob(sample.Type, typePattern)) continue;
+            if ((gained.IsEmpty && lost.IsEmpty) || generated.Contains(sample.Type) || !PeMetadata.MatchesType(sample.Type, typePattern)) continue;
             var change = !hasBefore ? "added" : !hasAfter ? "removed" : "changed";
             changes.Add(new(sample.Assembly, sample.Type, sample.Method, sample.Signature, change, gained, lost));
         }

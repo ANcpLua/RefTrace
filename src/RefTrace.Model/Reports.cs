@@ -76,6 +76,10 @@ public sealed record ApiType(string Name, string Kind, EquatableArray<ApiGeneric
     public bool? ObsoleteIsError { get; init; }
 }
 
+// A type that moved to another assembly and that this one still answers for.
+[Ward.FunctionalCore]
+public sealed record ForwardedType(string Name, string Assembly);
+
 [Ward.FunctionalCore]
 public sealed class AssemblyReport(
     string sourcePath,
@@ -98,6 +102,8 @@ public sealed class AssemblyReport(
     public EquatableArray<AssemblyIdentity> References { get; } = references;
     public EquatableArray<ApiType> Types { get; } = types;
     public EquatableArray<string> ForwardedTypes { get; init; } = [];
+    // Of those the ones that --type asks for, with the assembly they are in now.
+    public EquatableArray<ForwardedType> Forwards { get; init; } = [];
     public ImmutableSortedDictionary<string, string?> AssemblyMetadata { get; init; } =
         ImmutableSortedDictionary.Create<string, string?>(StringComparer.Ordinal);
     public EquatableArray<string> DebugDirectoryKinds { get; init; } = [];
@@ -113,4 +119,10 @@ public sealed class InspectionException(
     public string Code { get; } = code;
     public string? Input { get; } = input;
     public IReadOnlyList<string>? Candidates { get; } = candidates;
+
+    // A name that matches nothing would read as a clean answer.
+    public static InspectionException NoTypeMatches(string what, string pattern, params EquatableArray<ForwardedType> forwards)
+        => new("invalid-argument", $"No {what} matches --type '{pattern}'. " + (forwards.FirstOrDefault() is { } forwarded
+            ? $"{forwarded.Name} is in the assembly {forwarded.Assembly} now, and this one only forwards to it."
+            : "Write the type's own name (Scaffold) or its full one (Ward.Cli.Scaffold, Outer+Inner), with '*' for the rest; case counts."));
 }

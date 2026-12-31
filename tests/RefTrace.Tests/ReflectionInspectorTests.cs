@@ -237,6 +237,23 @@ public sealed class ReflectionInspectorTests
         Assert.AreEqual(expectedCategory, finding.Category);
         Assert.AreEqual(memberName, finding.TargetMember);
     }
+
+    [TestMethod]
+    public void Read_CountsWhatASourceGeneratorWroteAndListsTheRest()
+    {
+        var report = ReflectionInspector.Read(typeof(GeneratedReflectionSample).Assembly.Location);
+
+        Assert.IsGreaterThan(0, report.GeneratedFindings);
+        Assert.IsEmpty(report.Findings.Where(finding => finding.Caller.Contains(nameof(GeneratedReflectionSample), StringComparison.Ordinal)));
+        Assert.IsNotEmpty(report.Findings);
+    }
+}
+
+// The JSON source generator writes such lookups by the hundred.
+[System.CodeDom.Compiler.GeneratedCode("RefTrace.Tests", "1.0.0")]
+public static class GeneratedReflectionSample
+{
+    public static PropertyInfo? Find() => typeof(string).GetProperty("Length");
 }
 
 // These methods are read as IL fixtures; invoking them would invalidate the tests.

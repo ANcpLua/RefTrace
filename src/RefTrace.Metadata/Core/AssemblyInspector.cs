@@ -48,6 +48,7 @@ public static class AssemblyInspector
         }).OrderBy(r => r.Name, StringComparer.Ordinal).ToImmutableArray();
 
         ImmutableArray<ApiType> types = typePattern is null ? [] : new ApiSurface(reader).Read(typePattern);
+        ForwardedType[] forwarded = [.. reader.ExportedTypes.Select(handle => Forwarded(reader, handle)).OfType<ForwardedType>().OrderBy(type => type.Name, StringComparer.Ordinal)];
 
         return new AssemblyReport(sourcePath,
             new(reader.GetString(definition.Name), definition.Version.ToString(), Text(reader, definition.Culture),
@@ -58,8 +59,8 @@ public static class AssemblyInspector
             attributes.GetValueOrDefault("System.Reflection.AssemblyInformationalVersionAttribute"),
             isReferenceAssembly, references, types)
         {
-            ForwardedTypes = reader.ExportedTypes.Where(h => IsForwardedType(reader, h))
-                .Select(h => ForwardedName(reader, h)).Order(StringComparer.Ordinal).ToImmutableArray(),
+            ForwardedTypes = [.. forwarded.Select(type => type.Name)],
+            Forwards = [.. forwarded.Where(type => PeMetadata.MatchesType(type.Name, typePattern))],
             AssemblyMetadata = PeMetadata.AssemblyProperties(reader),
             MemorySafetyRulesVersion = PeMetadata.MemorySafetyRulesVersion(reader),
             DebugDirectoryKinds = pe.ReadDebugDirectory().Select(entry => entry.Type.ToString())
@@ -67,45 +68,21 @@ public static class AssemblyInspector
         };
     }
 
-    // Per ECMA-335 II.22.14, tdForwarder (IsForwarder) is set only on the outermost ExportedType;
-    // nested forwarded types point to their enclosing ExportedType via Implementation.
-    private static bool IsForwardedType(MetadataReader reader, ExportedTypeHandle handle)
+    // Per ECMA-335 II.22.14 only the outermost type is marked as forwarded and names the assembly; a nested one points to
+    // the type around it.
+    private static ForwardedType? Forwarded(MetadataReader reader, ExportedTypeHandle handle)
     {
         var type = reader.GetExportedType(handle);
-        if (type.Implementation.Kind != HandleKind.ExportedType) return type.IsForwarder;
-        HashSet<ExportedTypeHandle> visited = [handle];
-        var current = (ExportedTypeHandle)type.Implementation;
-        while (true)
+        var name = reader.GetString(type.Name);
+        for (var depth = 0; type.Implementation.Kind == HandleKind.ExportedType; depth++)
         {
-            if (!visited.Add(current)) return false;
-            var parent = reader.GetExportedType(current);
-            if (parent.Implementation.Kind != HandleKind.ExportedType) return parent.IsForwarder;
-            current = (ExportedTypeHandle)parent.Implementation;
+            if (depth == reader.ExportedTypes.Count) return null;
+            type = reader.GetExportedType((ExportedTypeHandle)type.Implementation);
+            name = reader.GetString(type.Name) + "+" + name;
         }
-    }
-
-    private static string ForwardedName(MetadataReader reader, ExportedTypeHandle handle)
-    {
-        var type = reader.GetExportedType(handle);
-        if (type.Implementation.Kind != HandleKind.ExportedType)
-            return PeMetadata.Qualified(reader.GetString(type.Namespace), reader.GetString(type.Name));
-        var parts = new List<string> { reader.GetString(type.Name) };
-        HashSet<ExportedTypeHandle> visited = [handle];
-        var current = (ExportedTypeHandle)type.Implementation;
-        while (true)
-        {
-            if (!visited.Add(current)) throw new BadImageFormatException("Cyclic ExportedType implementation chain.");
-            var parent = reader.GetExportedType(current);
-            if (parent.Implementation.Kind != HandleKind.ExportedType)
-            {
-                parts.Add(PeMetadata.Qualified(reader.GetString(parent.Namespace), reader.GetString(parent.Name)));
-                break;
-            }
-            parts.Add(reader.GetString(parent.Name));
-            current = (ExportedTypeHandle)parent.Implementation;
-        }
-        parts.Reverse();
-        return string.Join('+', parts);
+        if (!type.IsForwarder || type.Implementation.Kind != HandleKind.AssemblyReference) return null;
+        return new(PeMetadata.Qualified(reader.GetString(type.Namespace), name),
+            reader.GetString(reader.GetAssemblyReference((AssemblyReferenceHandle)type.Implementation).Name));
     }
 
     private static string? Text(MetadataReader reader, StringHandle handle)
