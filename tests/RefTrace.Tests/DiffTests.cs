@@ -537,7 +537,7 @@ public sealed class DiffTests(TestContext context)
     [DataRow("1.0.0", "2.0.0")]
     public async Task PackageVersions_AreAskedForAlsoWhereAFolderHasThatName(params string[] versions)
     {
-        var folder = new DirectoryInfo(Directory.GetCurrentDirectory()).EnumerateDirectories().First().Name;
+        var folder = Directory.CreateDirectory("Folder.Named.Like.A.Package").Name;
         using var source = PackageApiTests.DemoSource();
         await using var output = new StringWriter();
 
