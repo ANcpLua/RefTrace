@@ -983,10 +983,10 @@ does not establish AOT compatibility.
   method bodies are not compared.
 * **Directories in `ref diff`:** Two directories that hold one `.nupkg` each are compared as packages. Else each managed
   DLL and EXE that both directories have at the same path is compared, except satellite assemblies. `git diff
-  --no-index` then compares both directories as a whole, so its part also lists files that only one of them has, native
-  DLLs, and each DLL that was built again as a binary file that differs, also when nothing in it changed. A directory
-  can be given as a link (`current -> v2`). In it, links to files are followed and links to directories aren't. An
-  assembly that can't be read is named in a note.
+  --no-index` then compares both directories as a whole, so its part also lists files that only one of them has and
+  native DLLs. The compared assemblies are left out of it, and so are the `.pdb` and the `.xml` of the same name beside
+  them, which every build writes anew. A directory can be given as a link (`current -> v2`). In it, links to files are
+  followed and links to directories aren't. An assembly that can't be read is named in a note.
 * **`--type` in `ref diff`:** Only the matching types are compared, and the layers, which are about namespaces, are left
   out.
 * **Method bodies in `ref diff`:** A method is changed when its compiled body does something else, and a rebuild of the

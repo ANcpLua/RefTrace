@@ -331,6 +331,40 @@ public sealed class DiffTests(TestContext context)
         Assert.Contains("+two", doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!);
     }
 
+    // A server against a build: every build has other symbols, and the documentation is longer than all the rest.
+    [TestMethod]
+    public async Task FolderDiff_LeavesGitTheFilesThatNoAssemblyStandsFor()
+    {
+        var (before, after) = (TempDir(), TempDir());
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
+        File.Copy(OrdersPath("New"), Path.Combine(after, "App.dll"));
+        File.Copy(OrdersPath("Old"), Path.Combine(Directory.CreateDirectory(Path.Combine(before, "plugins")).FullName, "App.dll"));
+        await File.WriteAllTextAsync(Path.Combine(before, "App.xml"), "<doc>one</doc>\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "App.xml"), "<doc>two</doc>\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(before, "App.pdb"), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "App.pdb"), "two\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(before, "app.json"), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "app.json"), "two\n", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+
+        using var doc = JsonDocument.Parse(result.Output);
+        var files = doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!.ReplaceLineEndings("\n").Split('\n')
+            .Where(line => line.StartsWith("diff --git ", StringComparison.Ordinal)).Select(line => line.TrimEnd('"').Split('/')[^2..]).Select(way => way[0] == "plugins" ? "plugins/" + way[1] : way[1]);
+        Assert.AreEqual("app.json, plugins/App.dll", string.Join(", ", files));
+    }
+
+    [TestMethod]
+    public void Render_SaysTheSameChangesOnce()
+    {
+        var side = new DiffSide("a", "package", "A", "1.0.0", null, null, null, null, "aaa");
+        DiffAssemblyResult[] assemblies = [.. new[] { "roslyn5.0/A.dll", "roslyn5.6/A.dll" }.Select(name => new DiffAssemblyResult(name, false, [], [], [], [], ChangedMethods: ["Ns.T.M()"]))];
+
+        var text = DiffText.Render(new("package", side, side, DiffInspector.NormalizedIlStatus, [.. assemblies])).ReplaceLineEndings("\n");
+
+        Assert.EndsWith("Assembly roslyn5.0/A.dll: 1 method\n  method ~ Ns.T.M()\nAssembly roslyn5.6/A.dll: 1 method\n  the same as in roslyn5.0/A.dll", text);
+    }
+
     [TestMethod]
     public async Task FolderDiff_FollowsTheLinkItIsGivenAndSurvivesTheLinksInside()
     {

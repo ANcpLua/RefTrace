@@ -260,7 +260,7 @@ internal static class DiffInputParser
     private static string Normalize(string path) => Path.GetFullPath(path);
 }
 
-internal static class DiffRunner
+internal static partial class DiffRunner
 {
     internal static async Task<DiffReport> RunAsync(
         string oldPath,
@@ -328,6 +328,7 @@ internal static class DiffRunner
         return report with
         {
             Mode = "directory", Before = report.Before with { Path = oldPath }, After = report.After with { Path = newPath },
+            TextDiff = WithoutAssemblies(report.TextDiff!, Path.GetFileName(Path.TrimEndingDirectorySeparator(newRoot)), assemblies.Select(static assembly => assembly.Name)),
             Assemblies = assemblies, MethodBodyDiffStatus = status, Notes = [.. report.Notes, .. notes]
         };
 
@@ -336,6 +337,17 @@ internal static class DiffRunner
             => Path.GetRelativePath(other, directory) is var way && way != "." && !Path.IsPathRooted(way) && way.Split(Path.DirectorySeparatorChar)[0] != "..";
         static Func<DiffAssemblyInput> Read(string file) => () => new(File.ReadAllBytes(file), file, File.GetLastWriteTimeUtc(file).ToString("O"));
     }
+
+    // git has a block for each file. The compared assemblies need none, and neither do the symbols and the documentation that
+    // the compiler writes beside them: every build has other symbols, and the documentation can be longer than all the rest.
+    private static string WithoutAssemblies(string text, string directory, IEnumerable<string> assemblies)
+    {
+        var files = assemblies.SelectMany(static name => new[] { name, Path.ChangeExtension(name, ".pdb"), Path.ChangeExtension(name, ".xml") }).Select(name => $"{directory}/{name}").ToArray();
+        return string.Concat(FileBlock().Split(text).Where(block => !Array.Exists(files, block.Split('\n')[0].TrimEnd('\r', '"').EndsWith))).TrimEnd();
+    }
+
+    [GeneratedRegex("^(?=diff --git )", RegexOptions.Multiline | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex FileBlock();
 
     // A link to a file is followed, because its target is what runs. One to a directory isn't, as in git: it can lead
     // back to where it stands.
@@ -612,8 +624,10 @@ internal static partial class DiffText
         // A tool package brings dozens of DLLs along that nobody touched.
         var identical = report.Assemblies.Where(static asm => asm.IdenticalBytes).ToArray();
         if (identical.Length > 0) lines.Add(identical is [var only] ? $"Assembly {only.Name}: identical bytes" : $"{identical.Length} assemblies: identical bytes");
+        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var asm in report.Assemblies.Where(static asm => !asm.IdenticalBytes))
         {
+            var start = lines.Count + 1;
             var shorten = ShortenerFor(asm);
             lines.Add($"Assembly {asm.Name}: {Summary(asm)}");
             foreach (var api in asm.ApiChanges)
@@ -645,6 +659,13 @@ internal static partial class DiffText
                 lines.Add($"  attribute {attribute.Change} on {attribute.Kind} {shorten(attribute.Name)}: {string.Join(" -> ", new[] { attribute.Before, attribute.After }.OfType<string>())}");
             foreach (var item in asm.TypeChanges.Concat(asm.ResourceChanges))
                 lines.Add($"  {item.Kind} {item.Change} {item.Name}: {string.Join(" -> ", new[] { item.Before, item.After }.OfType<string>().Select(static text => text.Length == 0 ? "(none)" : text))}");
+            // An analyzer lies in a folder for each Roslyn version, with the same changes in every one.
+            if (lines.Count > start && !seen.TryAdd(string.Join('\n', lines[start..]), asm.Name))
+            {
+                var first = seen[string.Join('\n', lines[start..])];
+                lines.RemoveRange(start, lines.Count - start);
+                lines.Add($"  the same as in {first}");
+            }
         }
 
         if (report.IsEmpty) lines.Add(report.Assemblies.All(static asm => asm.IdenticalBytes) ? "No differences." : "No differences found, only other bytes.");
