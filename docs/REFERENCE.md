@@ -156,8 +156,8 @@ Writing to what the method made is no effect, so filling a local list and return
 | `mutates-state` | writes through `this`, outside constructors and `init` accessors |
 | `mutable-static` | writes through a static field, or reads one that can change: it is not `readonly`, and something other than its type's own initializer writes it or code outside the scan could |
 | `non-determinism` | reads the clock, randomness, a timer or a hash code that differs per process |
-| `environment` | reads or writes environment variables, the console, a log, the current directory, the current `Activity`, the local time zone or the current culture |
-| `filesystem`, `network`, `database`, `process` | calls an API of that kind; `database` is ADO.NET by its member names |
+| `environment` | reads environment variables, host/app context or the local time zone, or reads or writes the console, a log, the current directory, the current `Activity` or the current culture |
+| `filesystem`, `network`, `database`, `process` | calls an API of that kind; `database` is ADO.NET by its member names, and `process` includes `Environment.Exit`, `FailFast`, `set_ExitCode` and `SetEnvironmentVariable` |
 | `locking`, `sync-over-async`, `async-void`, `reflection`, `unsafe` | uses that construct |
 
 - **Calls.** What a scanned method does to its parameters counts for the caller by owner: a method that fills the list
