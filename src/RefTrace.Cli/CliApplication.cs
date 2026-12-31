@@ -127,7 +127,7 @@ public static partial class CliApplication
         assembly.SetAction(parse => Execute(parse.GetValue(json), "assembly", () =>
         {
             var report = AssemblyInspector.Read(parse.GetValue(assemblyFile)!, parse.GetValue(type));
-            if (parse.GetValue(type) is { } pattern && report.Types.IsEmpty) throw InspectionException.NoTypeMatches("public type", pattern, report.Forwards);
+            if (parse.GetValue(type) is { } pattern and not "*" && report.Types.IsEmpty) throw InspectionException.NoTypeMatches("public type", pattern, report.Forwards);
             return (report, 0, RenderAssembly(report));
         }, output, error, parse.GetValue(plain)));
         root.Subcommands.Add(assembly);

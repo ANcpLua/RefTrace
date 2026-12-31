@@ -4,7 +4,7 @@
 
 * **A name that matches nothing is an error (exit 2) and no clean answer:** `effects`, `shapes`, `assembly`, `api` and
   `diff` with `--type`, `effects --method`, and in `layers` `--namespace` and the left side of `--forbid`. Until now only
-  `effects --pure` and `effects --forbid` said so. `--type` also takes a type's own name, without `*`: `Scaffold` for
+  `effects --pure` and `effects --forbid` said so. `--type` also takes a type's own name, without `*` or `?`: `Scaffold` for
   `Ward.Cli.Scaffold`, `List` for ``List`1``. `effects --method` also takes the name behind its full type.
 * **`ref layers --forbid 'Domain=>Infrastructure'` covers the namespaces below both sides**, as it did with `.*` behind
   them. A gate that passed can fail now, and rightly so. Violations and cycles stand before the dependencies, and the
@@ -15,10 +15,10 @@
 * **`ref reflection` counts the calls in types with `[GeneratedCode]` and lists the others**; the JSON keeps them, with
   `isGenerated`. An assembly with a `JsonSerializerContext` had hundreds of rows, and `--fail-on-findings` could not pass.
 * **`ref effects` says which projects of the same build it did not read**, because what they do is missing in the answer,
-  a `PASS` included. Without a gate the numbers stand first: how many methods are pure, and what the others touch.
+  a `PASS` included. Without a gate or `--since` the numbers stand first: how many methods are pure, and what the others touch.
 * **`ref shapes`:** the public methods of a type handed to `UseMiddleware<T>`, `AddHostedService<T>`, `MapGrpcService<T>`,
-  `AddHttpClient<T>`, `Configure<T>` and a few more are called by the framework, so they are not unreachable. Hosted services take part in the check for captive dependencies. A constructor that takes its own type, as
-  a copy constructor or a linked list does, is a cycle only when the type is registered. One sentence says whose calls
+  `AddHttpClient<T>`, `Configure<T>` and a dozen more are called by the framework, so they are not unreachable. Hosted services take part in the check for captive dependencies. A constructor that takes its own type, as
+  a copy constructor or a linked list does, is a cycle only when the container creates that type. One sentence says whose calls
   the unreachable methods can still have.
 * **`ref assembly --type` shows the base class, the interfaces and the constraints** of a type.
 * **`effects`, `shapes`, `layers` and `reflection` refuse a reference assembly**: it has no code, so they found nothing.

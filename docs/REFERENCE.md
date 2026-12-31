@@ -249,7 +249,7 @@ What is reported although it can't happen:
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
 constructors, types that ASP.NET Core or the host creates and calls (`UseMiddleware<T>`,
-`AddHostedService<T>`, `MapGrpcService<T>` and a few more, by name), test/initializer attributes and
+`AddHostedService<T>`, `MapGrpcService<T>` and a dozen more, by name), test/initializer attributes and
 `--entry` globs; DI constructor cycles and captive dependencies (`Singleton` depending directly or transitively on `Scoped` or `Transient` services
 registered via `Add*`/`TryAdd*`); decorator and composite wrapper shapes (implements `T`, stores
 `T` or a collection of `T`, accepts it in a constructor, and delegates to `T` in IL); and string
@@ -259,7 +259,7 @@ or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-c
 matched by method name and parameter-shape arity without comparing closed type arguments, so a call
 through `IHandler<Order>` treats every `IHandler<T>` implementation's matching override (such as
 `IHandler<Invoice>`, even if never constructed) as reachable. A constructor that takes its own type,
-as a copy constructor or a linked list does, is a cycle only when the type is registered.
+as a copy constructor or a linked list does, is a cycle only when the container creates that type.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
@@ -994,7 +994,8 @@ does not establish AOT compatibility.
   and a type that moved to another assembly of the same package is no change. One that the
   newer assembly forwards to another assembly is `moved` (with `movedTo`) and not `removed`: code that uses it still finds
   it. Its members are not compared. In the JSON of `api`, and of `assembly` with `--type`, `forwards` lists the
-  matching types that an assembly forwards, with the assembly each is in. Two versions are compared in the
+  matching types that an assembly forwards, with the assembly each is in. When `--type` matches nothing but forwarded
+  types, both commands end with exit 2 and name the first one and its assembly. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
 * **Packages in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both packages have,
   or the one of `--framework`. When they share none, a note says which two were taken. An assembly that lies in both is
