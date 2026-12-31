@@ -99,9 +99,9 @@ Read it, check `ref version`, and discard it when done.
 `--framework` accepts an exact recorded target name, a TFM, or a TFM/RID such as
 `net10.0/linux-x64`. Without it, `why` and `check` read every framework of a project, while
 `assets` and `packages` return `ambiguous-target` when there are several. A restore for a
-runtime identifier records `net10.0/linux-x64` beside `net10.0`. That target is read only when
-`--framework` names it, so a package that is in no other, such as
-`runtime.linux-x64.Microsoft.DotNet.ILCompiler`, is neither found nor forbidden without it.
+runtime identifier records `net10.0/linux-x64` beside `net10.0`. `check` reads that target too. The
+others read it only when `--framework` names it, and a package that is in no other target, such as
+`runtime.linux-x64.Microsoft.DotNet.ILCompiler`, is not found without it.
 In a solution or directory, `--framework` leaves out the projects that are not for it.
 
 `assets`, `packages`, `why` and `check` accept an optional project: project file, `.slnx` or

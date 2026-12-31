@@ -201,6 +201,17 @@ public sealed class DependencyCommandTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task Check_APackageThatOnlyARuntimeIdentifierBringsIn_IsForbiddenToo()
+    {
+        var app = Restored("App", ("net11.0", ["Alpha"]), ("net11.0/osx-arm64", ["Alpha > Beta"]));
+
+        var result = await Run("check", app, "--forbid-package", "Beta", "--plain");
+
+        Assert.AreEqual(Lines("FAIL: package Beta/1.0.0 matches 'Beta'.", $"  {app} -> Alpha/1.0.0 -> Beta/1.0.0"), result.Output, result.Error);
+        Assert.AreEqual(1, result.Exit);
+    }
+
+    [TestMethod]
     [DataRow("packages")]
     [DataRow("assets")]
     public async Task OneFrameworkWithARuntimeTarget_NeedsNoChoice(string command)

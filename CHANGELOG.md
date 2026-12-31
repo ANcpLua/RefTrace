@@ -8,8 +8,9 @@ The commands answer in the folder you stand in, say less, and call nothing clean
   * A name that matches nothing is an error (exit 2) and no clean answer: `--type` in `effects`, `shapes`, `assembly`, `api`
     and `diff`, `effects --method`, and in `layers` `--namespace` and the left side of `--forbid`.
   * `ref layers --forbid 'Domain=>Infrastructure'` covers the namespaces below both sides, as it did with `.*` behind them.
-  * `ref check` reads every project of the solution or directory and every framework, and one that it can't read ends it
-    with exit 2. `--forbid-package 'A,B'` is refused: it always passed, because no package ID holds a comma.
+  * `ref check` reads every project of the solution or directory, every framework and every runtime identifier, and a
+    project that it can't read ends it with exit 2. `--forbid-package 'A,B'` is refused: it always passed, because no
+    package ID holds a comma.
   * `effects`, `shapes`, `layers` and `reflection` refuse a reference assembly, which has no code for them to read.
   * A project that a `.sln` lists and that doesn't exist is an error in `warnings` and `unused`, as in a `.slnx`.
 * **A gate that was red without a reason passes:**

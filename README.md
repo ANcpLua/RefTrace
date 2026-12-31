@@ -96,9 +96,7 @@ An argument that starts with `-` and is no option of the command is refused befo
 What a result establishes:
 
 - `packages`, `why`, `assets` and `check` describe the last restore of a project. A passed `check` is a statement
-  about the graph and says how many packages and projects it read. A package that only a runtime identifier brings in,
-  such as `runtime.osx-arm64.Microsoft.DotNet.ILCompiler`, is read with `--framework net11.0/osx-arm64`. RefTrace is no
-  vulnerability scanner.
+  about the graph and says how many packages and projects it read. RefTrace is no vulnerability scanner.
 - `assembly` and `reflection` read the file. A call that is present in a DLL may never run.
 - `aot inspect` gives you things to review; its assessment stays `not-established`. `aot publish` runs the project's
   build with Native AOT enabled and warnings as errors, and its success holds for that configuration.

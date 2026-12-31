@@ -391,7 +391,7 @@ public static partial class CliApplication
     {
         var command = new Command(name, description);
         var project = new Argument<string>("project") { Description = $"Project, .slnx or .sln solution or directory {(everyProject ? "with any number of projects" : "with one project")}, or restored assets file (default: current directory).", Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => "." };
-        var target = new Option<string>("--framework", "-f") { Description = "Exact target key or TFM[/RID]. " + (everyProject ? "Default: every framework, without its runtime identifiers." : "Required when the project has several frameworks.") };
+        var target = new Option<string>("--framework", "-f") { Description = "Exact target key or TFM[/RID]. " + (everyProject ? "Default: every framework." : "Required when the project has several frameworks.") };
         if (leading is not null) command.Arguments.Add(leading);
         command.Arguments.Add(project);
         command.Options.Add(target);
@@ -417,7 +417,7 @@ public static partial class CliApplication
             try
             {
                 var resolved = await ProjectInputs.ResolveAsync(projects[index], stop).ConfigureAwait(false);
-                graphs[index] = AssetsInspector.ReadGraphs(resolved.AssetsPath, target);
+                graphs[index] = AssetsInspector.ReadGraphs(resolved.AssetsPath, target, runtimes: needsAll);
             }
             catch (Exception error) when (projects.Count > 1 && IsInputError(error))
             {
