@@ -60,7 +60,7 @@ public static partial class AotPublishInspector
         }
         var binlog = Path.Combine(output, $"aot-publish-{Guid.NewGuid():N}.binlog");
         var arguments = new List<string> { "publish", project, "-c", "Release", "-r", rid,
-            "-p:PublishAot=true", "-p:TreatWarningsAsErrors=true", "-p:TrimmerSingleWarn=false",
+            "-p:PublishAot=true", "-p:TreatWarningsAsErrors=true",
             "--artifacts-path", artifacts, "-o", Path.Combine(output, "native"), "--nologo",
             $"-bl:{binlog};ProjectImports=None" };
         if (!string.IsNullOrWhiteSpace(targetFramework)) arguments.AddRange(["--framework", targetFramework]);
@@ -172,6 +172,7 @@ public static partial class AotPublishInspector
                 pair.Match.Groups["code"].Value, pair.Line.Trim()))
             .Distinct().ToArray();
 
-    [GeneratedRegex(@"(?:^|:\s*)(?<severity>warning|error)\s+(?<code>(?:IL|CS|BC|FS|CA|IDE|SYSLIB|MSB)\d{4}|NETSDK\d+|NU\d{4})\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // The compiler sums up a package in one line (IL2104, IL3053) and writes "AOT analysis error IL3050" for your own code.
+    [GeneratedRegex(@"(?:^|:\s*)(?:(?:Trim|AOT) analysis )?(?<severity>warning|error)\s+(?<code>(?:IL|CS|BC|FS|CA|IDE|SYSLIB|MSB)\d{4}|NETSDK\d+|NU\d{4})\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiagnosticPattern();
 }

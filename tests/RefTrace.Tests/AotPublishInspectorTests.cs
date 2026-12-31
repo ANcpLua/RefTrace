@@ -8,6 +8,14 @@ namespace RefTrace.Tests;
 [TestClass]
 public sealed class AotPublishInspectorTests(TestContext context)
 {
+    // What the Native AOT compiler writes for a package, and for the project's own code.
+    [TestMethod]
+    [DataRow("/packages/Newtonsoft.Json.dll : error IL3053: Assembly 'Newtonsoft.Json' produced AOT analysis warnings.", "IL3053")]
+    [DataRow("/_/App/Program.cs(7): AOT analysis error IL3050: Program.Main(): Using member 'System.Type.MakeGenericType(Type[])' …", "IL3050")]
+    [DataRow("ILC : Trim analysis error IL2026: Program.Main(): Using member 'Newtonsoft.Json.JsonConvert.SerializeObject(Object)' …", "IL2026")]
+    public void ParseDiagnostics_FindsTheReasonOfTheAotCompiler(string line, string code)
+        => Assert.AreEqual($"error {code}", string.Join("; ", AotPublishInspector.ParseDiagnostics(line).Select(d => $"{d.Severity} {d.Code}")));
+
     [TestMethod]
     public void ParseDiagnostics_PreservesCodesSeveritiesAndFullEvidence()
     {

@@ -12,7 +12,7 @@ public static class ReflectionInspector
     public static ReflectionReport Read(string path)
     {
         var fullPath = Path.GetFullPath(path);
-        using var stream = File.OpenRead(fullPath);
+        using var stream = PeMetadata.Open(fullPath);
         return Read(stream, fullPath);
     }
 

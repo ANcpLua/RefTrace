@@ -194,21 +194,14 @@ internal static class TerminalRenderer
                 console.Write(new Panel(Text($"Publish {audit.Outcome} · exit code {audit.ExitCode}"))
                     .BorderColor(audit.Outcome == "succeeded" ? Color.Green : Color.Yellow));
                 Note(console, $"SDK {audit.SdkVersion} · {audit.Configuration} · environment {audit.EnvironmentMode}");
-                if (audit.Evaluation.Succeeded)
-                {
-                    var properties = Table(audit.Evaluation.Phase, "Value");
-                    foreach (var property in audit.Evaluation.Properties)
-                        properties.AddRow(Text(property.Key), Text(string.IsNullOrEmpty(property.Value) ? "(empty)" : property.Value));
-                    console.Write(properties);
-                }
-                else Note(console, "Property evaluation unavailable: " + audit.Evaluation.Message);
+                if (!audit.Evaluation.Succeeded) Note(console, "Property evaluation unavailable: " + audit.Evaluation.Message);
                 var diagnostics = Table("Level", "Code", "Compiler diagnostic");
                 foreach (var diagnostic in audit.Diagnostics.Take(40))
                     diagnostics.AddRow(Text(diagnostic.Severity), Text(diagnostic.Code), Text(diagnostic.Text));
                 if (audit.Diagnostics.Count != 0) console.Write(diagnostics);
                 if (audit.Diagnostics.Count > 40)
                     Note(console, $"Showing the first 40 of {audit.Diagnostics.Count} diagnostics; use --json for all.");
-                Note(console, $"Full diagnostics: {audit.Diagnostics.Count}; log: {audit.LogPath}");
+                Note(console, $"Full diagnostics: {audit.Diagnostics.Count}; log: {audit.LogPath}; the evaluated properties are in the --json report");
                 if (audit.BinlogPath is not null) Note(console, "MSBuild binary log: " + audit.BinlogPath);
                 foreach (var limit in audit.Limitations) Note(console, limit);
                 break;

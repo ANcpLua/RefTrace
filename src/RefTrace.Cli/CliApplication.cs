@@ -161,8 +161,8 @@ public static partial class CliApplication
 
         var publish = new Command("publish", "Execute dotnet publish with Native AOT enabled. Runs build targets and writes output; requires explicit output directory.");
         var publishProject = new Argument<string>("project") { Description = "Existing .csproj; its directory determines SDK/global.json selection." };
-        var publishRid = new Option<string>("--rid") { Required = true, Description = "Runtime identifier, for example osx-arm64." };
-        var publishOutput = new Option<string>("--output") { Required = true, Description = "Dedicated directory for native output, intermediate artifacts and the log." };
+        var publishRid = new Option<string>("--rid", "-r") { DefaultValueFactory = _ => System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, Description = "Runtime identifier (default: that of this machine)." };
+        var publishOutput = new Option<string>("--output", "-o") { Required = true, Description = "Dedicated directory for native output, intermediate artifacts and the log." };
         var publishFramework = new Option<string>("--framework", "-f") { Description = "Explicit target framework for a multi-targeted project." };
         var publishTimeout = SecondsOption("--timeout", 300, "Timeout in seconds (maximum 1800).");
         var dotnet = new Option<string>("--dotnet") { DefaultValueFactory = _ => "dotnet", Description = "dotnet executable; arguments are passed without a shell." };
@@ -176,11 +176,14 @@ public static partial class CliApplication
         {
             try
             {
+                if (!parse.GetValue(json)) await error.WriteLineAsync($"Publishing {parse.GetValue(publishProject)} for {parse.GetValue(publishRid)} as Native AOT. This can take minutes.".AsMemory(), token).ConfigureAwait(false);
                 var report = await AotPublishInspector.RunAsync(parse.GetValue(publishProject)!, parse.GetValue(publishRid)!,
                     parse.GetValue(publishOutput)!, TimeSpan.FromSeconds(parse.GetValue(publishTimeout)),
                     parse.GetValue(dotnet)!, token, parse.GetValue(publishFramework), machine?.Time).ConfigureAwait(false);
                 if (parse.GetValue(json)) WriteJson(output, "aot-publish", report);
-                else if (parse.GetValue(plain)) await output.WriteLineAsync($"Publish: {report.Outcome}; exit code: {report.ExitCode}; log: {report.LogPath}".AsMemory(), token).ConfigureAwait(false);
+                else if (parse.GetValue(plain))
+                    await output.WriteLineAsync(string.Join(Environment.NewLine, report.Diagnostics.Take(40).Select(diagnostic => diagnostic.Text)
+                        .Append($"Publish: {report.Outcome}; exit code: {report.ExitCode}; log: {report.LogPath}")).AsMemory(), token).ConfigureAwait(false);
                 else TerminalRenderer.Render("aot-publish", report, output);
                 return report.Outcome switch { "succeeded" => 0, "failed" => 1, _ => 2 };
             }

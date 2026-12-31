@@ -216,6 +216,21 @@ public sealed class CliTests(TestContext context)
     }
 
     [TestMethod]
+    [DataRow("assembly")]
+    [DataRow("reflection")]
+    [DataRow("layers")]
+    [DataRow("effects")]
+    [DataRow("shapes")]
+    [DataRow("aot", "inspect")]
+    public async Task DirectoryInsteadOfADll_IsCalledOne(params string[] command)
+    {
+        var result = await RunAsync([.. command, AppContext.BaseDirectory, "--json"]);
+
+        Assert.AreEqual(2, result.Exit);
+        Assert.Contains("This is a directory. Name the DLL in it.", result.Output);
+    }
+
+    [TestMethod]
     public async Task Help_ListsSupportedCommands()
     {
         var result = await RunAsync("--help");

@@ -72,7 +72,7 @@ public static class ShapesInspector
             foreach (var path in paths)
             {
                 var fullPath = Path.GetFullPath(path);
-                opened.Add((File.OpenRead(fullPath), fullPath));
+                opened.Add((PeMetadata.Open(fullPath), fullPath));
             }
             return ReadCore(opened.Select(item => ((Stream)item.Stream, item.Path)).ToArray(),
                 entryPatterns ?? [], gateCallPatterns ?? [], policies, typeFilter);

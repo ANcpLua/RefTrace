@@ -9,7 +9,7 @@ public static class AotInspector
     public static AotInspectionReport Read(string path)
     {
         var fullPath = Path.GetFullPath(path);
-        using var stream = File.OpenRead(fullPath);
+        using var stream = PeMetadata.Open(fullPath);
         return Read(stream, fullPath);
     }
 

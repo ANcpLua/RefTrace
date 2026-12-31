@@ -204,7 +204,7 @@ public static class EffectsInspector
         var opened = new List<(Stream Stream, string Path)>(files.Count);
         try
         {
-            foreach (var file in files.Values) opened.Add((File.OpenRead(file), file));
+            foreach (var file in files.Values) opened.Add((PeMetadata.Open(file), file));
             // An assembly without an old build is read as it is now: without it every call into it would seem to have
             // gained what the method there does.
             IReadOnlyList<(Stream Stream, string SourcePath)> oldInputs = [.. opened, .. inputs.Where((_, i) => !files.ContainsKey(program.Assemblies[i].Name))];
