@@ -176,14 +176,28 @@ public sealed class DependencyCommandTests(TestContext context)
     }
 
     [TestMethod]
-    public async Task Why_WithoutAFramework_ReadsEachOneAndNoRuntimeTarget()
+    public async Task Why_WithoutAFramework_ReadsEachOneAndARuntimeIdentifierThatAddsSomething()
     {
-        var app = Restored("App", ("net8.0", ["Alpha > Beta"]), ("net11.0", ["Alpha"]), ("net11.0/osx-arm64", ["Alpha > Beta"]));
+        var app = Restored("App", ("net8.0", ["Alpha > Beta"]), ("net8.0/osx-arm64", ["Alpha > Beta"]), ("net11.0", ["Alpha"]), ("net11.0/osx-arm64", ["Alpha > Beta"]), ("net11.0/win-x64", ["Alpha"]));
 
         var result = await Run("why", "Beta", app, "--plain");
 
-        Assert.AreEqual(Lines("App (net8.0)", $"{app} -> Alpha/1.0.0 -> Beta/1.0.0", "Not in: App (net11.0)"), result.Output, result.Error);
+        Assert.AreEqual(Lines("App (net8.0)", $"{app} -> Alpha/1.0.0 -> Beta/1.0.0", "App (net11.0/osx-arm64)", $"{app} -> Alpha/1.0.0 -> Beta/1.0.0", "Not in: App (net11.0)"),
+            result.Output, result.Error);
         Assert.AreEqual(0, result.Exit);
+    }
+
+    [TestMethod]
+    [DataRow("net11.0", "Beta", 1)]
+    [DataRow("net11.0/osx-arm64", "Beta", 0)]
+    [DataRow("net11.0/osx-arm64", "Absent", 1)]
+    public async Task Why_TheTargetThatIsNamed_IsTheOnlyOneThatCounts(string target, string package, int exit)
+    {
+        var app = Restored("App", ("net11.0", ["Alpha"]), ("net11.0/osx-arm64", ["Alpha > Beta"]));
+
+        var result = await Run("why", package, app, "--framework", target, "--plain");
+
+        Assert.AreEqual(exit, result.Exit, result.Output + result.Error);
     }
 
     [TestMethod]

@@ -496,19 +496,20 @@ public sealed class DiffTests(TestContext context)
     }
 
     [TestMethod]
-    [DataRow(DiffInspector.NormalizedIlStatus, "changed Ns.T.Caller(), 1 more", DisplayName = "the other one only calls it")]
-    [DataRow(DiffInspector.NotComparedStatus, "changed Ns.T.Caller(), changed Ns.T.Other()", DisplayName = "Debug against Release: nobody knows which changed")]
+    [DataRow(DiffInspector.NormalizedIlStatus, "changed Ns.T.Caller(), 2 more", DisplayName = "the other one only calls it")]
+    [DataRow(DiffInspector.NotComparedStatus, "changed Ns.T.Caller(), changed Ns.T.Other(), added Ns.T.set_Auto(Int32)", DisplayName = "Debug against Release: nobody knows which changed")]
     public void Render_NamesTheEffectsOfTheMethodsThatChanged(string status, string expected)
     {
         var side = new DiffSide("a.dll", "assembly", "A", "1.0.0", null, null, null, null, "aaa");
         var assembly = new DiffAssemblyResult("A", false, [],
-            [new("A", "Ns.T", "Caller", "Ns.T.Caller()", "changed", ["filesystem"], []), new("A", "Ns.T", "Other", "Ns.T.Other()", "changed", ["filesystem"], [])],
+            [new("A", "Ns.T", "Caller", "Ns.T.Caller()", "changed", ["filesystem"], []), new("A", "Ns.T", "Other", "Ns.T.Other()", "changed", ["filesystem"], []),
+                new("A", "Ns.T", "set_Auto", "Ns.T.set_Auto(Int32)", "added", ["filesystem"], [])],
             [], [], ChangedMethods: ["Ns.T.Caller()"]);
 
         var effects = DiffText.Render(new("assembly", side, side, status, [assembly])).ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("  effect", StringComparison.Ordinal));
 
         Assert.AreEqual(expected, string.Join(", ", effects.Select(line => line.Replace("  effect: ", "", StringComparison.Ordinal).Replace("  effect ", "", StringComparison.Ordinal)
-            .Replace(": +filesystem", "", StringComparison.Ordinal).Replace(" through methods they call; --json lists them", "", StringComparison.Ordinal))));
+            .Replace(": +filesystem", "", StringComparison.Ordinal).Replace(" through methods they call or in members the compiler wrote; --json lists them", "", StringComparison.Ordinal))));
     }
 
     // The source lists 1.0.0, 2.0.0, a hidden 2.1.0 and a prerelease of 3.0.0.

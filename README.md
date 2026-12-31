@@ -62,7 +62,7 @@ dotnet tool install RefTrace
 
 `[project]` is a project, a `.slnx` or `.sln` solution, a directory, or a restored assets file; leave it out for the
 current directory. A directory with one solution means that solution. `why` and `check` read every project of a
-solution or directory and every framework of a project, and `check` its runtime identifiers too.
+solution or directory, and every framework and runtime identifier of a project.
 `packages` and `assets` show one of each: name the project, and add `--framework net11.0` when it has several.
 RefTrace asks MSBuild where a project keeps its assets. It does not restore or build; when the restore is missing or
 belongs to another project, it returns `restore-required` or `mismatched-assets` and you run `dotnet restore`. Quote

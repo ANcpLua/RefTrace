@@ -29,15 +29,14 @@ public static class AssetsInspector
         return ReadTarget(file, sourcePath, SelectTarget(file, sourcePath, target, runtimeIdentifier));
     }
 
-    // The graph of the target that is named, or one for each framework of the project, and for each of its runtime
-    // identifiers when a package must not be missed.
-    public static IReadOnlyList<DependencyGraph> ReadGraphs(string path, string? target, bool runtimes)
+    // The graph of the target that is named, or one for each framework and runtime identifier of the project.
+    public static IReadOnlyList<DependencyGraph> ReadGraphs(string path, string? target)
     {
         var fullPath = Path.GetFullPath(path);
         using var stream = File.OpenRead(fullPath);
         var file = ReadLockFile(stream, fullPath);
-        var selected = !string.IsNullOrWhiteSpace(target) ? [SelectTarget(file, fullPath, target, null)] : runtimes ? file.Targets : Frameworks(file);
-        return [.. selected.Select(framework => ReadTarget(file, fullPath, framework).Graph)];
+        var selected = string.IsNullOrWhiteSpace(target) ? file.Targets : [SelectTarget(file, fullPath, target, null)];
+        return [.. selected.Select(one => ReadTarget(file, fullPath, one).Graph)];
     }
 
     private static LockFile ReadLockFile(Stream stream, string sourcePath)

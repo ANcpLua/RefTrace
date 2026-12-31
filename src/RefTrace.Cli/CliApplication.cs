@@ -90,7 +90,10 @@ public static partial class CliApplication
         {
             var name = parse.GetValue(dependency)!;
             var (graphs, unread) = await ReadGraphsAsync(parse.GetValue(whyProject)!, parse.GetValue(whyTarget), needsAll: false, token).ConfigureAwait(false);
-            var reports = graphs.Select(graph => new WhyReport(graph.SourcePath, graph.Target, GraphQueries.Explain(graph, name), graph.ProjectPath)).ToArray();
+            var answers = graphs.Select(graph => new WhyReport(graph.SourcePath, graph.Target, GraphQueries.Explain(graph, name), graph.ProjectPath)).ToArray();
+            // net11.0/osx-arm64 repeats net11.0, so a runtime identifier has a word of its own only where it alone has the package.
+            var reports = answers.Where(answer => !answer.Target.Contains('/') || !answers.Any(framework => framework.Project == answer.Project
+                && framework.Target == answer.Target.Split('/')[0] && (framework.Trace.Found || !answer.Trace.Found))).ToArray();
             var report = (reports.FirstOrDefault(answer => answer.Trace.Found) ?? reports[0]) with { Project = null };
             if (reports.Length + unread.Count > 1) report = report with { Reports = reports, UnreadProjects = unread };
             if (!report.Trace.Found) report = report with { Hint = Similar(graphs.SelectMany(graph => graph.Nodes), name) };
@@ -417,7 +420,7 @@ public static partial class CliApplication
             try
             {
                 var resolved = await ProjectInputs.ResolveAsync(projects[index], stop).ConfigureAwait(false);
-                graphs[index] = AssetsInspector.ReadGraphs(resolved.AssetsPath, target, runtimes: needsAll);
+                graphs[index] = AssetsInspector.ReadGraphs(resolved.AssetsPath, target);
             }
             catch (Exception error) when (projects.Count > 1 && IsInputError(error))
             {

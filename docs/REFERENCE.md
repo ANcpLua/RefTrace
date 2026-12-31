@@ -99,9 +99,10 @@ Read it, check `ref version`, and discard it when done.
 `--framework` accepts an exact recorded target name, a TFM, or a TFM/RID such as
 `net10.0/linux-x64`. Without it, `why` and `check` read every framework of a project, while
 `assets` and `packages` return `ambiguous-target` when there are several. A restore for a
-runtime identifier records `net10.0/linux-x64` beside `net10.0`. `check` reads that target too. The
-others read it only when `--framework` names it, and a package that is in no other target, such as
-`runtime.linux-x64.Microsoft.DotNet.ILCompiler`, is not found without it.
+runtime identifier records `net10.0/linux-x64` beside `net10.0`. `why` and `check` read that target too,
+and `why` shows it where it alone has the package, such as
+`runtime.linux-x64.Microsoft.DotNet.ILCompiler`. `assets` and `packages` read it only when `--framework`
+names it.
 In a solution or directory, `--framework` leaves out the projects that are not for it.
 
 `assets`, `packages`, `why` and `check` accept an optional project: project file, `.slnx` or
@@ -1024,8 +1025,8 @@ does not establish AOT compatibility.
   compared by the hash of the file, as every file of the package is. Of the `.nuspec` the ID, the version, the
   description, the tags and the dependencies are compared, and any other change in it shows as another hash.
 * **Effects in `ref diff`:** The text names an effect only for a method that is new, gone or changed itself, and counts
-  the others, which came through a method they call. `effectChanges` in the JSON has all of them, and so has the text when
-  method bodies are not compared.
+  the others, which came through a method they call or stand in a member that the compiler wrote, such as the setter of an
+  auto-property. `effectChanges` in the JSON has all of them, and so has the text when method bodies are not compared.
 * **Directories in `ref diff`:** Two version directories of the NuGet cache (`~/.nuget/packages/serilog/4.3.0`) are compared as packages. Else each managed
   DLL and EXE that both directories have at the same path is compared, except satellite assemblies. `git diff
   --no-index` then compares both directories as a whole, so its part also lists files that only one of them has and

@@ -57,7 +57,7 @@ Assembly RefTrace.Diff: 22 API types, 137 methods, 12 attributes, 10 declaration
     + public static System.Threading.Tasks.Task`1<System.Int32> AddedAsync(System.Threading.Tasks.Task`1<System.Int32> pending)
   effect changed RefTrace.Diff.<FileLocalEffect>F__Source.Text(String): +filesystem
   effect added RefTrace.Diff.AddedMethod.Newcomer(String): +filesystem,mutable-static
-  effect: 1 more through methods they call; --json lists them
+  effect: 1 more through methods they call or in members the compiler wrote; --json lists them
   layer namespace-dependency removed: RefTrace.Diff => System.Diagnostics.CodeAnalysis
   method + RefTrace.Diff.AddedMethod.Newcomer(String)
   method + RefTrace.Diff.AddedType.Run(Int32)
