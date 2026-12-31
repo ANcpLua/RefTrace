@@ -285,13 +285,14 @@ internal static class TerminalRenderer
 
     private static void Reflection(IAnsiConsole console, ReflectionReport report)
     {
-        Evidence(console, report.SourcePath, $"Static IL · {report.MethodBodiesScanned} method bodies · {report.Findings.Count} review points");
+        var written = report.Findings.Where(static finding => !finding.IsGenerated).ToArray();
+        Evidence(console, report.SourcePath, $"Static IL · {report.MethodBodiesScanned} method bodies · {written.Length} review points · {report.Findings.Count - written.Length} in source-generated code");
         var findings = Table("Caller / IL", "Target", "Category");
-        foreach (var finding in report.Findings.Take(40))
+        foreach (var finding in written.Take(40))
             findings.AddRow(Text($"{finding.Caller}\nIL_{finding.IlOffset:x4}" + (finding.DeclaredMethod is null ? "" : $"\ndeclared method {finding.DeclaredMethod}")),
                 Text($"{finding.TargetType}.{finding.TargetMember}"), Text(finding.Category));
-        if (report.Findings.Count != 0) console.Write(findings);
-        if (report.Findings.Count > 40) Note(console, "Showing the first 40 findings; use --json for all findings.");
+        if (written.Length != 0) console.Write(findings);
+        if (written.Length > 40) Note(console, "Showing the first 40 findings; use --json for all findings.");
         foreach (var limit in report.Limitations) Note(console, limit);
     }
 
@@ -303,27 +304,6 @@ internal static class TerminalRenderer
                 ? $"PASS · {report.NamespaceDependencies.Count} namespace dependencies · {report.Cycles.Count} cycles"
                 : $"FAIL · {report.Violations.Count} boundary violations · {report.Cycles.Count} cycles"))
             .BorderColor(report.Passed ? Color.Green : Color.Red));
-        if (report.NamespaceDependencies.Count != 0)
-        {
-            var table = Table("Source namespace", "Target namespace", "Edges", "Kinds");
-            foreach (var dep in report.NamespaceDependencies.Take(50))
-                table.AddRow(Text(CliApplication.DisplayNamespace(dep.SourceNamespace)),
-                    Text(CliApplication.DisplayNamespace(dep.TargetNamespace)),
-                    Text(dep.EdgeCount.ToString(CultureInfo.InvariantCulture)),
-                    Text(string.Join(", ", dep.Kinds)));
-            console.Write(table);
-            if (report.NamespaceDependencies.Count > 50)
-                Note(console, "Showing the first 50 namespace dependencies; use --json for all.");
-        }
-        if (report.Cycles.Count != 0)
-        {
-            var cycleTable = Table("Scope", "Cycle");
-            foreach (var cycle in report.Cycles.Take(40))
-                cycleTable.AddRow(Text(cycle.Scope), Text(string.Join(" <-> ", cycle.Nodes.Select(CliApplication.DisplayNamespace))));
-            console.Write(cycleTable);
-            if (report.Cycles.Count > 40)
-                Note(console, "Showing the first 40 cycles; use --json for all.");
-        }
         if (report.Violations.Count != 0)
         {
             var violationTable = Table("Rule", "Source", "Target", "Kind");
@@ -337,6 +317,27 @@ internal static class TerminalRenderer
             console.Write(violationTable);
             if (report.Violations.Count > 40)
                 Note(console, "Showing the first 40 violations; use --json for all.");
+        }
+        if (report.Cycles.Count != 0)
+        {
+            var cycleTable = Table("Scope", "Cycle");
+            foreach (var cycle in report.Cycles.Take(40))
+                cycleTable.AddRow(Text(cycle.Scope), Text(CliApplication.DescribeCycle(cycle)));
+            console.Write(cycleTable);
+            if (report.Cycles.Count > 40)
+                Note(console, "Showing the first 40 cycles; use --json for all.");
+        }
+        if (report.NamespaceDependencies.Count != 0)
+        {
+            var table = Table("Source namespace", "Target namespace", "Edges", "Kinds");
+            foreach (var dep in report.NamespaceDependencies.Take(50))
+                table.AddRow(Text(CliApplication.DisplayNamespace(dep.SourceNamespace)),
+                    Text(CliApplication.DisplayNamespace(dep.TargetNamespace)),
+                    Text(dep.EdgeCount.ToString(CultureInfo.InvariantCulture)),
+                    Text(string.Join(", ", dep.Kinds)));
+            console.Write(table);
+            if (report.NamespaceDependencies.Count > 50)
+                Note(console, "Showing the first 50 namespace dependencies; use --json for all.");
         }
         foreach (var limit in report.Limitations) Note(console, limit);
     }
@@ -396,6 +397,7 @@ internal static class TerminalRenderer
             if (report.Gates.Count > 40)
                 Note(console, "Showing the first 40 gate calls; use --json for all.");
         }
+        if (report.UnreachableMethods.Count > 0) Note(console, CliApplication.UnreachableMeans);
         foreach (var limit in report.Limitations) Note(console, limit);
     }
 }

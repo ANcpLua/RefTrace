@@ -88,6 +88,8 @@ public sealed record EffectsReport(
     IReadOnlyList<string> Limitations)
 {
     public IReadOnlyList<AssemblyPurity> Purity { get; init; } = [];
+    // Projects of the same build that the scanned ones reference and nobody named. A call into them has no known effect.
+    public IReadOnlyList<string> NotRead { get; init; } = [];
     // Set by --since; Methods then holds the changed methods alone.
     public EffectChanges? Changes { get; init; }
     // Scanned assemblies carrying DebuggableAttribute with DisableOptimizations; used for CLI stderr notices.

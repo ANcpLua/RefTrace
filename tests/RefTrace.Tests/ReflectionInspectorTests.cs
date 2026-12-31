@@ -12,7 +12,7 @@ using System.Reflection.PortableExecutable;
 namespace RefTrace.Tests;
 
 [TestClass]
-public sealed class ReflectionInspectorTests
+public sealed class ReflectionInspectorTests(TestContext context)
 {
     [TestMethod]
     public void Read_FindsCallsWithCallerOffsetCategoryAndAssembly()
@@ -237,6 +237,27 @@ public sealed class ReflectionInspectorTests
         Assert.AreEqual(expectedCategory, finding.Category);
         Assert.AreEqual(memberName, finding.TargetMember);
     }
+
+    [TestMethod]
+    public async Task Reflection_CountsWhatASourceGeneratorWroteAndListsTheRest()
+    {
+        var assembly = typeof(GeneratedReflectionSample).Assembly.Location;
+
+        var findings = ReflectionInspector.Read(assembly).Findings.ToLookup(finding => finding.Caller.Split('.')[^2]);
+        var text = await Fixtures.RunCliAsync(context, "reflection", assembly, "--plain");
+
+        Assert.IsTrue(findings[nameof(GeneratedReflectionSample)].Single().IsGenerated);
+        Assert.IsFalse(findings[nameof(ReflectionSamples)].Any(finding => finding.IsGenerated));
+        Assert.DoesNotContain(nameof(GeneratedReflectionSample), text.Output);
+        Assert.Contains(nameof(ReflectionSamples), text.Output);
+    }
+}
+
+// The JSON source generator writes such lookups by the hundred.
+[System.CodeDom.Compiler.GeneratedCode("RefTrace.Tests", "1.0.0")]
+public static class GeneratedReflectionSample
+{
+    public static PropertyInfo? Find() => typeof(string).GetProperty("Length");
 }
 
 // These methods are read as IL fixtures; invoking them would invalidate the tests.

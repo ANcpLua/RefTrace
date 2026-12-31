@@ -61,6 +61,8 @@ public static partial class CliApplication
         root.Subcommands.Add(command);
     }
 
+    internal const string UnreachableMeans = "Unreachable: not called from the DLLs named here. A project or a test that sees the internals can still call them, so name its DLL too.";
+
     private static string RenderShapesPlain(ShapesReport report)
     {
         List<string> lines =
@@ -68,6 +70,7 @@ public static partial class CliApplication
             $"Assemblies: {string.Join(", ", report.Assemblies)}; types scanned: {report.TypesScanned}; method bodies scanned: {report.MethodBodiesScanned}.",
             $"{(report.Passed ? "PASS" : "FAIL")}: {report.CaptiveDependencies.Count} captive dependencies; {report.ConstructorCycles.Count} constructor cycles; {report.UnreachableMethods.Count} unreachable methods; {report.Decorators.Count} decorators; {report.Gates.Count} gate calls."
         ];
+        if (report.UnreachableMethods.Count > 0) lines.Add(UnreachableMeans);
         foreach (var cap in report.CaptiveDependencies)
             lines.Add($"  captive-dependency: singleton {cap.SingletonImplementation} captures {cap.CapturedLifetime} {cap.CapturedService} ({string.Join(" -> ", cap.Chain)})");
         foreach (var cycle in report.ConstructorCycles)

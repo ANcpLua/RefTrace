@@ -73,7 +73,7 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
         var stateMachines = MetadataOwners.StateMachineOwners(_reader, _names);
         foreach (var handle in _reader.TypeDefinitions)
         {
-            if (!PeMetadata.MatchesGlob(_names.Type(handle), typePattern) || !MetadataOwners.IsWritten(_reader, _names, handle, stateMachines)
+            if (!PeMetadata.MatchesType(_names.Type(handle), typePattern) || !MetadataOwners.IsWritten(_reader, _names, handle, stateMachines)
                 || MetadataOwners.IsFromSourceGenerator(_reader, _names, handle)) continue;
             var type = _reader.GetTypeDefinition(handle);
             var name = EffectMethod.WithoutFileHash(_names.Type(handle));

@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.IO.Enumeration;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using RefTrace.Core;
@@ -21,6 +20,7 @@ internal static class PeMetadata
             {
                 var fullPath = Path.GetFullPath(path);
                 opened.Add((File.OpenRead(fullPath), fullPath));
+                RequireCode(opened[^1].Stream, fullPath);
             }
             return action(opened);
         }
@@ -51,8 +51,66 @@ internal static class PeMetadata
         return blob.ReadSerializedString();
     }
 
-    public static bool MatchesGlob(string value, string? pattern)
-        => pattern is null || FileSystemName.MatchesSimpleExpression(pattern, value, ignoreCase: false);
+    // A search for calls finds nothing where there is no code, and that would read as a clean answer.
+    public static void RequireCode(Stream stream, string path)
+    {
+        using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+        if (pe.HasMetadata && pe.GetMetadataReader() is { IsAssembly: true } reader)
+        {
+            var names = new MetadataNames(reader);
+            if (reader.GetAssemblyDefinition().GetCustomAttributes().Any(attribute => names.Method(reader.GetCustomAttribute(attribute).Constructor).Type == "System.Runtime.CompilerServices.ReferenceAssemblyAttribute"))
+                throw new InspectionException("unsupported-artifact", "This is a reference assembly: it has signatures and no code. Take the DLL from bin/ or lib/ and not the one from ref/.", path);
+        }
+        stream.Position = 0;
+    }
+
+    // A type by its full metadata name, or by its own name as it stands in the source: Scaffold for Ward.Cli.Scaffold, List
+    // for System.Collections.Generic.List`1. A glob is about the full name alone: 'Core*' is no Infrastructure.CoreClient.
+    public static bool MatchesType(string name, string? pattern)
+    {
+        if (MatchesGlob(name, pattern)) return true;
+        if (pattern.AsSpan().IndexOfAny(".+*?") >= 0) return false;
+        var own = name.AsSpan(name.LastIndexOfAny(['.', '+']) + 1);
+        return own.SequenceEqual(pattern) || (own.IndexOf('`') is > 0 and var arity && own[..arity].SequenceEqual(pattern));
+    }
+
+    // Exact linear-time glob matcher supporting only '*' and '?' wildcards (so '<', '>', '"' in generic names stay literal).
+    public static bool MatchesGlob(string text, string? pattern)
+    {
+        if (pattern is null) return true;
+        var pi = 0;
+        var ti = 0;
+        var starIndex = -1;
+        var matchIndex = 0;
+
+        while (ti < text.Length)
+        {
+            if (pi < pattern.Length && (pattern[pi] == '?' || pattern[pi] == text[ti]))
+            {
+                pi++;
+                ti++;
+            }
+            else if (pi < pattern.Length && pattern[pi] == '*')
+            {
+                starIndex = pi++;
+                matchIndex = ti;
+            }
+            else if (starIndex >= 0)
+            {
+                pi = starIndex + 1;
+                ti = ++matchIndex;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        while (pi < pattern.Length && pattern[pi] == '*')
+            pi++;
+
+        return pi == pattern.Length;
+    }
 
     public static ImmutableSortedDictionary<string, string?> AssemblyProperties(MetadataReader reader, MetadataNames? names = null)
     {
