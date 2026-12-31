@@ -122,6 +122,8 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         var method = _reader.GetMethodDefinition(handle);
         var signature = method.DecodeSignature(this, null);
         text.Append(signature.Header.IsInstance ? "instance " : "static ").Append(Dispatch(method.Attributes)).Append(signature.ReturnType).Append('(').AppendJoin(',', signature.ParameterTypes).Append(")\n");
+        // [MethodImpl(MethodImplOptions.Synchronized)]: every call takes a lock.
+        if (method.ImplAttributes.HasFlag(MethodImplAttributes.Synchronized)) text.Append("synchronized\n");
         // The pattern of a [GeneratedRegex] stands in its attribute, and the generated body only names a type.
         foreach (var attribute in method.GetCustomAttributes().Select(_reader.GetCustomAttribute))
             if (_names.Method(attribute.Constructor).Type == "System.Text.RegularExpressions.GeneratedRegexAttribute")

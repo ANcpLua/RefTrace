@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
@@ -114,7 +115,10 @@ public static class DiffInspector
             beforeSide,
             afterSide,
             new(newReport.Identity.Name, false, apiChanges, effectChanges, shapeChanges, layerChanges, methods.Added, methods.Removed, methods.Changed,
-                CompareAttributes(before.Bytes, after.Bytes, typePattern)),
+                CompareAttributes(before.Bytes, after.Bytes, typePattern),
+                // A struct that is new or gone has a line of its own already.
+                [.. CompareTexts(HiddenDeclarations(before.Bytes, typePattern), HiddenDeclarations(after.Bytes, typePattern)).Where(static c => c is not { Kind: "struct", Change: not "changed" })],
+                typePattern == "*" ? CompareTexts(Resources(before.Bytes), Resources(after.Bytes)) : []),
             methods.Notes);
     }
 
@@ -189,6 +193,83 @@ public static class DiffInspector
         return changes.ToImmutable();
 
         static List<string> Texts(ImmutableArray<AttributeText> attributes, string type) => [.. attributes.Where(a => a.Type == type).Select(static a => a.Text)];
+    }
+
+    private static ImmutableArray<DiffItemChange> CompareTexts((string Kind, string Name, string Text)[] before, (string Kind, string Name, string Text)[] after)
+    {
+        var (old, current) = (ByName(before), ByName(after));
+        return
+        [
+            .. old.Keys.Union(current.Keys).OrderBy(static key => key.Name, StringComparer.Ordinal).ThenBy(static key => key.Kind, StringComparer.Ordinal)
+                .Select(key => (Key: key, Then: old.GetValueOrDefault(key), Now: current.GetValueOrDefault(key)))
+                .Where(static item => item.Then != item.Now)
+                .Select(static item => new DiffItemChange(item.Key.Kind, item.Then is null ? "added" : item.Now is null ? "removed" : "changed", item.Key.Name, item.Then, item.Now))
+        ];
+
+        // Two files can each have a file-local type of the same name, and their order says nothing.
+        static Dictionary<(string Kind, string Name), string> ByName((string Kind, string Name, string Text)[] items)
+            => items.GroupBy(static item => (item.Kind, item.Name), static item => item.Text)
+                .ToDictionary(static same => same.Key, static same => string.Join("; ", same.Order(StringComparer.Ordinal)));
+    }
+
+    // What stands in no body and counts when the program runs. Base class and interfaces decide which code runs. A constant
+    // is copied into the methods that use it, and whoever parses an enum reads it here. The API has a line for each of
+    // these that is public, but it doesn't say in which order a struct has its fields, and that is what a native call sees.
+    private static (string Kind, string Name, string Text)[] HiddenDeclarations(byte[] bytes, string typePattern)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var pe = new PEReader(stream);
+        var (reader, names) = PeMetadata.OpenMetadata(pe, "A type comparison needs a managed assembly.");
+        var signatures = new CallGraphBuilder.SignatureProvider(names);
+        var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
+        TypeDefinitionHandle[] written =
+        [
+            .. reader.TypeDefinitions.Where(type => PeMetadata.MatchesGlob(names.Type(type), typePattern)
+                && MetadataOwners.IsWritten(reader, names, type, stateMachines) && !MetadataOwners.IsFromSourceGenerator(reader, names, type))
+        ];
+        return
+        [
+            .. written.Where(type => !MetadataOwners.IsVisible(reader, type)).Select(type => ("type", Name(type), Bases(reader.GetTypeDefinition(type)))),
+            .. written.SelectMany(type => reader.GetTypeDefinition(type).GetFields().Select(reader.GetFieldDefinition)
+                .Where(field => field.Attributes.HasFlag(FieldAttributes.Literal) && !(MetadataOwners.IsVisible(reader, type) && IsVisible(field)))
+                .Select(field => ("constant", $"{Name(type)}.{reader.GetString(field.Name)}", ApiSurface.Constant(reader, field.GetDefaultValue()) ?? ""))),
+            .. written.Select(type => (Handle: type, Definition: reader.GetTypeDefinition(type)))
+                .Where(type => (type.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.SequentialLayout)
+                .Select(type => ("struct", Name(type.Handle), Fields(type.Definition)))
+        ];
+
+        static bool IsVisible(FieldDefinition field)
+            => (field.Attributes & FieldAttributes.FieldAccessMask) is FieldAttributes.Public or FieldAttributes.Family or FieldAttributes.FamORAssem;
+
+        string Bases(TypeDefinition type)
+        {
+            var interfaces = type.GetInterfaceImplementations().Select(i => Name(reader.GetInterfaceImplementation(i).Interface)).Order(StringComparer.Ordinal);
+            return string.Join(", ", type.BaseType.IsNil ? interfaces : interfaces.Prepend(Name(type.BaseType)));
+        }
+
+        string Fields(TypeDefinition type)
+            => string.Join(", ", type.GetFields().Select(reader.GetFieldDefinition).Where(static field => !field.Attributes.HasFlag(FieldAttributes.Static))
+                .Select(field => $"{EffectMethod.WithoutFileHash(field.DecodeSignature(signatures, null))} {reader.GetString(field.Name)}"));
+
+        string Name(EntityHandle type) => EffectMethod.WithoutFileHash(type.Kind == HandleKind.TypeSpecification
+            ? signatures.GetTypeFromSpecification(reader, null, (TypeSpecificationHandle)type, 0)
+            : names.Type(type));
+    }
+
+    // The files inside the assembly: texts, templates, a list as JSON.
+    private static (string Kind, string Name, string Text)[] Resources(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var pe = new PEReader(stream);
+        var reader = pe.GetMetadataReader();
+        return [.. reader.ManifestResources.Select(reader.GetManifestResource).Where(static r => r.Implementation.IsNil).Select(r => ("resource", reader.GetString(r.Name), Content(r)))];
+
+        string Content(ManifestResource resource)
+        {
+            var content = pe.GetSectionData(pe.PEHeaders.CorHeader!.ResourcesDirectory.RelativeVirtualAddress + (int)resource.Offset).GetReader();
+            var length = content.ReadInt32();
+            return $"{length} bytes, sha256:{Convert.ToHexStringLower(SHA256.HashData(content.ReadBytes(length)))[..12]}";
+        }
     }
 
     private static AssemblyReport ReadAssembly(byte[] bytes, string sourcePath, string typePattern)

@@ -7,6 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/RefTrace.Cli/RefTrace.Cli.csproj" />
+    <ProjectReference Include="../RefTrace.DiffFixture/New/RefTrace.DiffFixture.New.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../RefTrace.DiffFixture/Old/RefTrace.DiffFixture.Old.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../RefTrace.DiffFixture/OldAgain/RefTrace.DiffFixture.OldAgain.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../RefTrace.EffectsFixture/RefTrace.EffectsFixture.csproj" />
     <ProjectReference Include="../RefTrace.EffectsSinceFixture/New/RefTrace.EffectsSinceFixture.New.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../RefTrace.EffectsSinceFixture/Old/RefTrace.EffectsSinceFixture.Old.csproj" ReferenceOutputAssembly="false" />

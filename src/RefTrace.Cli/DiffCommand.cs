@@ -571,6 +571,7 @@ internal static partial class DiffText
             foreach (var api in asm.ApiChanges)
             {
                 lines.Add($"  api {api.Change} {api.Name}");
+                if (api is { Before: { } declared, After: { } now } && declared != now) lines.AddRange([$"    - {declared}", $"    + {now}"]);
                 foreach (var member in api.Removed) lines.Add($"    - {member}");
                 foreach (var member in api.Added) lines.Add($"    + {member}");
             }
@@ -590,9 +591,11 @@ internal static partial class DiffText
             foreach (var method in asm.ChangedMethods) lines.Add($"  method ~ {shorten(method)}");
             foreach (var attribute in asm.AttributeChanges)
                 lines.Add($"  attribute {attribute.Change} on {attribute.Kind} {shorten(attribute.Name)}: {string.Join(" -> ", new[] { attribute.Before, attribute.After }.OfType<string>())}");
+            foreach (var item in asm.TypeChanges.Concat(asm.ResourceChanges))
+                lines.Add($"  {item.Kind} {item.Change} {item.Name}: {string.Join(" -> ", new[] { item.Before, item.After }.OfType<string>().Select(static text => text.Length == 0 ? "(none)" : text))}");
         }
 
-        if (report.IsEmpty) lines.Add("No differences.");
+        if (report.IsEmpty) lines.Add(report.Assemblies.All(static asm => asm.IdenticalBytes) ? "No differences." : "No differences found, only other bytes.");
         if (!string.IsNullOrEmpty(report.TextDiff)) lines.Add(report.TextDiff);
         return string.Join(Environment.NewLine, lines);
     }

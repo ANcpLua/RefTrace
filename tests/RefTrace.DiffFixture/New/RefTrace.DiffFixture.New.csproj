@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The new version for `ref diff`: the source of Old with the constant NEW. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>RefTrace.Diff</AssemblyName>
+    <DefineConstants>$(DefineConstants);NEW</DefineConstants>
+    <!-- Function pointers and SkipLocalsInit ask for it. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Packages in the wild have state machines, so the repository's runtime async is off here. -->
+    <Features>$(Features);runtime-async=off</Features>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Embedded.txt" LogicalName="Embedded.txt" />
+    <!-- SameBytes.cs says why it comes first. -->
+    <Compile Include="../SameBytes.cs" />
+    <Compile Include="../*.cs" Exclude="../SameBytes.cs" />
+  </ItemGroup>
+</Project>

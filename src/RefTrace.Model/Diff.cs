@@ -83,7 +83,8 @@ public sealed record DiffPackageSummary(
     EquatableArray<string> RemovedAssemblies);
 
 /// <summary>
-///     Assembly-level diff combining public API, effects, shapes, layers, method bodies, and attributes.
+///     Assembly-level diff combining public API, effects, shapes, layers, method bodies, attributes, base types and
+///     embedded files.
 /// </summary>
 [Ward.FunctionalCore]
 public sealed record DiffAssemblyResult(
@@ -96,7 +97,9 @@ public sealed record DiffAssemblyResult(
     EquatableArray<string> AddedMethods = default,
     EquatableArray<string> RemovedMethods = default,
     EquatableArray<string> ChangedMethods = default,
-    EquatableArray<DiffItemChange> AttributeChanges = default)
+    EquatableArray<DiffItemChange> AttributeChanges = default,
+    EquatableArray<DiffItemChange> TypeChanges = default,
+    EquatableArray<DiffItemChange> ResourceChanges = default)
 {
     public bool IsEmpty =>
         ApiChanges.IsEmpty
@@ -106,7 +109,9 @@ public sealed record DiffAssemblyResult(
         && AddedMethods.IsEmpty
         && RemovedMethods.IsEmpty
         && ChangedMethods.IsEmpty
-        && AttributeChanges.IsEmpty;
+        && AttributeChanges.IsEmpty
+        && TypeChanges.IsEmpty
+        && ResourceChanges.IsEmpty;
 }
 
 /// <summary>

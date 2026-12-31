@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The source of Old once more: from this folder, with another version, and with its files in the opposite order.
+       So tokens differ all over the assembly, and so do the numbers of its anonymous types. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>RefTrace.Diff</AssemblyName>
+    <Version>7.7.7</Version>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- Function pointers and SkipLocalsInit ask for it. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Packages in the wild have state machines, so the repository's runtime async is off here. -->
+    <Features>$(Features);runtime-async=off</Features>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Embedded.txt" LogicalName="Embedded.txt" />
+    <Case Include="../*.cs;*.cs;Twin/*.cs" />
+    <Compile Include="@(Case->Reverse())" />
+  </ItemGroup>
+</Project>
