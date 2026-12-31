@@ -39,7 +39,7 @@ ref versions path/to/index.json --current 1.2.3
 ref help update
 ref update --json
 ref processes
-ref runtime --pid 12345 --seconds 1 --timeout 30 --modules
+ref runtime --pid 12345 --seconds 1 --timeout 30
 ref reflection path/to/library.dll --json
 ref reflection path/to/library.dll --fail-on-findings
 ref layers path/to/library.dll --forbid 'MyApp.Domain.*=>MyApp.Infrastructure.*' --cycles
@@ -76,7 +76,7 @@ followed by the generic parameter count.
 
 `ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
 The document is written with line feeds on every platform. `ref warnings`, `ref outdated`, `ref cleanup`,
-`ref suppressions` and `ref unused` print their text reports the same way.
+`ref suppressions`, `ref unused` and `ref runtime` print their text reports the same way.
 
 `--seconds` and `--timeout` accept a decimal point in every locale, as well as the local
 decimal separator. For example, under `de_AT`, `0.25` and `0,25` both mean a quarter
@@ -1114,6 +1114,10 @@ does not establish AOT compatibility.
   module paths, load/unload evidence, rundown status and event loss. This is an observed
   interval, not an atomic memory snapshot. It does not infer AssemblyLoadContext names
   or a dependency graph between the observed assemblies.
+  The text has one line per assembly, `<name> <assembly version>`, under the directory it was loaded
+  from: the app's directories, then assemblies without a file, then the shared frameworks. A line
+  appears twice when the process loaded that DLL twice, and `(unloaded)` marks one that was unloaded
+  meanwhile. Its second line is the verdict, `COMPLETE` or `INCONCLUSIVE` (exit 2). `--json` has the rest.
 * **Diagnostics availability:** live observation needs an accessible diagnostic port and
   compatible EventPipe protocol. It has been exercised with .NET 10 and .NET 11 CoreCLR.
   Native AOT processes, disabled diagnostics, permissions and container boundaries can

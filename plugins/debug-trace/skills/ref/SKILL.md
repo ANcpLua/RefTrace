@@ -35,7 +35,7 @@ What you say before that is a guess, so call it one.
 | Which methods are dead, which DI registrations are traps? | `ref shapes <dll>...` |
 | Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check <project> --forbid-package '<glob>'` |
 | What is in this DLL, and does it use reflection? | `ref assembly <dll>`, `ref reflection <dll>` |
-| Which DLL did the running process load? | `ref processes`, then `ref runtime --pid <pid> --modules` |
+| Which DLL did the running process load, and from where? | `ref processes`, then `ref runtime --pid <pid>` |
 | Does it work as Native AOT? | `ref aot publish <project> --rid <rid> --output <dir>` tries it; `ref aot inspect <dll>` only finds hints |
 | Which SDK does this folder select? | `ref sdk` |
 
@@ -68,7 +68,8 @@ the configuration (Release against Debug), the version. A guess counts once a ru
   Threads that sit in `Monitor.Enter` wait for each other's lock; one in `Task.InternalWaitCore` blocks on async work
   (`Wait`, `.Result`, `GetResult`). `dotnet-stack` cannot connect to a Native AOT process.
 - **It is flaky.** Ask `ref effects` which statics, files and clock the test and its subject touch.
-- **The wrong version seems to run.** `ref runtime` shows the loaded DLL, `ref why` how it got into the graph.
+- **The wrong version seems to run.** `ref runtime` shows the loaded DLL and its directory, `ref why` how it got into
+  the graph.
 - **A diagnostic is missing or misleading.** Run the checker on one input that must report and one that must not. For
   an analyzer from a package, `ref packages <project> --package '<package>' --assets --json` lists its DLLs. When
   `analyzerAssetsRecorded` is false, restore with `--force -p:RestoreEnableAnalyzerAssets=true` first.

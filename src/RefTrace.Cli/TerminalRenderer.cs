@@ -9,7 +9,7 @@ namespace RefTrace.Cli;
 
 internal static class TerminalRenderer
 {
-    public static void Render(string kind, object data, TextWriter writer, bool modules = false)
+    public static void Render(string kind, object data, TextWriter writer)
     {
         var console = Create(writer);
         if (console.Profile.Out.IsTerminal) console.Write(new Rule($"[bold cyan]REFTRACE[/] [dim]· {Markup.Escape(kind.ToUpperInvariant())}[/]").LeftJustified());
@@ -120,35 +120,6 @@ internal static class TerminalRenderer
                     processTable.AddRow(Text(process.ProcessId.ToString(CultureInfo.InvariantCulture)), Text(process.Name), Text(".NET diagnostic port"));
                 console.Write(processTable);
                 Note(console, "Choose a PID with: ref runtime --pid <PID>");
-                break;
-            case RuntimeReport runtime:
-                Evidence(console, $"PID {runtime.ProcessId} · {runtime.ProcessName}", runtime.Mechanism);
-                console.Write(new Panel(Text(runtime.IsConclusive ? "Completed rundown · no reported event loss" : "INCONCLUSIVE · incomplete rundown or event loss"))
-                    .BorderColor(runtime.IsConclusive ? Color.Green : Color.Yellow));
-                console.MarkupLine($"[dim]{runtime.StartedAtUtc:O} → {runtime.FinishedAtUtc:O} · observer PID {runtime.ObserverProcessId}[/]");
-                var observed = Table("Observed assembly", "Version", "Evidence", "Modules");
-                foreach (var item in runtime.Assemblies)
-                {
-                    var evidence = item.SeenInRundown ? "rundown" : "load event";
-                    if (item.UnloadObserved) evidence += ", unload observed";
-                    var parts = item.FullName.Split(',');
-                    var version = parts.Select(p => p.Trim()).FirstOrDefault(p => p.StartsWith("Version=", StringComparison.Ordinal));
-                    observed.AddRow(Text(parts[0]), Text(version?["Version=".Length..] ?? "not recorded"),
-                        Text(evidence), Text(item.Modules.Count.ToString(CultureInfo.InvariantCulture)));
-                }
-                console.Write(observed);
-                if (modules)
-                    foreach (var item in runtime.Assemblies.Where(a => a.Modules.Count != 0))
-                    {
-                        var tree = new Tree(Text(item.FullName));
-                        foreach (var module in item.Modules)
-                        {
-                            tree.AddNode(Text("IL: " + (string.IsNullOrEmpty(module.IlPath) ? "not recorded" : module.IlPath)));
-                            if (!string.IsNullOrEmpty(module.NativePath)) tree.AddNode(Text("Native: " + module.NativePath));
-                        }
-                        console.Write(tree);
-                    }
-                foreach (var note in runtime.Notes) Note(console, note);
                 break;
             case SdkReport sdk:
                 Evidence(console, sdk.SdkDirectory, "SDK files · not Rider configuration");

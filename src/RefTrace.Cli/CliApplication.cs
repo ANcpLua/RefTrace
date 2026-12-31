@@ -217,37 +217,21 @@ public static partial class CliApplication
         }, output, error, parse.GetValue(plain)));
         root.Subcommands.Add(processes);
 
-        var runtime = new Command("runtime", "Observe loaded assemblies.");
+        var runtime = new Command("runtime", "List the assemblies a process has loaded, and from where.");
         var pid = new Option<int>("--pid") { Required = true, Description = "Target process ID, from ref processes." };
         var seconds = SecondsOption("--seconds", 1, "Observation window, 0.1–30 seconds.");
         var timeout = SecondsOption("--timeout", 30, "Total timeout including rundown, in seconds (maximum 300).");
-        var modules = new Option<bool>("--modules") { Description = "Show recorded IL/native module paths in terminal output." };
         runtime.Options.Add(pid);
         runtime.Options.Add(seconds);
         runtime.Options.Add(timeout);
-        runtime.Options.Add(modules);
-        runtime.SetAction(async (parse, token) =>
+        // Older copies of the ref skill still pass it.
+        runtime.Options.Add(new Option<bool>("--modules") { Hidden = true, Description = "The paths are always shown." });
+        runtime.SetAction((parse, token) => ExecuteTextAsync(parse.GetValue(json), "runtime", async () =>
         {
-            try
-            {
-                var report = await RuntimeInspector.CaptureAsync(parse.GetValue(pid),
-                    TimeSpan.FromSeconds(parse.GetValue(seconds)), TimeSpan.FromSeconds(parse.GetValue(timeout)), token).ConfigureAwait(false);
-                if (parse.GetValue(json)) WriteJson(output, "runtime", report);
-                else if (parse.GetValue(plain))
-                    await output.WriteLineAsync(($"PID: {report.ProcessId}{Environment.NewLine}Rundown complete: {report.RundownCompleted}{Environment.NewLine}Events lost: {report.EventsLost}{Environment.NewLine}" +
-                        string.Join(Environment.NewLine, report.Assemblies.Select(a => a.FullName))).AsMemory(), token).ConfigureAwait(false);
-                else TerminalRenderer.Render("runtime", report, output, parse.GetValue(modules));
-                return report.IsConclusive ? 0 : 2;
-            }
-            catch (OperationCanceledException)
-            {
-                return Error("Runtime observation cancelled.", parse.GetValue(json), output, error, parse.GetValue(plain), "cancelled");
-            }
-            catch (Exception ex) when (IsInputError(ex))
-            {
-                return Error(ex, parse.GetValue(json), output, error, parse.GetValue(plain));
-            }
-        });
+            var report = await RuntimeInspector.CaptureAsync(parse.GetValue(pid),
+                TimeSpan.FromSeconds(parse.GetValue(seconds)), TimeSpan.FromSeconds(parse.GetValue(timeout)), token).ConfigureAwait(false);
+            return (report, report.IsConclusive ? 0 : 2);
+        }, RenderRuntime, output, error, token));
         root.Subcommands.Add(runtime);
 
         AddLayersCommand(root, json, plain, output, error);
@@ -497,6 +481,29 @@ public static partial class CliApplication
 
     private static string RenderPath(Ward.EquatableArray<DependencyNode> path)
         => string.Join(" -> ", path.Select(n => n.Kind == "root" ? n.ProjectPath ?? n.Id : $"{n.Id}/{n.Version}"));
+
+    // The directory tells two copies of one DLL apart. Those of the shared frameworks come last: nearly every process has them.
+    internal static string RenderRuntime(RuntimeReport report)
+    {
+        List<string> lines =
+        [
+            $"ref runtime  PID {report.ProcessId} {report.ProcessName}  ({report.StartedAtUtc:u}, {CliText.Time((report.FinishedAtUtc - report.StartedAtUtc).TotalSeconds)})",
+            report.IsConclusive ? $"COMPLETE  all {report.Assemblies.Count} assemblies that were loaded in this time"
+                : report.Assemblies.Count == 0 ? "INCONCLUSIVE  the process named no assembly; one published with Native AOT has none"
+                : "INCONCLUSIVE  assemblies can be missing: " + (report.EventsLost == 0 ? "the process did not finish its list" : $"{report.EventsLost} events were lost")
+        ];
+        // An assembly without a file has only its name as path.
+        var directories = report.Assemblies.GroupBy(assembly => Path.GetDirectoryName(assembly.Modules.FirstOrDefault()?.IlPath) ?? "")
+            .OrderBy(group => group.Key.Replace('\\', '/').Contains("/shared/Microsoft.", StringComparison.Ordinal))
+            .ThenBy(group => group.Key.Length == 0).ThenBy(group => group.Key, StringComparer.Ordinal);
+        foreach (var directory in directories)
+        {
+            lines.AddRange(["", directory.Key.Length == 0 ? "(no file: loaded from bytes or made at run time)" : directory.Key]);
+            lines.AddRange(directory.Select(assembly =>
+                $"  {assembly.FullName.Replace(", Version=", " ", StringComparison.Ordinal).Split(", ")[0]}{(assembly.UnloadObserved ? " (unloaded)" : "")}"));
+        }
+        return string.Join('\n', lines);
+    }
 
     private static string RenderAssembly(AssemblyReport report)
     {

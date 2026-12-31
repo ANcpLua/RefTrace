@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using RefTrace.Cli;
 using RefTrace.Runtime;
 using Spectre.Console;
 
@@ -118,6 +119,62 @@ public sealed class RuntimeInspectorTests(TestContext context)
         Assert.AreEqual(42L, observed.AppDomainId);
         Assert.IsTrue(observed.LoadObserved);
         Assert.IsTrue(observed.UnloadObserved);
+    }
+
+    [TestMethod]
+    public void Text_ListsEachAssemblyUnderItsDirectory_TheAppsBeforeTheFrameworks()
+    {
+        var builder = new RuntimeObservationBuilder();
+        Observe(builder, 1, "/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Runtime.dll", "System.Runtime, Version=11.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a");
+        Observe(builder, 2, "/dotnet/shared/Microsoft.AspNetCore.App/11.0.1/Microsoft.AspNetCore.dll", "Microsoft.AspNetCore, Version=11.0.0.0, Culture=neutral, PublicKeyToken=adb9793829ddae60");
+        Observe(builder, 3, "/shop/Shop.dll", "Shop, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null");
+        Observe(builder, 4, "/shop/Newtonsoft.Json.dll", "Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed");
+        Observe(builder, 5, "/shop/plugins/Newtonsoft.Json.dll", "Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed");
+        Observe(builder, 6, "Made.At.Runtime", "Made.At.Runtime, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null");
+        builder.Assembly(0, 5, 1, "", rundown: false, unloaded: true);
+        builder.CompleteRundown(0);
+
+        var text = CliApplication.RenderRuntime(builder.Build(4711, "dotnet", 2, Start, Start.AddSeconds(1.2), 0));
+
+        Assert.AreEqual("""
+            ref runtime  PID 4711 dotnet  (2026-10-25 12:00:00Z, 1.2 s)
+            COMPLETE  all 6 assemblies that were loaded in this time
+
+            /shop
+              Newtonsoft.Json 13.0.0.0
+              Shop 1.2.0.0
+
+            /shop/plugins
+              Newtonsoft.Json 13.0.0.0 (unloaded)
+
+            (no file: loaded from bytes or made at run time)
+              Made.At.Runtime 0.0.0.0
+
+            /dotnet/shared/Microsoft.AspNetCore.App/11.0.1
+              Microsoft.AspNetCore 11.0.0.0
+
+            /dotnet/shared/Microsoft.NETCore.App/11.0.1
+              System.Runtime 11.0.0.0
+            """, text.Replace('\\', '/'));
+    }
+
+    private static void Observe(RuntimeObservationBuilder builder, long id, string path, string name)
+    {
+        builder.Assembly(0, id, 1, name, rundown: true);
+        builder.Module(0, id, id, path, "");
+    }
+
+    [TestMethod]
+    [DataRow(1, false, 0L, "INCONCLUSIVE  assemblies can be missing: the process did not finish its list")]
+    [DataRow(1, true, 5L, "INCONCLUSIVE  assemblies can be missing: 5 events were lost")]
+    [DataRow(0, false, 0L, "INCONCLUSIVE  the process named no assembly; one published with Native AOT has none")]
+    public void Text_OfAnIncompleteObservation_SaysWhatIsMissing(int assemblies, bool finished, long lost, string verdict)
+    {
+        var observed = new ObservedAssembly(0, 1, 1, "Shop, Version=1.2.0.0", SeenInRundown: true, LoadObserved: false, UnloadObserved: false, []);
+
+        var text = CliApplication.RenderRuntime(new(4711, "shop", 2, Start, Start, "", finished, lost, Enumerable.Repeat(observed, assemblies).ToArray(), []));
+
+        Assert.AreEqual(verdict, text.Split('\n')[1]);
     }
 
     [TestMethod]

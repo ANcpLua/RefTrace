@@ -20,6 +20,9 @@
 * **`ref warnings` and `ref suppressions`:** show SDK roll-forward directly in the `dotnet build` header line as `SDK <selected> (<global.json> pins <pinned>)` instead of contradicting `pinned by <global.json>` with a duplicate note, and include `pinnedSdkVersion` in `ref suppressions --json`.
 * **Output into a pipe or a file:** was broken at 110 characters, in the middle of names and paths, so `grep` missed
   them. Now each name, path and table row stays on one line. In a terminal, errors and `NO_COLOR` output fit its width.
+* **`ref runtime`:** didn't say where a DLL came from, so two `Newtonsoft.Json` looked the same. Now each assembly
+  stands under its directory, the app's directories first and the shared frameworks last, and the terminal and `--plain`
+  show the same text. `--modules` is still accepted and changes nothing.
 
 ## 0.28.0
 

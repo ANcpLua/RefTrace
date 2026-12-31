@@ -52,7 +52,7 @@ dotnet tool install RefTrace
 | What does each method touch (clock, files, statics, memory it doesn't own), is this core pure, and which effects does a change add? | `ref effects <file>... [--type 'glob'] [--method 'glob'] [--pure] [--forbid <category>] [--since <old.dll>] [--direct-only]` | IL: every value followed back to its owner, calls followed to the scanned implementations, with the path to each effect; exit 1 on a forbidden one, printed as MSBuild errors |
 | What mechanical shapes, dead methods, DI lifetime traps or gate keys are in these DLLs? | `ref shapes <file>... [--type 'glob'] [--entry 'glob'] [--gate-call 'glob'] [--fail-on <kind>]` | static reachability, constructor/registration graph, decorator delegation and `ldstr` gate calls; exit 1 on a `--fail-on` hazard |
 | What points for or against Native AOT, and does a publish succeed? | `ref aot inspect <file>` and `ref aot publish <project> --rid <rid> --output <dir> [--framework <tfm>] [--timeout <sec>] [--dotnet <path>]` | declarations and annotations; a real publish |
-| Which assemblies did this process load? | `ref processes`, then `ref runtime --pid <pid> [--seconds <n>] [--timeout <sec>] [--modules]` | the process's diagnostics endpoint, for that time window |
+| Which assemblies did this process load, and from which directory? | `ref processes`, then `ref runtime --pid <pid> [--seconds <n>] [--timeout <sec>]` | the process's diagnostics endpoint, for that time window |
 | Which SDK and compiler does this project select? | `ref sdk [input]` | the `global.json` context of the input directory |
 | Which warnings and errors do the build and Rider report, and which engine reports each? | `ref warnings [solution] [--files <file>...] [--gate] [--all] [--rider-only] [-c <configuration>]` | a rebuild into a folder of its own (skipped with `--rider-only`), and `jb inspectcode`, Rider's inspections without Rider |
 | Which packages, local tools, MSBuild SDKs and .NET SDK have a newer version, and is jb at Rider's version? | `ref outdated [solution] [--prerelease]` | `dotnet list package --outdated`, the package sources, Microsoft's .NET release index, the installed Rider |
@@ -221,8 +221,11 @@ Watch a running app:
 
 ```sh
 ref processes
-ref runtime --pid 12345 --seconds 1 --modules
+ref runtime --pid 12345
 ```
+
+`runtime` lists each loaded assembly under the directory it came from, so two copies of one DLL are told apart. The
+app's directories come first, those of the shared frameworks last.
 
 See every warning, of the build and of Rider:
 

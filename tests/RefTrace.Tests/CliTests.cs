@@ -438,6 +438,16 @@ public sealed class CliTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task Runtime_AcceptsModulesOfOlderSkills_AndDoesNotOfferIt()
+    {
+        var help = await RunAsync("help", "runtime");
+        var result = await RunAsync("runtime", "--pid", "2147483647", "--modules", "--plain");
+
+        Assert.DoesNotContain("--modules", help.Output);
+        Assert.StartsWith("error [diagnostics-unavailable]", result.Error);
+    }
+
+    [TestMethod]
     [DataRow("29.5", "29")]
     [DataRow("29,5", "29")]
     [DataRow("1", "0.5")]
