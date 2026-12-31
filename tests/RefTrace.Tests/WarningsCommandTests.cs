@@ -964,7 +964,9 @@ public sealed class WarningsCommandTests(TestContext context)
         engines.NoWarn["Tests.csproj"] = ";CA1707;CS1591; CA1014 ;;IL2121";
         var result = await RunAsync(engines);
 
-        // What is hidden is no finding: nothing is counted, and the run passes.
+        // What is hidden is no finding: nothing is counted, and the run passes. The list is compared from its
+        // heading to the verdict, so an ID more or less fails here, one of the .NET SDK's own entries included:
+        // those are left out, 1701 and 1702, and IL2121 where trim analysis is on.
         Assert.AreEqual(0, result.Exit);
         Assert.Contains(string.Join('\n',
             "  NoWarn             hides findings with these IDs from the build and from Rider, so this report cannot list them:",
@@ -975,8 +977,6 @@ public sealed class WarningsCommandTests(TestContext context)
             "",
             "PASS  no warnings or errors"), result.Output);
         Assert.Contains("dotnet build       0 errors, 0 warnings", result.Output);
-        // The .NET SDK's own entries are left out: 1701 and 1702, and IL2121 where trim analysis is on.
-        foreach (var own in new[] { "1701", "1702", "IL2121" }) Assert.DoesNotContain(own, result.Output);
         // No line of it has the shape of a diagnostic, which a gate's log is searched for.
         Assert.DoesNotMatchRegex(@"(?im)\b(warning|error)\s+[A-Z]+\d+\s*:|(^|:\s+)(warning|error)\s*:", result.Output);
 
