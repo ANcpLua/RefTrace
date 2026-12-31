@@ -984,11 +984,12 @@ does not establish AOT compatibility.
   the state machine of an async method or iterator and what an iterator does in a `finally` block belong to the method
   they are written in, because their own names hold ordinals that any member above can shift. So a renamed local
   variable, a comment, members in another order, another folder or another version give no difference, and a changed
-  `const` names every method that uses it. A renamed range variable of a query (`let`, a second `from`) does count,
-  because its name is the name of a property. `override` that became `new virtual`, `[SkipLocalsInit]` and another
-  calling convention of a function pointer count as well. The line and the path that the compiler fills in for
-  `[CallerLineNumber]` and `[CallerFilePath]` don't count when the called method lies in the same assembly. The attribute of a method in
-  another assembly can't be seen from here, so there a moved line does count. A member that is `[CompilerGenerated]` in
+  `const` names every method that uses it. A renamed range variable of a query (`let`, a second `from`) does count, and
+  so does a renamed property of an anonymous object that never leaves its method: compiled, both look like a property
+  whose name ends up in JSON. `override` that became `new virtual`, `[SkipLocalsInit]` and another calling convention
+  of a function pointer count as well. The line and the path that the compiler fills in for `[CallerLineNumber]` and
+  `[CallerFilePath]` don't count when the called method lies in the same assembly. The attribute of a method in another
+  assembly can't be seen from here, so there a moved line does count. A member that is `[CompilerGenerated]` in
   both builds is not listed: a record with one more field shows its two constructors, not its `Equals`. A changed method
   of a type with `[GeneratedCode]` is counted in a note, and the effects of such a type are left out.
   Of the same source, only 1 to 10 % of the bodies are equal between Debug and Release (three projects, 2026-12-31), and

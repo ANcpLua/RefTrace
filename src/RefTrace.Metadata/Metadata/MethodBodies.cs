@@ -354,11 +354,12 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         if (!arguments.IsEmpty) text.Append('<').AppendJoin(',', arguments).Append('>');
     }
 
-    // A lambda, a local function, or a method of a type that the compiler made for the method at hand, such as the
-    // <>m__Finally1 that holds what an iterator does in a finally block.
+    // A lambda, a local function, the <>n__0 through which an async method or a lambda calls a method of its base class, or
+    // a method of a type that the compiler made for the method at hand, such as the <>m__Finally1 that holds what an
+    // iterator does in a finally block.
     private bool IsPartOfMethod(MethodDefinition method)
         => NameKind(method.GetDeclaringType()) == MadeUp.Numbered
-           || (_reader.GetString(method.Name) is ['<', ..] name && (name.Contains(">b__", StringComparison.Ordinal) || name.Contains(">g__", StringComparison.Ordinal)));
+           || (_reader.GetString(method.Name) is ['<', ..] name && (name.Contains(">b__", StringComparison.Ordinal) || name.Contains(">g__", StringComparison.Ordinal) || name.StartsWith("<>n__", StringComparison.Ordinal)));
 
     // It stands with its whole body where it is used first, and with its number after that.
     private void WriteFunction(MethodDefinitionHandle function, StringBuilder text)
