@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.CommandLine;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using RefTrace.Core;
 using RefTrace.Metadata;
 
@@ -37,7 +38,7 @@ public static partial class CliApplication
         var type = new Option<string>("--type")
         {
             DefaultValueFactory = _ => "*",
-            Description = "Public type metadata-name glob for API comparison; use + for nested types and `N for generic arity."
+            Description = "Compare only the types whose metadata name matches this glob: their API, methods, attributes and effects. Use + for nested types and `N for generic arity."
         };
         command.Arguments.Add(oldPath);
         command.Arguments.Add(newPath);
@@ -324,16 +325,16 @@ internal static class DiffRunner
         var depChanges = CompareDependencies(oldSnap.Dependencies, newSnap.Dependencies);
         var metadataChanges = ComparePackageMetadata(oldSnap, newSnap);
 
-        var oldAsmMap = oldSnap.Assemblies.ToDictionary(a => Path.GetFileName(a.Path), StringComparer.OrdinalIgnoreCase);
-        var newAsmMap = newSnap.Assemblies.ToDictionary(a => Path.GetFileName(a.Path), StringComparer.OrdinalIgnoreCase);
+        var oldAsmMap = oldSnap.Assemblies.ToDictionary(NameInPackage, StringComparer.OrdinalIgnoreCase);
+        var newAsmMap = newSnap.Assemblies.ToDictionary(NameInPackage, StringComparer.OrdinalIgnoreCase);
         var addedAssemblies = newAsmMap.Keys.Except(oldAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
         var removedAssemblies = oldAsmMap.Keys.Except(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
         var assemblyResults = ImmutableArray.CreateBuilder<DiffAssemblyResult>();
         var methodBodyStatus = DiffInspector.NormalizedIlStatus;
-        foreach (var fileName in oldAsmMap.Keys.Intersect(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+        foreach (var name in oldAsmMap.Keys.Intersect(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
         {
-            var oldEntry = oldAsmMap[fileName];
-            var newEntry = newAsmMap[fileName];
+            var oldEntry = oldAsmMap[name];
+            var newEntry = newAsmMap[name];
             try
             {
                 var pair = DiffInspector.CompareAssemblyPair(
@@ -343,8 +344,8 @@ internal static class DiffRunner
                 if (DiffInspector.MethodBodyStatus(pair.Before, pair.After) != DiffInspector.NormalizedIlStatus)
                     methodBodyStatus = DiffInspector.NotComparedStatus;
                 foreach (var note in DiffInspector.BuildNotes(pair.Before, pair.After).Concat(pair.Notes))
-                    notes.Add($"{fileName}: {note}");
-                assemblyResults.Add(pair.Result);
+                    notes.Add($"{name}: {note}");
+                assemblyResults.Add(name == newEntry.Path ? pair.Result with { Name = name } : pair.Result);
             }
             catch (Exception ex) when (ex is BadImageFormatException or InspectionException { Code: "unsupported-artifact" })
             {
@@ -365,6 +366,11 @@ internal static class DiffRunner
         return new("package", beforeSide, afterSide, methodBodyStatus,
             assemblyResults.ToImmutable(), summary, IgnoredInput: ignoredInput, Notes: notes.ToImmutable());
     }
+
+    // A framework folder of lib/ or ref/ holds one assembly of a name, and the two packages can differ in the folder.
+    // Everywhere else the folder tells two of the same name apart, as in analyzers/dotnet/roslyn5.0/cs and roslyn5.6/cs.
+    private static string NameInPackage(PackageEntry assembly)
+        => assembly.ReferencedBy is not null || assembly.Path.Split('/') is ["lib" or "ref", _, _] ? Path.GetFileName(assembly.Path) : assembly.Path;
 
     private static DiffFileChanges CompareFiles(
         IReadOnlyDictionary<string, string> before,
@@ -433,6 +439,7 @@ internal static class DiffRunner
         psi.ArgumentList.Add("diff");
         psi.ArgumentList.Add("--no-index");
         psi.ArgumentList.Add("--no-color");
+        psi.ArgumentList.Add("--no-ext-diff");
         psi.ArgumentList.Add("--");
         psi.ArgumentList.Add(oldPath);
         psi.ArgumentList.Add(newPath);
@@ -472,7 +479,7 @@ internal static class DiffRunner
     }
 }
 
-internal static class DiffText
+internal static partial class DiffText
 {
     public static string Render(DiffReport report)
     {
@@ -506,9 +513,13 @@ internal static class DiffText
             foreach (var asm in pkg.RemovedAssemblies) lines.Add($"  assembly - {asm}");
         }
 
-        foreach (var asm in report.Assemblies)
+        // A tool package brings dozens of DLLs along that nobody touched.
+        var identical = report.Assemblies.Where(static asm => asm.IdenticalBytes).ToArray();
+        if (identical.Length > 0) lines.Add(identical is [var only] ? $"Assembly {only.Name}: identical bytes" : $"{identical.Length} assemblies: identical bytes");
+        foreach (var asm in report.Assemblies.Where(static asm => !asm.IdenticalBytes))
         {
-            lines.Add($"Assembly {asm.Name}: {(asm.IdenticalBytes ? "identical bytes" : asm.IsEmpty ? "no reported differences" : "differences found")}");
+            var shorten = ShortenerFor(asm);
+            lines.Add($"Assembly {asm.Name}: {(asm.IsEmpty ? "no reported differences" : "differences found")}");
             foreach (var api in asm.ApiChanges)
             {
                 lines.Add($"  api {api.Change} {api.Name}");
@@ -520,22 +531,49 @@ internal static class DiffText
                 var deltas = new List<string>(2);
                 if (!eff.Gained.IsEmpty) deltas.Add($"+{string.Join(",", eff.Gained)}");
                 if (!eff.Lost.IsEmpty) deltas.Add($"-{string.Join(",", eff.Lost)}");
-                lines.Add($"  effect {eff.Change} {eff.Signature}: {string.Join(' ', deltas)}");
+                lines.Add($"  effect {eff.Change} {shorten(eff.Signature)}: {string.Join(' ', deltas)}");
             }
             foreach (var shape in asm.ShapeChanges)
-                lines.Add($"  shape {shape.Kind} {shape.Change}: {shape.Name}");
+                lines.Add($"  shape {shape.Kind} {shape.Change}: {shorten(shape.Name)}");
             foreach (var layer in asm.LayerChanges)
                 lines.Add($"  layer {layer.Kind} {layer.Change}: {layer.Name}");
-            foreach (var method in asm.AddedMethods) lines.Add($"  method + {method}");
-            foreach (var method in asm.RemovedMethods) lines.Add($"  method - {method}");
-            foreach (var method in asm.ChangedMethods) lines.Add($"  method ~ {method}");
+            foreach (var method in asm.AddedMethods) lines.Add($"  method + {shorten(method)}");
+            foreach (var method in asm.RemovedMethods) lines.Add($"  method - {shorten(method)}");
+            foreach (var method in asm.ChangedMethods) lines.Add($"  method ~ {shorten(method)}");
             foreach (var attribute in asm.AttributeChanges)
-                lines.Add($"  attribute {attribute.Change} on {attribute.Kind} {attribute.Name}: {string.Join(" -> ", new[] { attribute.Before, attribute.After }.OfType<string>())}");
+                lines.Add($"  attribute {attribute.Change} on {attribute.Kind} {shorten(attribute.Name)}: {string.Join(" -> ", new[] { attribute.Before, attribute.After }.OfType<string>())}");
         }
 
         if (report.IsEmpty) lines.Add("No differences.");
         return string.Join(Environment.NewLine, lines);
     }
+
+    // Where two names would read the same without the namespaces, as for a parameter type that moved to another one,
+    // both keep them.
+    private static Func<string, string> ShortenerFor(DiffAssemblyResult asm)
+    {
+        IEnumerable<string> names =
+        [
+            .. asm.EffectChanges.Select(static effect => effect.Signature), .. asm.ShapeChanges.Select(static shape => shape.Name),
+            .. asm.AddedMethods, .. asm.RemovedMethods, .. asm.ChangedMethods, .. asm.AttributeChanges.Select(static attribute => attribute.Name)
+        ];
+        var ambiguous = names.Distinct(StringComparer.Ordinal).GroupBy(ShortenParameters, StringComparer.Ordinal)
+            .Where(static same => same.Skip(1).Any()).Select(static same => same.Key).ToHashSet(StringComparer.Ordinal);
+        return name => ShortenParameters(name) is var brief && ambiguous.Contains(brief) ? name : brief;
+    }
+
+    // Strips namespace prefixes from parameter types for compact terminal output; JSON keeps full metadata names.
+    internal static string ShortenParameters(string signature)
+    {
+        var open = signature.IndexOf('(');
+        var close = signature.LastIndexOf(')');
+        if (open < 0 || close <= open + 1) return signature;
+        var shortened = NamespacePrefix().Replace(signature[(open + 1)..close], "");
+        return signature[..(open + 1)] + shortened + signature[close..];
+    }
+
+    [GeneratedRegex(@"\b(?:[A-Za-z_][A-Za-z0-9_]*\.)+(?=[A-Za-z_][A-Za-z0-9_`]*)", RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex NamespacePrefix();
 
     internal static string DescribeSide(DiffSide side)
     {

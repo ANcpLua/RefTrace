@@ -10,7 +10,8 @@ internal readonly record struct AttributeTarget(string Kind, string Name);
 
 internal readonly record struct AttributeText(string Type, string Text);
 
-// The attributes that a person wrote on a type, a member or a parameter, as text that a rebuild doesn't change.
+// The attributes that a person wrote on the assembly, a type, a member or a parameter, as text that a rebuild doesn't
+// change.
 internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<string>
 {
     // What stands for a keyword or tells of the compiler's or a generator's own work. An attribute that nobody here
@@ -18,14 +19,22 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
     private static readonly HashSet<string> s_notWritten = new(LayersInspector.CompilerAttributes, StringComparer.Ordinal)
     {
         "System.CodeDom.Compiler.GeneratedCodeAttribute",
+        // The version, the framework and Debug or Release stand at the head of the report.
+        "System.Diagnostics.DebuggableAttribute",
+        "System.Reflection.AssemblyConfigurationAttribute",
+        "System.Reflection.AssemblyFileVersionAttribute",
+        "System.Reflection.AssemblyInformationalVersionAttribute",
         "System.Reflection.DefaultMemberAttribute",
+        "System.Runtime.CompilerServices.CompilationRelaxationsAttribute",
         "System.Runtime.CompilerServices.DecimalConstantAttribute",
         "System.Runtime.CompilerServices.ExtensionMarkerAttribute",
         "System.Runtime.CompilerServices.IsClosedTypeAttribute",
         "System.Runtime.CompilerServices.IsUnmanagedAttribute",
         "System.Runtime.CompilerServices.ParamCollectionAttribute",
         "System.Runtime.CompilerServices.PreserveBaseOverridesAttribute",
-        "System.Runtime.CompilerServices.RequiresLocationAttribute"
+        "System.Runtime.CompilerServices.ReferenceAssemblyAttribute",
+        "System.Runtime.CompilerServices.RequiresLocationAttribute",
+        "System.Runtime.Versioning.TargetFrameworkAttribute"
     };
 
     private readonly MetadataReader _reader;
@@ -46,6 +55,7 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
         using var stream = new MemoryStream(bytes, writable: false);
         using var pe = new PEReader(stream);
         var attributes = new AttributeReader(pe);
+        if (typePattern == "*") attributes.Add("assembly", attributes._reader.GetString(attributes._reader.GetAssemblyDefinition().Name), attributes._reader.GetAssemblyDefinition().GetCustomAttributes());
         attributes.ReadTypes(typePattern);
         return attributes._found;
     }

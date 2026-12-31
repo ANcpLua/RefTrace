@@ -53,8 +53,9 @@ public static class DiffInspector
     {
         var oldSha = Convert.ToHexStringLower(SHA256.HashData(before.Bytes));
         var newSha = Convert.ToHexStringLower(SHA256.HashData(after.Bytes));
+        var identical = string.Equals(oldSha, newSha, StringComparison.Ordinal);
         var oldReport = ReadAssembly(before.Bytes, before.SourcePath, typePattern);
-        var newReport = ReadAssembly(after.Bytes, after.SourcePath, typePattern);
+        var newReport = identical ? oldReport : ReadAssembly(after.Bytes, after.SourcePath, typePattern);
         var oldDebug = IsDebugBuild(before.Bytes);
         var newDebug = IsDebugBuild(after.Bytes);
 
@@ -83,7 +84,6 @@ public static class DiffInspector
             newReport.IsReferenceAssembly,
             newDebug);
 
-        var identical = string.Equals(oldSha, newSha, StringComparison.Ordinal);
         if (identical)
         {
             return new(
@@ -97,7 +97,7 @@ public static class DiffInspector
         var newPkgAsm = new PackageAssembly(after.SourcePath, newReport.Identity, newReport.TargetFramework,
             newReport.InformationalVersion, newReport.IsReferenceAssembly, newReport.Types);
         var apiChanges = ApiComparison.Compare([oldPkgAsm], [newPkgAsm]);
-        var effectChanges = CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
+        var effectChanges = CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
         var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
         var layerChanges = CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
 
@@ -144,9 +144,9 @@ public static class DiffInspector
         var generated = differing.Count(static pair => pair.New.InGeneratedType && pair.Old.IsComparableTo(pair.New));
         var notes = ImmutableArray.CreateBuilder<string>();
         if (otherwiseCompiled > 0)
-            notes.Add($"{otherwiseCompiled} async methods are not compared: one build compiles them to state machines, the other with runtime-async.");
+            notes.Add($"Not compared: {otherwiseCompiled} async method(s) that one build compiles to state machines and the other with runtime-async.");
         if (generated > 0)
-            notes.Add($"{generated} methods in types written by a source generator differ too and are not listed.");
+            notes.Add($"Not listed: {generated} changed method(s) in types that a source generator wrote.");
         return (Missing(after, before), Missing(before, after),
             [.. differing.Where(static pair => !(pair.Old.IsGenerated && pair.New.IsGenerated) && !pair.New.InGeneratedType && pair.Old.IsComparableTo(pair.New))
                 .Select(static pair => pair.New.Signature).Order(StringComparer.Ordinal)],
@@ -213,7 +213,8 @@ public static class DiffInspector
         byte[] oldBytes,
         string oldPath,
         byte[] newBytes,
-        string newPath)
+        string newPath,
+        string typePattern)
     {
         using var oldStream = new MemoryStream(oldBytes, writable: false);
         using var newStream = new MemoryStream(newBytes, writable: false);
@@ -221,6 +222,8 @@ public static class DiffInspector
         var newEffects = EffectsInspector.Read([(newStream, newPath)], new());
         var beforeMap = IndexEffects(oldEffects.Methods);
         var afterMap = IndexEffects(newEffects.Methods);
+        // A serializer context has a method for each type it knows, and nobody wrote them.
+        var generated = GeneratedTypes(oldBytes).Concat(GeneratedTypes(newBytes)).ToHashSet(StringComparer.Ordinal);
 
         var changes = ImmutableArray.CreateBuilder<DiffEffectChange>();
         foreach (var key in beforeMap.Keys.Union(afterMap.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
@@ -231,13 +234,21 @@ public static class DiffInspector
             var newCats = hasAfter ? CategoriesOf(after!) : new HashSet<string>(StringComparer.Ordinal);
             var gained = newCats.Except(oldCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
             var lost = oldCats.Except(newCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
-            if (gained.IsEmpty && lost.IsEmpty) continue;
             var sample = hasAfter ? after! : before!;
+            if ((gained.IsEmpty && lost.IsEmpty) || generated.Contains(sample.Type) || !PeMetadata.MatchesGlob(sample.Type, typePattern)) continue;
             var change = !hasBefore ? "added" : !hasAfter ? "removed" : "changed";
             changes.Add(new(sample.Assembly, sample.Type, sample.Method, sample.Signature, change, gained, lost));
         }
 
         return changes.ToImmutable();
+    }
+
+    private static string[] GeneratedTypes(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var pe = new PEReader(stream);
+        var (reader, names) = PeMetadata.OpenMetadata(pe, "An effect comparison needs a managed assembly.");
+        return [.. reader.TypeDefinitions.Where(type => MetadataOwners.IsFromSourceGenerator(reader, names, type)).Select(type => names.Type(type))];
     }
 
     private static Dictionary<string, MethodEffectSummary> IndexEffects(IReadOnlyList<MethodEffectSummary> methods)

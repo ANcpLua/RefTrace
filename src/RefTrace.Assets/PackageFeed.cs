@@ -254,8 +254,8 @@ public static class PackageArchive
         }
     }
 
-    // Reads archive file hashes, .nuspec metadata/dependencies, and managed assemblies (including analyzer-only
-    // packages that ship no lib/ or ref/ folders) for `ref diff`.
+    // Reads archive file hashes, .nuspec metadata/dependencies, and the assemblies for `ref diff`: those of one framework
+    // folder of lib/ and ref/, and every other DLL of the package (analyzers/, tools/, tasks/).
     public static PackageDiffSnapshot ReadForDiff(byte[] package, string source, string? framework = null)
     {
         try
@@ -299,14 +299,12 @@ public static class PackageArchive
                 throw new InspectionException("target-not-found",
                     $"The package has no lib/ or ref/ framework folder '{framework}'.", framework, []);
             }
-            else
-            {
-                assemblies.AddRange(archive.Entries
-                    .Where(entry => entry.FullName.StartsWith("analyzers/", StringComparison.OrdinalIgnoreCase)
-                        && entry.FullName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(entry => entry.FullName, StringComparer.Ordinal)
-                    .Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))));
-            }
+            // Satellite assemblies hold translations and no code; their files are compared by hash like all others.
+            var others = archive.Entries.Except(libraries.Select(static item => item.Entry))
+                .Where(entry => entry.FullName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    && !entry.FullName.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase))
+                .ExceptBy(assemblies.Select(static entry => entry.Path).ToArray(), static entry => entry.FullName, StringComparer.Ordinal);
+            assemblies.AddRange(others.Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))));
 
             return new(id, version, source, Convert.ToHexStringLower(SHA256.HashData(package)), description, tags,
                 selected, frameworks, assemblies.OrderBy(entry => entry.Path, StringComparer.Ordinal).ToArray(), files, dependencies);

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+* **`ref diff` (alias `dif`):** says what changed between two builds of a DLL or EXE, two `.nupkg` packages, or two
+  directories or other files (`git diff --no-index`). For assemblies it compares the identity, the public API, what each
+  method does, the attributes, the static effects, the shapes and the layers. A rebuild of the same source, a renamed
+  local variable, another folder and another version make no difference. Of a package it compares the newest framework
+  folder that both have, every DLL outside `lib/` and `ref/` (analyzers, tools, build tasks), the dependencies, the
+  `.nuspec` and the hash of each file. Without paths it asks for them in a terminal: both fit into one paste, with
+  quotes, `\ ` escapes, spaces and `~/`, and text behind them is ignored. The report is `kind: "diff"` with
+  `schemaVersion: 2`. "Evidence and limits" in `docs/REFERENCE.md` says what the comparison leaves out.
+* **`ref help <command>`** takes an alias as well, such as `ref help dif`.
+
 ## 0.26.4
 
 * **Build:** moves from `ANcpLua.Fprog.Analyzers`, which `ANcpLua.Ward` absorbed, to Ward 1.0.3 through

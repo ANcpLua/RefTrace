@@ -23,7 +23,7 @@ internal static class CliHelp
             Command command = root;
             foreach (var name in parse.GetValue(path) ?? [])
             {
-                var child = command.Subcommands.FirstOrDefault(candidate => candidate.Name == name);
+                var child = command.Subcommands.FirstOrDefault(candidate => candidate.Name == name || candidate.Aliases.Contains(name));
                 if (child is null)
                 {
                     var message = $"Unknown command '{name}'. Use 'ref help'.";
