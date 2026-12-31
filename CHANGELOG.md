@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.27.0
+
+* **Clock and `TimeProvider` deadlines:**
+  * `AotPublishInspector.RunAsync` computes remaining timeout time monotonically via
+    `TimeProvider.GetTimestamp()` / `GetElapsedTime()` instead of wall-clock `UtcNow` (avoiding NTP/clock-jump drift),
+    accepts an optional `TimeProvider? timeProvider = null` (wired to `machine?.Time` from `CliApplication`), uses
+    `new CancellationTokenSource(timeout, clock)` linked with the caller token, forwards `clock` to
+    `ProcessCapture.RunAsync` for SDK version and evaluation calls, and bounds pipe capture with
+    `clock.CreateTimer(...)` disposed asynchronously (#141, #142).
+  * `ProcessCapture.RunAsync` accepts an optional `TimeProvider? timeProvider = null` and uses
+    `new CancellationTokenSource(timeout, clock)` linked with the caller token (#142).
+  * `RuleInputs.AcquireCacheLock` and `AcquireCacheLockAsync` accept an optional `TimeProvider? timeProvider = null` and
+    replace `Environment.TickCount64` with `TimeProvider.GetTimestamp()` / `GetElapsedTime()` (with
+    `AcquireCacheLockAsync` scheduling its 25 ms retry delay via `Task.Delay(TimeSpan.FromMilliseconds(25), clock, cancellationToken)`);
+    `RuleInputs.AcquireCacheFolder` and `AcquireCacheFolderAsync` accept an optional `TimeProvider? timeProvider = null`,
+    wired from `WarningsInspector` (#141, #142).
+* **`ref effects` local time-zone parity with `ANcpLua.Ward`:**
+  * Classifies `DateTime.{ToUniversalTime,ToFileTime,ToFileTimeUtc,FromFileTime,ToBinary,FromBinary,IsDaylightSavingTime}`,
+    `DateTimeOffset.{FromFileTime,.ctor(DateTime),.ctor(DateTime, TimeSpan),op_Implicit(DateTime)}`,
+    `TimeProvider.get_LocalTimeZone`, and `TimeZoneInfo.{FindSystemTimeZoneById,TryFindSystemTimeZoneById,GetSystemTimeZones,ConvertTimeBySystemTimeZoneId,ConvertTimeToUtc(DateTime),ConvertTime(DateTime, TimeZoneInfo),IsDaylightSavingTime(DateTime),IsAmbiguousTime(DateTime),GetAmbiguousTimeOffsets(DateTime),GetUtcOffset(DateTime),IsInvalidTime(DateTime)}`
+    as `environment`, keeping `ConvertTimeToUtc(DateTime, TimeZoneInfo)` and `GetUtcOffset(DateTimeOffset)` pure
+    (#141, #142).
+  * Reports `DateTime.Now`, `DateTime.Today`, `DateTimeOffset.Now`, and `TimeProvider.GetLocalNow` as `environment`
+    in addition to `non-determinism`, while `UtcNow` and `GetUtcNow` remain `non-determinism` only (#146).
+  * Narrows `TimeProvider.GetElapsedTime` to the 1-argument overload so `GetElapsedTime(start, end)` is no longer
+    flagged as `non-determinism` (#141).
+* **Tests, docs, and dependencies:**
+  * Updates `docs/REFERENCE.md` to add `host/app context or the local time zone` and separate read-only environment
+    variables under `environment` from `process` (`Environment.SetEnvironmentVariable`, `Exit`, `FailFast`,
+    `set_ExitCode`), and fixes the `NoWarn` test reading the random folder name (#140, #141).
+  * Updates `ANcpLua.NET.Sdk` `7.0.5` to `7.0.11`, `Meziantou.Analyzer` `3.0.363` to `3.0.367`, `Spectre.Console`
+    `0.57.3-alpha.0.29` to `0.58.0`, and the `.github/workflows/publish.yml` `doorbell.yml` pin from `0191c7f` to
+    `af1b2ce` (#122, #131-#139, #144, #145).
+
 ## 0.26.4
 
 * **Build:** moves from `ANcpLua.Fprog.Analyzers`, which `ANcpLua.Ward` absorbed, to Ward 1.0.3 through
