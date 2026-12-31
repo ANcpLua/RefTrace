@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.CommandLine;
 using System.Diagnostics;
+using System.IO.Enumeration;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using RefTrace.Core;
@@ -287,48 +288,66 @@ internal static class DiffRunner
     // git says of two DLLs only that they differ, so the assemblies that both folders have are compared as well.
     private static async Task<DiffReport> CompareDirectoriesAsync(string oldPath, string newPath, string typePattern, Ward.EquatableArray<string> ignoredInput, CancellationToken token)
     {
-        var report = await RunTextDiffAsync(oldPath, newPath, "directory", ignoredInput, token).ConfigureAwait(false);
+        // A server often starts from a link such as current -> v2, and git compares a link by the text in it.
+        var (oldRoot, newRoot) = (Target(oldPath), Target(newPath));
+        var report = await RunTextDiffAsync(oldRoot, newRoot, "directory", ignoredInput, token).ConfigureAwait(false);
         var notes = ImmutableArray.CreateBuilder<string>();
+        if (IsInside(newRoot, oldRoot) || IsInside(oldRoot, newRoot)) notes.Add("One directory lies inside the other, so its own files are listed as well.");
         var (assemblies, status) = CompareAssemblies(
-            AssemblyFiles(oldPath).Intersect(AssemblyFiles(newPath), StringComparer.Ordinal).Order(StringComparer.Ordinal)
-                .Select(name => (name, Read(Path.Combine(oldPath, name)), Read(Path.Combine(newPath, name)))),
+            AssemblyFiles(oldRoot).Intersect(AssemblyFiles(newRoot), StringComparer.Ordinal).Order(StringComparer.Ordinal)
+                .Select(name => (name, Read(Path.Combine(oldRoot, name)), Read(Path.Combine(newRoot, name)))),
             typePattern, notes, token);
-        return report with { Mode = "directory", Assemblies = assemblies, MethodBodyDiffStatus = status, Notes = [.. report.Notes, .. notes] };
+        return report with
+        {
+            Mode = "directory", Before = report.Before with { Path = oldPath }, After = report.After with { Path = newPath },
+            Assemblies = assemblies, MethodBodyDiffStatus = status, Notes = [.. report.Notes, .. notes]
+        };
 
-        static IEnumerable<string> AssemblyFiles(string root)
-            => Directory.EnumerateFiles(root, "*", new EnumerationOptions { RecurseSubdirectories = true }).Where(PackageArchive.IsAssemblyFile)
-                .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'));
-        static DiffAssemblyInput Read(string file) => new(File.ReadAllBytes(file), file, File.GetLastWriteTimeUtc(file).ToString("O"));
+        static string Target(string directory) => Directory.ResolveLinkTarget(directory, returnFinalTarget: true)?.FullName ?? directory;
+        static bool IsInside(string directory, string other)
+            => Path.GetRelativePath(other, directory) is var way && way != "." && !Path.IsPathRooted(way) && way.Split(Path.DirectorySeparatorChar)[0] != "..";
+        static Func<DiffAssemblyInput> Read(string file) => () => new(File.ReadAllBytes(file), file, File.GetLastWriteTimeUtc(file).ToString("O"));
     }
+
+    // A link to a file is followed, because its target is what runs. One to a directory isn't, as in git: it can lead
+    // back to where it stands.
+    private static IEnumerable<string> AssemblyFiles(string root)
+        => new FileSystemEnumerable<string>(root, static (ref entry) => entry.ToFullPath(), new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.None })
+        {
+            ShouldIncludePredicate = static (ref entry) => !entry.IsDirectory && PackageArchive.IsAssemblyFile(entry.FileName.ToString()),
+            ShouldRecursePredicate = static (ref entry) => !entry.Attributes.HasFlag(FileAttributes.ReparsePoint)
+        }.Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'));
 
     // The pairs are read one after the other: a folder that was published with its runtime holds hundreds of megabytes.
     private static (Ward.EquatableArray<DiffAssemblyResult> Assemblies, string MethodBodyStatus) CompareAssemblies(
-        IEnumerable<(string Name, DiffAssemblyInput Before, DiffAssemblyInput After)> pairs,
+        IEnumerable<(string Name, Func<DiffAssemblyInput> Before, Func<DiffAssemblyInput> After)> pairs,
         string typePattern,
         ImmutableArray<string>.Builder notes,
         CancellationToken token)
     {
         var results = ImmutableArray.CreateBuilder<DiffAssemblyResult>();
         var status = "not-applicable";
-        foreach (var (name, before, after) in pairs)
+        foreach (var (name, readBefore, readAfter) in pairs)
         {
             token.ThrowIfCancellationRequested();
-            // A native DLL has nothing to compare but its bytes, and that they differ stands in the list of files.
-            if (!DiffInspector.IsManaged(before.Bytes) || !DiffInspector.IsManaged(after.Bytes)) continue;
-            if (status == "not-applicable") status = DiffInspector.NormalizedIlStatus;
-            if (before.Bytes.AsSpan().SequenceEqual(after.Bytes))
-            {
-                results.Add(new(name, true, [], [], [], []));
-                continue;
-            }
             try
             {
+                var (before, after) = (readBefore(), readAfter());
+                // A native DLL has nothing to compare but its bytes, and that they differ stands in the list of files.
+                if (!DiffInspector.IsManaged(before.Bytes) || !DiffInspector.IsManaged(after.Bytes)) continue;
+                if (status == "not-applicable") status = DiffInspector.NormalizedIlStatus;
+                if (before.Bytes.AsSpan().SequenceEqual(after.Bytes))
+                {
+                    results.Add(new(name, true, [], [], [], []));
+                    continue;
+                }
                 var pair = DiffInspector.CompareAssemblyPair(before, after, typePattern);
                 if (DiffInspector.MethodBodyStatus(pair.Before, pair.After) != DiffInspector.NormalizedIlStatus) status = DiffInspector.NotComparedStatus;
                 notes.AddRange(DiffInspector.BuildNotes(pair.Before, pair.After).Concat(pair.Notes).Select(note => $"{name}: {note}"));
                 results.Add(pair.Result with { Name = name });
             }
-            catch (Exception exception) when (exception is BadImageFormatException or InspectionException)
+            // A link into nothing, a file that somebody has locked, a damaged one: that is no reason to say nothing of the others.
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or BadImageFormatException or InspectionException)
             {
                 notes.Add($"{name}: not compared. {exception.Message}");
             }
@@ -382,8 +401,8 @@ internal static class DiffRunner
         var (assemblies, methodBodyStatus) = CompareAssemblies(
             newAssemblies.Where(entry => oldAssemblies.ContainsKey(entry.Key)).Select(entry => (Before: oldAssemblies[entry.Key], After: entry.Value))
                 .OrderBy(static pair => pair.After.Path, StringComparer.Ordinal).Select(pair => (pair.After.Path,
-                    new DiffAssemblyInput(pair.Before.Bytes, $"{oldPath}!/{pair.Before.Path}", oldTime),
-                    new DiffAssemblyInput(pair.After.Bytes, $"{newPath}!/{pair.After.Path}", newTime))),
+                    new Func<DiffAssemblyInput>(() => new(pair.Before.Bytes, $"{oldPath}!/{pair.Before.Path}", oldTime)),
+                    new Func<DiffAssemblyInput>(() => new(pair.After.Bytes, $"{newPath}!/{pair.After.Path}", newTime)))),
             typePattern, notes, token);
 
         var summary = new DiffPackageSummary(

@@ -125,15 +125,14 @@ public sealed record DiffReport(
     EquatableArray<string> Notes = default)
 {
     public bool IsEmpty =>
-        TextDiff is not null
-            ? TextDiff.Length == 0
-            : Assemblies.All(static assembly => assembly.IsEmpty)
-              && (Package is null
-                  || (Package.Files.IsEmpty
-                      && Package.Dependencies.IsEmpty
-                      && Package.MetadataChanges.IsEmpty
-                      && Package.AddedAssemblies.IsEmpty
-                      && Package.RemovedAssemblies.IsEmpty));
+        string.IsNullOrEmpty(TextDiff)
+        && Assemblies.All(static assembly => assembly.IsEmpty)
+        && (Package is null
+            || (Package.Files.IsEmpty
+                && Package.Dependencies.IsEmpty
+                && Package.MetadataChanges.IsEmpty
+                && Package.AddedAssemblies.IsEmpty
+                && Package.RemovedAssemblies.IsEmpty));
 }
 
 /// <summary>

@@ -972,7 +972,8 @@ does not establish AOT compatibility.
 * **Packages and directories in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both
   packages have, or the one of `--framework`. When they share none, a note says which two were taken. Every other DLL or
   EXE of the package (`analyzers/`, `tools/`, build tasks), and every one of a directory, is compared with the one at the
-  same path, so an analyzer that lies in the folders of three Roslyn versions is compared three times. Native DLLs and
+  same path, so an analyzer that lies in the folders of three Roslyn versions is compared three times. A directory can
+  be given as a link (`current -> v2`). In it, links to files are followed and links to directories aren't. Native DLLs and
   satellite assemblies are compared by the hash of the file alone, and an assembly that can't be read is named in a
   note. In a directory `git diff --no-index` compares the other files, and it lists each DLL that was built again as a
   binary file that differs, also when nothing in it changed. With `--type` only the

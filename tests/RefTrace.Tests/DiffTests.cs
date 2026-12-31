@@ -332,6 +332,57 @@ public sealed class DiffTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task FolderDiff_FollowsTheLinkItIsGivenAndSurvivesTheLinksInside()
+    {
+        var (before, after, current) = (TempDir(), TempDir(), Path.Combine(TempDir(), "current"));
+        Directory.CreateSymbolicLink(current, before);
+        File.Copy(OrdersPath("Old"), Path.Combine(Directory.CreateDirectory(Path.Combine(before, ".store")).FullName, "App.dll"));
+        File.Copy(OrdersPath("New"), Path.Combine(Directory.CreateDirectory(Path.Combine(after, ".store")).FullName, "App.dll"));
+        File.CreateSymbolicLink(Path.Combine(before, "Linked.dll"), OrdersPath("Old"));
+        File.CreateSymbolicLink(Path.Combine(after, "Linked.dll"), OrdersPath("New"));
+        File.CreateSymbolicLink(Path.Combine(before, "Broken.dll"), "nowhere.dll");
+        File.CreateSymbolicLink(Path.Combine(after, "Broken.dll"), "nowhere.dll");
+        Directory.CreateSymbolicLink(Path.Combine(before, "self"), before);
+        Directory.CreateSymbolicLink(Path.Combine(after, "self"), after);
+        await File.WriteAllTextAsync(Path.Combine(before, "app.json"), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, "app.json"), "two\n", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", current, after, "--json");
+
+        Assert.AreEqual(0, result.Exit, result.Output);
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreSequenceEqual([".store/App.dll differs", "Linked.dll differs"], ComparedAssemblies(doc));
+        Assert.Contains("Broken.dll: not compared.", $"{doc.RootElement.GetProperty("data").GetProperty("notes")}");
+        var text = doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!;
+        Assert.Contains("-one\n+two", text.ReplaceLineEndings("\n"));
+        Assert.DoesNotContain("deleted file", text);
+    }
+
+    [TestMethod]
+    public async Task FolderDiff_SaysWhenOneFolderLiesInTheOther()
+    {
+        var outer = TempDir();
+        var inner = Directory.CreateDirectory(Path.Combine(outer, "publish")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(inner, "app.json"), "one\n", context.CancellationToken);
+
+        var nested = await Fixtures.RunCliAsync(context, "diff", outer, inner, "--plain");
+        var same = await Fixtures.RunCliAsync(context, "diff", outer, outer, "--plain");
+
+        Assert.Contains("Note: One directory lies inside the other", nested.Output);
+        Assert.DoesNotContain("lies inside", same.Output);
+        Assert.Contains("No differences.", same.Output);
+    }
+
+    [TestMethod]
+    public void IsEmpty_CountsTheAssembliesAlsoWhenTheTextIsTheSame()
+    {
+        var side = new DiffSide("a", "directory", "a", null, null, null, null, null, "");
+        var changed = new DiffAssemblyResult("App.dll", false, [], [], [], [], ChangedMethods: ["Ns.T.M()"]);
+
+        Assert.IsFalse(new DiffReport("directory", side, side, DiffInspector.NormalizedIlStatus, [changed], TextDiff: "").IsEmpty);
+    }
+
+    [TestMethod]
     public async Task FolderDiff_SaysWhichAssemblyItCouldNotRead()
     {
         var (before, after) = (TempDir(), TempDir());
