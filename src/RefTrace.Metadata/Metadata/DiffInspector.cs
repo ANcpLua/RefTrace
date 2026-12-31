@@ -105,7 +105,8 @@ public static class DiffInspector
         return new(
             beforeSide,
             afterSide,
-            new(newReport.Identity.Name, false, apiChanges, effectChanges, shapeChanges, layerChanges, methods.Added, methods.Removed, methods.Changed),
+            new(newReport.Identity.Name, false, apiChanges, effectChanges, shapeChanges, layerChanges, methods.Added, methods.Removed, methods.Changed,
+                CompareAttributes(before.Bytes, after.Bytes, typePattern)),
             methods.Notes);
     }
 
@@ -153,6 +154,33 @@ public static class DiffInspector
 
         static ImmutableArray<string> Missing(Dictionary<string, MethodBody> these, Dictionary<string, MethodBody> others)
             => [.. these.Values.Where(m => m is { IsGenerated: false, InGeneratedType: false } && !others.ContainsKey(m.Signature)).Select(static m => m.Signature).Order(StringComparer.Ordinal)];
+    }
+
+    // Only for what both builds have: a new method and a method that is gone are listed as such.
+    private static Ward.EquatableArray<DiffItemChange> CompareAttributes(byte[] oldBytes, byte[] newBytes, string typePattern)
+    {
+        var before = AttributeReader.Read(oldBytes, typePattern);
+        var after = AttributeReader.Read(newBytes, typePattern);
+        var changes = ImmutableArray.CreateBuilder<DiffItemChange>();
+        foreach (var target in after.Keys.Where(before.ContainsKey).OrderBy(static t => t.Name, StringComparer.Ordinal).ThenBy(static t => t.Kind, StringComparer.Ordinal))
+        {
+            foreach (var type in before[target].Concat(after[target]).Select(static a => a.Type).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            {
+                var gone = Texts(before[target], type);
+                var added = Texts(after[target], type);
+                foreach (var same in gone.Where(added.Remove).ToArray()) gone.Remove(same);
+                if (gone is [var then] && added is [var now])
+                {
+                    changes.Add(new(target.Kind, "changed", target.Name, then, now));
+                    continue;
+                }
+                changes.AddRange(gone.Select(text => new DiffItemChange(target.Kind, "removed", target.Name, Before: text)));
+                changes.AddRange(added.Select(text => new DiffItemChange(target.Kind, "added", target.Name, After: text)));
+            }
+        }
+        return changes.ToImmutable();
+
+        static List<string> Texts(ImmutableArray<AttributeText> attributes, string type) => [.. attributes.Where(a => a.Type == type).Select(static a => a.Text)];
     }
 
     private static AssemblyReport ReadAssembly(byte[] bytes, string sourcePath, string typePattern)

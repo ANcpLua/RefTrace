@@ -81,25 +81,12 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         var bodies = new Dictionary<string, MethodBody>(StringComparer.Ordinal);
         foreach (var handle in reader._reader.TypeDefinitions)
         {
-            if (!PeMetadata.MatchesGlob(reader._names.Type(handle), typePattern) || !reader.IsWritten(handle)) continue;
-            var inGeneratedType = reader.IsFromSourceGenerator(handle);
+            if (!PeMetadata.MatchesGlob(reader._names.Type(handle), typePattern) || !MetadataOwners.IsWritten(reader._reader, reader._names, handle, reader._stateMachines)) continue;
+            var inGeneratedType = MetadataOwners.IsFromSourceGenerator(reader._reader, reader._names, handle);
             foreach (var method in reader._reader.GetTypeDefinition(handle).GetMethods())
                 if (reader.Describe(method, inGeneratedType) is { } body) bodies.TryAdd(body.Signature, body);
         }
         return bodies;
-    }
-
-    // Written by a person or a source generator, and not made up by the compiler. The class around top-level statements
-    // carries [CompilerGenerated], and what it holds is written all the same.
-    private bool IsWritten(TypeDefinitionHandle handle)
-        => MetadataOwners.LogicalDeclaredType(_reader, _names, handle, _stateMachines) == _names.Type(handle)
-           || _reader.GetTypeDefinition(handle).GetMethods().Any(m => _reader.StringComparer.Equals(_reader.GetMethodDefinition(m).Name, "<Main>$"));
-
-    private bool IsFromSourceGenerator(TypeDefinitionHandle handle)
-    {
-        for (var current = handle; !current.IsNil; current = _reader.GetTypeDefinition(current).GetDeclaringType())
-            if (Has(_reader.GetTypeDefinition(current).GetCustomAttributes(), "System.CodeDom.Compiler.GeneratedCodeAttribute")) return true;
-        return false;
     }
 
     private bool Has(CustomAttributeHandleCollection attributes, string type)

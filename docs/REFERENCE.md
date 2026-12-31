@@ -966,6 +966,29 @@ does not establish AOT compatibility.
   a version and members by their whole signature, so a changed signature is one removed and one added line,
   and a type that moved to another assembly of the same package is no change. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
+* **Method bodies in `ref diff`:** A method is changed when its compiled body does something else, and a rebuild of the
+  same source changes nothing. `MethodBodies.cs` writes each body as text: names and values in place of tokens, the long
+  form of each opcode, jumps as distances, local variables in the order of their first use. A lambda, a local function,
+  the state machine of an async method or iterator and what an iterator does in a `finally` block belong to the method
+  they are written in, because their own names hold ordinals that any member above can shift. So a renamed local
+  variable, a comment, members in another order, another folder or another version give no difference, and a changed
+  `const` names every method that uses it. The line and the path that the compiler fills in for `[CallerLineNumber]`
+  and `[CallerFilePath]` don't count when the called method lies in the same assembly. The attribute of a method in
+  another assembly can't be seen from here, so there a moved line does count. A member that is `[CompilerGenerated]` in
+  both builds is not listed: a record with one more field shows its two constructors, not its `Equals`. A changed method
+  of a type with `[GeneratedCode]` is counted in a note.
+  Of the same source, only 1 to 10 % of the bodies are equal between Debug and Release (three projects, 2026-12-31), and
+  a reference assembly has none. Changed bodies are then not listed, `methodBodyDiffStatus` is `not-compared`, and a note
+  says why. An async method that one build compiles to a state machine and the other with `runtime-async=on` is counted
+  in a note as well. Another version of the compiler can write other IL for the same source, and the report can't tell.
+  Checked on 2026-12-31 on three pairs of `ANcpLua.Ward` packages (1.0.1 to 1.0.4): the 18 types it named are those of
+  the 18 files that git shows as changed.
+* **Attributes in `ref diff`:** `attributeChanges` says which attribute a type, a member or a parameter lost, gained or
+  has with another value, for what both builds hold: a removed `[Authorize]` changes no method body. Attributes that
+  stand for a keyword or tell of the compiler's own work (`[Nullable]`, `[IsReadOnly]`, `[AsyncStateMachine]`,
+  `[Debugger…]`, `[GeneratedCode]`) are left out, and one that RefTrace doesn't know is shown. The place in the source
+  that `[TestMethod]` and `[Fact]` take as a path and a line, and the version in the assembly name of a `typeof`, don't
+  count. An enum from another assembly shows its number, and attributes of the assembly itself are not compared.
 * **Missing nodes:** NuGet may retain a dependency constraint for a library excluded from
   a consuming project's target. Such nodes are marked `unresolved`, never silently presented
   as resolved packages. A policy matching one is inconclusive (exit 2). Unmatched unresolved

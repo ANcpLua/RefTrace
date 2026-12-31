@@ -529,6 +529,8 @@ internal static class DiffText
             foreach (var method in asm.AddedMethods) lines.Add($"  method + {method}");
             foreach (var method in asm.RemovedMethods) lines.Add($"  method - {method}");
             foreach (var method in asm.ChangedMethods) lines.Add($"  method ~ {method}");
+            foreach (var attribute in asm.AttributeChanges)
+                lines.Add($"  attribute {attribute.Change} on {attribute.Kind} {attribute.Name}: {string.Join(" -> ", new[] { attribute.Before, attribute.After }.OfType<string>())}");
         }
 
         if (report.IsEmpty) lines.Add("No differences.");
