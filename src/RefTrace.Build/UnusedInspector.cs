@@ -59,7 +59,7 @@ public static partial class UnusedInspector
         Task<ProcessResult> Start(string executable, IReadOnlyList<string> arguments, TimeSpan timeout)
             => host.Run(new(executable, arguments, root, timeout, environment), cancellationToken);
 
-        var projects = RuleInputs.Projects(target);
+        var projects = ProjectInputs.FindProjects(target);
         if (projects.Count == 0)
             throw new InspectionException("project-not-found", "No .NET project was found to inspect.", target);
 

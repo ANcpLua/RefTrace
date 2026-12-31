@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using RefTrace.Core;
 
 namespace RefTrace.Build;
@@ -14,7 +13,7 @@ public sealed record RuleInputState(string Key, IReadOnlyList<string> Projects, 
 // its cache and does not notice when a rule changes: with jb 2026.3.1 a CA rule set to `none` in .editorconfig,
 // or named in a project's NoWarn, was still reported from the cache, and an empty cache reported nothing
 // (measured on 2026-12-10). So `ref warnings` gives jb a cache that belongs to one state of these files.
-public static partial class RuleInputs
+public static class RuleInputs
 {
     // In a parent folder only the files that MSBuild and the engines look up by name count.
     private static readonly string[] InheritedFiles =
@@ -40,7 +39,7 @@ public static partial class RuleInputs
         // What MSBuild hands the compiler beyond that: rule files a package or an SDK brings in from its own folder
         // (ANcpLua.NET.Sdk's Config/*.editorconfig, for one), and the packages each project restored, analyzers among them.
         using var slots = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount, 1, 8));
-        var projects = Projects(target);
+        var projects = ProjectInputs.FindProjects(target);
         // The MSBuild files of the solution's folder and the Directory.* files above it, before a package's are added.
         var ownFiles = files.ToArray();
         List<Task<(IReadOnlyList<string> Files, IReadOnlyList<(string Framework, string NoWarn)> NoWarn)>> evaluating = [];
@@ -221,17 +220,6 @@ public static partial class RuleInputs
         }
     }
 
-    // The .NET projects of a solution, or the project itself.
-    public static IReadOnlyList<string> Projects(string target)
-    {
-        if (!string.Equals(Path.GetExtension(target), ".sln", StringComparison.OrdinalIgnoreCase)) return ProjectInputs.FindProjects(target);
-        var directory = Path.GetDirectoryName(target)!;
-        return SolutionProject().Matches(File.ReadAllText(target))
-            .Select(match => Path.GetFullPath(match.Groups[1].Value.Replace('\\', Path.DirectorySeparatorChar), directory))
-            .Where(path => SolutionFolder.IsProject(path) && File.Exists(path))
-            .Distinct(SolutionFolder.PathComparer).Order(StringComparer.Ordinal).ToArray();
-    }
-
     private static bool IsRuleInput(string path)
     {
         var name = Path.GetFileName(path);
@@ -287,7 +275,4 @@ public static partial class RuleInputs
                 $"MSBuild could not evaluate the project, so its rule files are not known:\n{SolutionFolder.LastLines(result.Output + "\n" + result.Error, 15)}", project);
         }
     }
-
-    [GeneratedRegex("""^Project\("\{[^"]+\}"\)\s*=\s*"[^"]*",\s*"([^"]+)",""", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
-    private static partial Regex SolutionProject();
 }

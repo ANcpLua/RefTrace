@@ -235,7 +235,7 @@ public sealed class CliTests(TestContext context)
     {
         var result = await RunAsync("--help");
         Assert.AreEqual(0, result.Exit);
-        Assert.Contains("assets [<input>]", result.Output);
+        Assert.Contains("assets [<project>]", result.Output);
         Assert.Contains("review [<input>]", result.Output);
         Assert.Contains("assembly <file>", result.Output);
         var commandHelp = await RunAsync("assembly", "--help");

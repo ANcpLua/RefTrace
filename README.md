@@ -38,10 +38,10 @@ dotnet tool install RefTrace
 
 | Question | Command | The answer rests on |
 | --- | --- | --- |
-| Which packages does this project resolve, and which of them directly? | `ref packages [input] [--framework <tfm>] [--direct] [--package 'glob'] [--assets]` | the restored `project.assets.json` |
-| Why is this package in the graph? | `ref why <dependency> [input] [--framework <tfm>]` | one shortest path from the root project |
-| What does the whole graph look like, project references included? | `ref assets [input] [--framework <tfm>]` | the same assets file |
-| Does the graph contain something it must not contain? | `ref check [input] [--framework <tfm>] --forbid-package 'glob' --forbid-project 'glob'` | the graph; exit 1 when a forbidden dependency is found |
+| Which packages does this project resolve, and which of them directly? | `ref packages [project] [--framework <tfm>] [--direct] [--package 'glob'] [--assets]` | the restored `project.assets.json` |
+| Why is this package here, and in which projects? | `ref why <dependency> [project] [--framework <tfm>]` | for each project that has it one shortest path, and the other direct dependencies that lead to it |
+| What does the whole graph look like, project references included? | `ref assets [project] [--framework <tfm>]` | the same assets file |
+| Does a project contain something it must not contain? | `ref check [project] [--framework <tfm>] --forbid-package 'glob' --forbid-project 'glob'` | the graph of every project; exit 1 when a forbidden dependency is found |
 | Are newer package versions listed, and what changes with them? | `ref review [input] [--catalog-only] [--refresh] [--offline] [--package 'glob'] [--prerelease] [--output <dir>] [--probes <file>]` | NuGet release metadata, package bytes, declared API signatures |
 | Which of a package's versions is the newest stable one, the newest prerelease, and the one to move to? | `ref versions <index.json> --current <version> [--prerelease]` | a saved NuGet flat-container index, in NuGet's version order |
 | What is a package version's public API, and what changed in it since an older version? | `ref api <package> [version] [--since <older>] [--framework <tfm>] [--type 'glob'] [--prerelease] [--source <url>]` | the package from nuget.org or a `.nupkg` file; the DLLs' metadata, not loaded |
@@ -60,10 +60,11 @@ dotnet tool install RefTrace
 | What does each suppression silence, which can go, and where does each belong? | `ref suppressions [solution] [--gate] [--measure] [--online] [-c <configuration>]` | one build that writes the compiler's SARIF log; with `--measure` the build and `jb inspectcode` in a copy without the ReSharper comments and lowered rule keys |
 | Which NuGet packages are dead, over-scoped, leaking through helper libraries, or bloated? | `ref unused [solution] [--gate] [-c <configuration>] [-f <framework>] [--build]` | MSBuild evaluation, `project.assets.json`, PE/IL metadata (`layers`), and C# source scanning for `[Conditional]` attributes; exit 1 on actionable findings |
 
-`[input]` is a project, a `.slnx` solution with one .NET project, a directory with one project, or a restored assets
-file; leave it out for the current directory. RefTrace asks MSBuild where the project keeps its assets. It does not
-restore or build; when the restore is missing or belongs to another project, it returns `restore-required` or
-`mismatched-assets` and you run `dotnet restore`. With several restored targets, add `--framework net11.0`. Quote
+`[project]` is a project, a `.slnx` or `.sln` solution, a directory, or a restored assets file; leave it out for the
+current directory. `why` and `check` read every project of a solution or directory, and every framework of a project.
+`packages` and `assets` show one of each: name the project, and add `--framework net11.0` when it has several.
+RefTrace asks MSBuild where a project keeps its assets. It does not restore or build; when the restore is missing or
+belongs to another project, it returns `restore-required` or `mismatched-assets` and you run `dotnet restore`. Quote
 glob patterns so the shell passes them through.
 
 ## Read the result
@@ -83,7 +84,7 @@ apply the failing `input` and the valid `candidates` to choose from. The
 | --- | --- |
 | `0` | The inspection completed, the dependency path exists, or the policy passed |
 | `1` | A forbidden dependency was found, no path leads to the requested dependency, `reflection --fail-on-findings` found a call, `layers` found a boundary violation or cycle under `--cycles`, `effects` found a forbidden effect, `shapes` matched a `--fail-on` hazard, a publish failed, a package review has incomplete evidence, `warnings` lists a warning or an error, `outdated` lists something to raise, another file changed while `cleanup` ran, `suppressions` lists one that fails, or `unused` lists a failing dependency finding |
-| `2` | RefTrace could not complete the request or reach a reliable conclusion; for `outdated` also when one of its checks could not run, for `suppressions --online` when an issue could not be checked (with what the others found in the report), and for `unused` when required restore/build artifacts are missing or a `[Conditional]`-attribute package's source file cannot be read (`unreadable-source`) |
+| `2` | RefTrace could not complete the request or reach a reliable conclusion; for `check` also when it could not read one of the projects, for `why` when it could not and no other project has the dependency; for `outdated` also when one of its checks could not run, for `suppressions --online` when an issue could not be checked (with what the others found in the report), and for `unused` when required restore/build artifacts are missing or a `[Conditional]`-attribute package's source file cannot be read (`unreadable-source`) |
 
 Treat exit code 2 as "no answer", never as a pass. For `runtime`, exit code 0 also requires a complete observation;
 a partial one is returned with exit code 2.
@@ -93,8 +94,10 @@ An argument that starts with `-` and is no option of the command is refused befo
 
 What a result establishes:
 
-- `packages`, `why`, `assets` and `check` describe the last restore of that project. A passed `check` is a statement
-  about the graph. RefTrace is no vulnerability scanner.
+- `packages`, `why`, `assets` and `check` describe the last restore of a project. A passed `check` is a statement
+  about the graph and says how many packages and projects it read. A package that only a runtime identifier brings in,
+  such as `runtime.osx-arm64.Microsoft.DotNet.ILCompiler`, is read with `--framework net11.0/osx-arm64`. RefTrace is no
+  vulnerability scanner.
 - `assembly` and `reflection` read the file. A call that is present in a DLL may never run.
 - `aot inspect` gives you things to review; its assessment stays `not-established`. `aot publish` runs the project's
   build with Native AOT enabled and warnings as errors, and its success holds for that configuration.
@@ -121,7 +124,8 @@ agents that read that file), for example:
   another one: `ref api <PackageId> <version>`. After raising a version:
   `ref api <PackageId> <new version> --since <old version>`.
 - Before you add or raise a package: `ref review . --catalog-only --json`, then `ref why <package> --json`.
-- After `dotnet restore`, prove a boundary: `ref check --forbid-package 'Unwanted.*' --json` exits with 0.
+- After `dotnet restore`, prove a boundary for every project: `ref check --forbid-package 'Unwanted.*' --json` exits
+  with 0. Name the solution, `ref check MyApp.slnx …`, when the folder also holds projects it doesn't list.
 - A DLL that must stay free of reflection: `ref reflection <file> --fail-on-findings --json` exits with 0.
 - Before you push, see what the build and Rider say about the files you changed:
   `ref warnings --files <file> <file>` exits with 0. In a gate: `ref warnings --gate`.
@@ -160,7 +164,9 @@ Find a dependency:
 ```sh
 ref packages MyApp.csproj --direct
 ref packages MyApp.csproj --package 'NuGet.*' --assets
+ref why Some.Package
 ref why Some.Package MyApp.csproj
+ref check --forbid-package 'Unwanted.*' --forbid-package 'Other.Unwanted'
 ref check MyApp.csproj --forbid-package 'Unwanted.*' --forbid-project '*Other.Tests.csproj'
 ```
 
@@ -176,7 +182,7 @@ ref review MyApp.csproj --package 'NuGet.*' --refresh
 ref review MyApp.csproj --offline --json
 ```
 
-`review` accepts one project, a `.slnx` solution or a repository with several projects. `--catalog-only` compares
+`review` accepts one project, a `.slnx` or `.sln` solution or a repository with several projects. `--catalog-only` compares
 the resolved versions with the listed NuGet releases. Without it, the review also collects package bytes, declared
 API signatures and configured source probes. Every review saves its report in a new folder under
 `artifacts/.package-audit/` next to the input and prints the path. It reports candidates and leaves your version

@@ -31,6 +31,22 @@
   that said the same in every row is gone.
 * **`ref sdk`:** said which SDK a folder selects and not why. Now one line names the `global.json` and what it asks for,
   or says that there is none. It replaces three general remarks, in `notes` of `--json` too.
+* **`ref why`:** gave no answer in the root of a repository ("Choose one project"). Now it asks every project of the
+  solution or directory, shows the path in each one that has the package and names the others (`Not in:`, `Not restored:`).
+* **`ref why` and `ref check`:** ended with `ambiguous-target` when a project has several frameworks. Now they read each
+  one. A runtime identifier (`net11.0/osx-arm64` beside `net11.0`) is no reason to ask, in `packages` and `assets` either.
+* **`ref why`:** showed one way to the package as if it were the only one. Now the other direct dependencies that lead to
+  it stand below: `Also through: X, Y`.
+* **Part of a name:** `ref why Swashbuckle` said that there is no path, although Swashbuckle.AspNetCore was there. Now it
+  says `Nothing is called Swashbuckle. Similar: Swashbuckle.AspNetCore`, and so does `ref packages --package`.
+* **`ref check --forbid-package 'A,B'`:** always passed, because no package ID holds a comma. Now such a pattern is refused,
+  and a pass says what it looked at: `none of 214 packages in 4 projects matches Newtonsoft.Json`.
+* **`ref check`:** failed in every repository with more than one project. Now it reads all of them into one report. A
+  project that was never restored is named and ends it with exit code 2.
+* **A classic `.sln`:** was refused by `why`, `packages`, `assets`, `check` and `review`. Now it works wherever a `.slnx`
+  does, and a project that it lists and that doesn't exist is an error in `warnings` and `unused` too, as in a `.slnx`.
+* **Errors that led nowhere:** `restore-required` mentions `packages.config`, for which `dotnet restore` has nothing to do,
+  and a path that doesn't exist says how to ask for a package. These commands call their input `<project>`.
 
 ## 0.28.0
 

@@ -26,14 +26,14 @@ What you say before that is a guess, so call it one.
 | What changed between two builds: DLLs, packages, or folders such as what runs on a server and what was built? | `ref diff <old> <new>` (alias `dif`) |
 | What does an update of a package really change? | `ref diff <package> <old version> <new version>` |
 | Which version does this project resolve? | `ref packages <project> --package '<package>'` |
-| Why is this package here? | `ref why <package> <project>` |
+| Why is this package here, and in which projects? | `ref why <package>` in the folder of the repository, or with `<project>` behind it |
 | Which packages and version pins are unused, or set for too many projects? | `ref unused` |
 | Which packages, tools and SDKs are outdated? | `ref outdated` |
 | Which warnings are there, and who reports each: the build or Rider? | `ref warnings`, for changed files `ref warnings --files <file>...` |
 | Which `#pragma`, `NoWarn` and other suppressions can go? | `ref suppressions` |
 | Bring the files I changed into the repository's style | `ref cleanup <file>...` |
 | Which methods are dead, which DI registrations are traps? | `ref shapes <dll>...` |
-| Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check <project> --forbid-package '<glob>'` |
+| Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check --forbid-package '<glob>'`, which reads every project of the folder |
 | What is in this DLL, and does it use reflection? | `ref assembly <dll>`, `ref reflection <dll>` |
 | Which DLL did the running process load, and from where? | `ref processes`, then `ref runtime --pid <pid>` |
 | Does it work as Native AOT? | `ref aot publish <project> --rid <rid> --output <dir>` tries it; `ref aot inspect <dll>` only finds hints |
@@ -43,12 +43,14 @@ What you say before that is a guess, so call it one.
 
 - **Exit status:** 0 is a clean answer, 1 means that something you asked to forbid or find was found, 2 means that the
   check could not run. Treat 2 as no answer, also when the output lists something. Two commands read the other way:
-  `ref why` ends with 0 when it found a path and with 1 when there is none, and `ref aot publish` with 1 when the
-  publish failed. `ref diff` ends with 0 also when it found differences: then `data.isEmpty` is `false` in the `--json`
-  report.
+  `ref why` ends with 0 when it found a path and with 1 when there is none (2 when it could not read every project), and
+  `ref aot publish` with 1 when the publish failed. `ref diff` ends with 0 also when it found differences: then
+  `data.isEmpty` is `false` in the `--json` report.
 - `diff` compares what the compiled methods do, without the source. Give it two Release builds or two Debug builds: of one
   each it lists no changed method bodies, and says so.
-- `restore-required`: run `dotnet restore <project>` and ask again. `ambiguous-target`: pick one with `--framework`.
+- `restore-required` or `Not restored: A`: run `dotnet restore` with the path of that project and ask again. A folder can
+  hold projects its solution doesn't list; `ref check App.slnx …` leaves them out. `ambiguous-target`: pick one with
+  `--framework`.
 - `effects`, `shapes`, `layers` and `unused` read compiled output, so build first; an old DLL gives an old answer.
 - `--json` gives a report to parse.
 - Say what the answer covers: the DLL, project, version or time window it was about.
