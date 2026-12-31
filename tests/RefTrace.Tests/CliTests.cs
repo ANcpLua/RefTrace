@@ -275,6 +275,7 @@ public sealed class CliTests(TestContext context)
         var result = await RunAsync(command, "--json", "--plain");
         Assert.AreEqual(0, result.Exit);
         Assert.AreEqual("", result.Error);
+        Assert.Contains("Usage: ref <command>", result.Output);
         Assert.DoesNotContain("invalid-input", result.Output);
     }
 
