@@ -28,7 +28,7 @@ internal sealed record MethodBody(string Signature, string Text, bool IsGenerate
 // hold ordinals that any member above can shift.
 internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
 {
-    private const int RuntimeAsyncFlag = 0x2000;
+    internal const int RuntimeAsyncFlag = 0x2000;
     private const string LineOfCaller = "System.Runtime.CompilerServices.CallerLineNumberAttribute";
     private const string PathOfCaller = "System.Runtime.CompilerServices.CallerFilePathAttribute";
 
@@ -78,15 +78,17 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         using var stream = new MemoryStream(bytes, writable: false);
         using var pe = new PEReader(stream);
         var reader = new MethodBodyReader(pe);
-        var bodies = new Dictionary<string, MethodBody>(StringComparer.Ordinal);
+        var bodies = new List<MethodBody>();
         foreach (var handle in reader._reader.TypeDefinitions)
         {
             if (!PeMetadata.MatchesGlob(reader._names.Type(handle), typePattern) || !MetadataOwners.IsWritten(reader._reader, reader._names, handle, reader._stateMachines)) continue;
             var inGeneratedType = MetadataOwners.IsFromSourceGenerator(reader._reader, reader._names, handle);
             foreach (var method in reader._reader.GetTypeDefinition(handle).GetMethods())
-                if (reader.Describe(method, inGeneratedType) is { } body) bodies.TryAdd(body.Signature, body);
+                if (reader.Describe(method, inGeneratedType) is { } body) bodies.Add(body);
         }
-        return bodies;
+        // Two files can each have a `file class` of the same name. Which of the two comes first depends on their folders.
+        return bodies.GroupBy(static body => body.Signature, StringComparer.Ordinal).ToDictionary(static same => same.Key,
+            static same => same.First() with { Text = string.Join('\n', same.Select(static body => body.Text).Order(StringComparer.Ordinal)) }, StringComparer.Ordinal);
     }
 
     private bool Has(CustomAttributeHandleCollection attributes, string type)
@@ -119,7 +121,7 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
     {
         var method = _reader.GetMethodDefinition(handle);
         var signature = method.DecodeSignature(this, null);
-        text.Append(signature.Header.IsInstance ? "instance " : "static ").Append(signature.ReturnType).Append('(').AppendJoin(',', signature.ParameterTypes).Append(")\n");
+        text.Append(signature.Header.IsInstance ? "instance " : "static ").Append(Dispatch(method.Attributes)).Append(signature.ReturnType).Append('(').AppendJoin(',', signature.ParameterTypes).Append(")\n");
         // The pattern of a [GeneratedRegex] stands in its attribute, and the generated body only names a type.
         foreach (var attribute in method.GetCustomAttributes().Select(_reader.GetCustomAttribute))
             if (_names.Method(attribute.Constructor).Type == "System.Text.RegularExpressions.GeneratedRegexAttribute")
@@ -142,12 +144,20 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         _machineOwner = outer;
     }
 
+    // Which method a call through the base class reaches: `override` and `new virtual` can have the same body. The compiler
+    // makes each method that implements an interface virtual, final and newslot, and nobody wrote that.
+    private static string Dispatch(MethodAttributes attributes)
+        => (attributes & (MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Final | MethodAttributes.Abstract)) is var slot
+           && slot is 0 or (MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Final) ? "" : $"{slot} ";
+
     private void WriteBody(MethodBodyBlock body, StringBuilder text)
     {
         var il = body.GetILContent();
         // Debug builds are full of nop and of jumps to the next instruction. Neither does anything.
         IlOperation[] real = [.. IlReader.Decode(il.AsSpan()).Where(static o => o.Code != ILOpCode.Nop)];
         IlOperation[] kept = [.. real.Where((o, i) => o.Code is not (ILOpCode.Br or ILOpCode.Br_s) || IndexAt(real, o.Operand) != i + 1)];
+        // [SkipLocalsInit], also when it stands on the type or the module. A small method without variables never has the switch.
+        if (!body.LocalVariablesInitialized && (!body.LocalSignature.IsNil || Array.Exists(kept, static o => o.Code == ILOpCode.Localloc))) text.Append("variables not cleared\n");
         var filledIn = FilledInByCompiler(kept);
         var locals = new Dictionary<int, int>();
         for (var i = 0; i < kept.Length; i++)
@@ -243,14 +253,39 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         {
             if (operations[call].Code is not (ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj)) continue;
             var parameters = CallerParameters(MetadataTokens.EntityHandle(operations[call].Operand));
-            for (var (parameter, at) = (parameters.Length - 1, call - 1); parameter >= 0 && at >= 0; parameter--, at--)
+            for (var (parameter, at) = (parameters.Length - 1, call - 1); parameter >= 0 && at >= 0; parameter--, at = StartOfValue(operations, at) - 1)
             {
                 var isNumber = operations[at].Code is >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_i4;
-                if (!isNumber && operations[at].Code is not (ILOpCode.Ldstr or ILOpCode.Ldnull)) break;
-                if (parameters[parameter] == (isNumber ? LineOfCaller : PathOfCaller)) filledIn.Add(at);
+                if ((isNumber || operations[at].Code == ILOpCode.Ldstr) && parameters[parameter] == (isNumber ? LineOfCaller : PathOfCaller)) filledIn.Add(at);
             }
         }
         return filledIn;
+    }
+
+    // The first instruction of the value that lies on the stack behind the last one, or 0 when a jump is in between.
+    private int StartOfValue(IlOperation[] operations, int last)
+    {
+        var missing = 1;
+        for (var at = last; at >= 0; at--)
+        {
+            var code = operations[at].Code;
+            if (operations[at].Targets is not null || code is >= ILOpCode.Br_s and <= ILOpCode.Blt_un or ILOpCode.Leave or ILOpCode.Leave_s or ILOpCode.Ret or ILOpCode.Throw or ILOpCode.Rethrow or ILOpCode.Calli) return 0;
+            var (pops, pushes) = code is ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj ? CallEffect(code, MetadataTokens.EntityHandle(operations[at].Operand)) : IlReader.StackEffect(code);
+            missing += pops - pushes;
+            if (missing == 0) return at;
+        }
+        return 0;
+    }
+
+    private (int Pops, int Pushes) CallEffect(ILOpCode code, EntityHandle called)
+    {
+        if (called.Kind == HandleKind.MethodSpecification) called = _reader.GetMethodSpecification((MethodSpecificationHandle)called).Method;
+        var signature = called.Kind == HandleKind.MethodDefinition
+            ? _reader.GetMethodDefinition((MethodDefinitionHandle)called).DecodeSignature(_names, null)
+            : _reader.GetMemberReference((MemberReferenceHandle)called).DecodeMethodSignature(_names, null);
+        return code == ILOpCode.Newobj
+            ? (signature.ParameterTypes.Length, 1)
+            : (signature.ParameterTypes.Length + (signature.Header.IsInstance ? 1 : 0), signature.ReturnType == nameof(PrimitiveTypeCode.Void) ? 0 : 1);
     }
 
     // For each parameter which of the two attributes it has; empty when it has none or lies in another assembly.
@@ -347,7 +382,8 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         return $"{TypeName(member.Parent)}::{_reader.GetString(member.Name)}{Signature(member.DecodeMethodSignature(this, null))}";
     }
 
-    private static string Signature(MethodSignature<string> signature) => $"({string.Join(',', signature.ParameterTypes)}) {signature.ReturnType}";
+    private static string Signature(MethodSignature<string> signature)
+        => $"{(signature.Header.CallingConvention == SignatureCallingConvention.Default ? "" : signature.Header.CallingConvention)}({string.Join(',', signature.ParameterTypes)}) {signature.ReturnType}";
 
     private string FieldName(EntityHandle handle)
     {
@@ -419,7 +455,9 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
     public string GetByReferenceType(string elementType) => elementType + "&";
     public string GetPointerType(string elementType) => elementType + "*";
     public string GetPinnedType(string elementType) => elementType;
-    public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired) => unmodifiedType;
+    // unmanaged[Cdecl, SuppressGCTransition] stands as modifiers of the type that the function pointer returns.
+    public string GetModifiedType(string modifier, string unmodifiedType, bool isRequired)
+        => modifier.StartsWith("System.Runtime.CompilerServices.CallConv", StringComparison.Ordinal) ? $"{unmodifiedType} {modifier}" : unmodifiedType;
     public string GetGenericMethodParameter(object? genericContext, int index) => "!!" + index.ToString(CultureInfo.InvariantCulture);
     public string GetGenericTypeParameter(object? genericContext, int index) => "!" + index.ToString(CultureInfo.InvariantCulture);
     public string GetPrimitiveType(PrimitiveTypeCode typeCode) => typeCode.ToString();

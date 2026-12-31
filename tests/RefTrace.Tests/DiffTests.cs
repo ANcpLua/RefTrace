@@ -302,7 +302,7 @@ public sealed class DiffTests(TestContext context)
         using var doc = JsonDocument.Parse(result.Output);
         Assert.AreSequenceEqual(
         [
-            "analyzers/dotnet/roslyn5.0/cs/Gen.dll same", "analyzers/dotnet/roslyn5.6/cs/Gen.dll differs", "Gen.dll differs", "tools/net10.0/any/Gen.dll differs"
+            "analyzers/dotnet/roslyn5.0/cs/Gen.dll same", "analyzers/dotnet/roslyn5.6/cs/Gen.dll differs", "lib/net10.0/Gen.dll differs", "tools/net10.0/any/Gen.dll differs"
         ], ComparedAssemblies(doc));
     }
 

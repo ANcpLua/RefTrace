@@ -38,7 +38,7 @@ public static partial class CliApplication
         var type = new Option<string>("--type")
         {
             DefaultValueFactory = _ => "*",
-            Description = "Compare only the types whose metadata name matches this glob: their API, methods, attributes and effects. Use + for nested types and `N for generic arity."
+            Description = "Compare only the types whose metadata name matches this glob. Use + for nested types and `N for generic arity."
         };
         command.Arguments.Add(oldPath);
         command.Arguments.Add(newPath);
@@ -377,14 +377,13 @@ internal static class DiffRunner
         var depChanges = CompareDependencies(oldSnap.Dependencies, newSnap.Dependencies);
         var metadataChanges = ComparePackageMetadata(oldSnap, newSnap);
 
-        var oldAsmMap = oldSnap.Assemblies.ToDictionary(NameInPackage, StringComparer.OrdinalIgnoreCase);
-        var newAsmMap = newSnap.Assemblies.ToDictionary(NameInPackage, StringComparer.OrdinalIgnoreCase);
-        var addedAssemblies = newAsmMap.Keys.Except(oldAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
-        var removedAssemblies = oldAsmMap.Keys.Except(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
+        var oldAssemblies = oldSnap.Assemblies.ToDictionary(PlaceInPackage);
+        var newAssemblies = newSnap.Assemblies.ToDictionary(PlaceInPackage);
         var (assemblies, methodBodyStatus) = CompareAssemblies(
-            oldAsmMap.Keys.Intersect(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).Select(name => (name,
-                new DiffAssemblyInput(oldAsmMap[name].Bytes, $"{oldPath}!/{oldAsmMap[name].Path}", oldTime),
-                new DiffAssemblyInput(newAsmMap[name].Bytes, $"{newPath}!/{newAsmMap[name].Path}", newTime))),
+            newAssemblies.Where(entry => oldAssemblies.ContainsKey(entry.Key)).Select(entry => (Before: oldAssemblies[entry.Key], After: entry.Value))
+                .OrderBy(static pair => pair.After.Path, StringComparer.Ordinal).Select(pair => (pair.After.Path,
+                    new DiffAssemblyInput(pair.Before.Bytes, $"{oldPath}!/{pair.Before.Path}", oldTime),
+                    new DiffAssemblyInput(pair.After.Bytes, $"{newPath}!/{pair.After.Path}", newTime))),
             typePattern, notes, token);
 
         var summary = new DiffPackageSummary(
@@ -395,15 +394,18 @@ internal static class DiffRunner
             metadataChanges,
             fileChanges,
             depChanges,
-            addedAssemblies,
-            removedAssemblies);
+            OnlyIn(newAssemblies, oldAssemblies),
+            OnlyIn(oldAssemblies, newAssemblies));
         return new("package", beforeSide, afterSide, methodBodyStatus, assemblies, summary, IgnoredInput: ignoredInput, Notes: notes.ToImmutable());
+
+        static ImmutableArray<string> OnlyIn(Dictionary<(bool, string), PackageEntry> these, Dictionary<(bool, string), PackageEntry> others)
+            => [.. these.Where(entry => !others.ContainsKey(entry.Key) && DiffInspector.IsManaged(entry.Value.Bytes)).Select(static entry => entry.Value.Path).Order(StringComparer.Ordinal)];
     }
 
     // A framework folder of lib/ or ref/ holds one assembly of a name, and the two packages can differ in the folder.
     // Everywhere else the folder tells two of the same name apart, as in analyzers/dotnet/roslyn5.0/cs and roslyn5.6/cs.
-    private static string NameInPackage(PackageEntry assembly)
-        => assembly.ReferencedBy is not null || assembly.Path.Split('/') is ["lib" or "ref", _, _] ? Path.GetFileName(assembly.Path) : assembly.Path;
+    private static (bool OfFramework, string Name) PlaceInPackage(PackageEntry assembly)
+        => assembly.ReferencedBy is not null || assembly.Path.Split('/') is ["lib" or "ref", _, _] ? (true, Path.GetFileName(assembly.Path)) : (false, assembly.Path);
 
     private static DiffFileChanges CompareFiles(
         IReadOnlyDictionary<string, string> before,

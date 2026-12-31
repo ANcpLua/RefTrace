@@ -1,7 +1,9 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace RefTrace.Metadata;
@@ -30,11 +32,13 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
         "System.Runtime.CompilerServices.ExtensionMarkerAttribute",
         "System.Runtime.CompilerServices.IsClosedTypeAttribute",
         "System.Runtime.CompilerServices.IsUnmanagedAttribute",
+        "System.Runtime.CompilerServices.NullablePublicOnlyAttribute",
         "System.Runtime.CompilerServices.ParamCollectionAttribute",
         "System.Runtime.CompilerServices.PreserveBaseOverridesAttribute",
         "System.Runtime.CompilerServices.ReferenceAssemblyAttribute",
         "System.Runtime.CompilerServices.RequiresLocationAttribute",
-        "System.Runtime.Versioning.TargetFrameworkAttribute"
+        "System.Runtime.Versioning.TargetFrameworkAttribute",
+        "System.Security.UnverifiableCodeAttribute"
     };
 
     private readonly MetadataReader _reader;
@@ -55,7 +59,12 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
         using var stream = new MemoryStream(bytes, writable: false);
         using var pe = new PEReader(stream);
         var attributes = new AttributeReader(pe);
-        if (typePattern == "*") attributes.Add("assembly", attributes._reader.GetString(attributes._reader.GetAssemblyDefinition().Name), attributes._reader.GetAssemblyDefinition().GetCustomAttributes());
+        if (typePattern == "*")
+        {
+            var (assembly, module) = (attributes._reader.GetAssemblyDefinition(), attributes._reader.GetModuleDefinition());
+            attributes.Add("assembly", attributes._reader.GetString(assembly.Name), assembly.GetCustomAttributes());
+            attributes.Add("module", attributes._reader.GetString(module.Name), module.GetCustomAttributes());
+        }
         attributes.ReadTypes(typePattern);
         return attributes._found;
     }
@@ -69,12 +78,13 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
                 || MetadataOwners.IsFromSourceGenerator(_reader, _names, handle)) continue;
             var type = _reader.GetTypeDefinition(handle);
             var name = EffectMethod.WithoutFileHash(_names.Type(handle));
-            Add("type", name, type.GetCustomAttributes());
+            Add("type", name, type.GetCustomAttributes(), Switches(type));
+            ReadTypeParameters(name, type.GetGenericParameters());
             foreach (var property in type.GetProperties().Select(_reader.GetPropertyDefinition)) Add("property", $"{name}.{_reader.GetString(property.Name)}", property.GetCustomAttributes());
             foreach (var @event in type.GetEvents().Select(_reader.GetEventDefinition)) Add("event", $"{name}.{_reader.GetString(@event.Name)}", @event.GetCustomAttributes());
             // The field behind an automatic property has a name in angle brackets.
             foreach (var field in type.GetFields().Select(_reader.GetFieldDefinition).Where(f => !_reader.StringComparer.StartsWith(f.Name, "<")))
-                Add("field", $"{name}.{_reader.GetString(field.Name)}", field.GetCustomAttributes());
+                Add("field", $"{name}.{_reader.GetString(field.Name)}", field.GetCustomAttributes(), Switches(field));
             foreach (var method in type.GetMethods()) ReadMethod(method);
         }
     }
@@ -84,13 +94,75 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
         var method = _reader.GetMethodDefinition(handle);
         if (_reader.StringComparer.StartsWith(method.Name, "<") || !CallGraphBuilder.TryResolveMethodId(_reader, _names, _signatures, handle, out var id)) return;
         var name = EffectMethod.WithoutFileHash(id.FullDisplayName);
-        Add("method", name, method.GetCustomAttributes());
+        Add("method", name, method.GetCustomAttributes(), Switches(method));
+        ReadTypeParameters(name, method.GetGenericParameters());
         foreach (var parameter in method.GetParameters().Select(_reader.GetParameter))
-            Add("parameter", $"{name} {(parameter.SequenceNumber == 0 ? "return" : _reader.GetString(parameter.Name))}", parameter.GetCustomAttributes());
+            Add("parameter", $"{name} {(parameter.SequenceNumber == 0 ? "return" : _reader.GetString(parameter.Name))}", parameter.GetCustomAttributes(),
+                Switches(parameter, method.Attributes.HasFlag(MethodAttributes.PinvokeImpl)));
     }
 
-    private void Add(string kind, string name, CustomAttributeHandleCollection attributes)
-        => _found.TryAdd(new(kind, name), [.. attributes.Select(_reader.GetCustomAttribute).Select(Describe).OfType<AttributeText>()]);
+    private void ReadTypeParameters(string owner, GenericParameterHandleCollection parameters)
+    {
+        foreach (var parameter in parameters.Select(_reader.GetGenericParameter))
+            Add("type parameter", $"{owner} {_reader.GetString(parameter.Name)}", parameter.GetCustomAttributes());
+    }
+
+    // Two files can each have a `file class` of the same name; their attributes are compared together.
+    private void Add(string kind, string name, CustomAttributeHandleCollection attributes, params IEnumerable<AttributeText> switches)
+    {
+        var target = new AttributeTarget(kind, name);
+        _found[target] = [.. _found.GetValueOrDefault(target, []), .. attributes.Select(_reader.GetCustomAttribute).Select(Describe).OfType<AttributeText>(), .. switches];
+    }
+
+    // --- Attributes that the compiler turns into flags and tables ------------------------------------------------
+
+    private IEnumerable<AttributeText> Switches(TypeDefinition type)
+    {
+        var isStruct = !type.BaseType.IsNil && _names.Type(type.BaseType) == "System.ValueType";
+        var (kind, characters, layout) = (type.Attributes & TypeAttributes.LayoutMask, type.Attributes & TypeAttributes.StringFormatMask, type.GetLayout());
+        // Without the attribute a struct is sequential and a class automatic, and a struct without fields gets one byte.
+        var isEmpty = isStruct && layout.Size == 1 && type.GetFields().All(f => _reader.GetFieldDefinition(f).Attributes.HasFlag(FieldAttributes.Static));
+        if (kind != (isStruct ? TypeAttributes.SequentialLayout : TypeAttributes.AutoLayout) || characters != TypeAttributes.AnsiClass || layout.PackingSize != 0 || (layout.Size != 0 && !isEmpty))
+        {
+            yield return Switch("StructLayout", string.Join(", ", new[]
+            {
+                kind switch { TypeAttributes.AutoLayout => "Auto", TypeAttributes.SequentialLayout => "Sequential", TypeAttributes.ExplicitLayout => "Explicit", _ => kind.ToString() },
+                layout.PackingSize == 0 ? null : $"Pack = {layout.PackingSize}", layout.Size == 0 || isEmpty ? null : $"Size = {layout.Size}",
+                characters switch { TypeAttributes.AnsiClass => null, TypeAttributes.UnicodeClass => "CharSet = Unicode", _ => "CharSet = Auto" }
+            }.OfType<string>()));
+        }
+        if (((int)type.Attributes & 0x2000) != 0) yield return Switch("Serializable");
+        if (type.Attributes.HasFlag(TypeAttributes.Import)) yield return Switch("ComImport");
+    }
+
+    private IEnumerable<AttributeText> Switches(FieldDefinition field)
+    {
+        if (field.GetOffset() >= 0) yield return Switch("FieldOffset", field.GetOffset().ToString(CultureInfo.InvariantCulture));
+        if (((int)field.Attributes & 0x80) != 0) yield return Switch("NonSerialized");
+        if (!field.GetMarshallingDescriptor().IsNil) yield return Marshalled(field.GetMarshallingDescriptor());
+    }
+
+    // runtime-async=on sets its flag on every async method, and MethodBodyReader says so.
+    private static IEnumerable<AttributeText> Switches(MethodDefinition method)
+        => (method.ImplAttributes & ~(MethodImplAttributes.CodeTypeMask | (MethodImplAttributes)MethodBodyReader.RuntimeAsyncFlag)) is var switches and not 0 ? [Switch("MethodImpl", switches.ToString())] : [];
+
+    private IEnumerable<AttributeText> Switches(Parameter parameter, bool isNative)
+    {
+        if (!parameter.GetMarshallingDescriptor().IsNil) yield return Marshalled(parameter.GetMarshallingDescriptor());
+        // `in` and `out` set the same switches, and only a call into native code copies by them.
+        if (isNative && parameter.Attributes.HasFlag(ParameterAttributes.In)) yield return Switch("In");
+        if (isNative && parameter.Attributes.HasFlag(ParameterAttributes.Out)) yield return Switch("Out");
+    }
+
+    private AttributeText Marshalled(BlobHandle descriptor)
+    {
+        var bytes = _reader.GetBlobBytes(descriptor);
+        return Switch("MarshalAs", $"{(UnmanagedType)bytes[0]}{(bytes.Length == 1 ? "" : ", 0x" + Convert.ToHexStringLower(bytes, 1, bytes.Length - 1))}");
+    }
+
+    private static AttributeText Switch(string name, string arguments = "") => new(name, arguments.Length == 0 ? $"[{name}]" : $"[{name}({arguments})]");
+
+    // --- Attributes that stay attributes -------------------------------------------------------------------------
 
     private AttributeText? Describe(CustomAttribute attribute)
     {
@@ -121,7 +193,7 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
                 }
                 texts.Add(Text(value.FixedArguments[i]));
             }
-            texts.AddRange(value.NamedArguments.Select(a => $"{a.Name} = {Text(new(a.Type, a.Value))}"));
+            texts.AddRange(value.NamedArguments.OrderBy(static a => a.Name, StringComparer.Ordinal).Select(a => $"{a.Name} = {Text(new(a.Type, a.Value))}"));
             return string.Join(", ", texts);
         }
         catch (BadImageFormatException)

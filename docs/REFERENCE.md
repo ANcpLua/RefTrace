@@ -975,16 +975,18 @@ does not establish AOT compatibility.
   same path, so an analyzer that lies in the folders of three Roslyn versions is compared three times. Native DLLs and
   satellite assemblies are compared by the hash of the file alone, and an assembly that can't be read is named in a
   note. In a directory `git diff --no-index` compares the other files, and it lists each DLL that was built again as a
-  binary file that differs, also when nothing in it changed. `--type` limits the API, the methods, the attributes and the effects, not the shapes and
-  layers.
+  binary file that differs, also when nothing in it changed. With `--type` only the
+  matching types are compared, and the layers, which are about namespaces, are left out.
 * **Method bodies in `ref diff`:** A method is changed when its compiled body does something else, and a rebuild of the
   same source changes nothing. `MethodBodies.cs` writes each body as text: names and values in place of tokens, the long
   form of each opcode, jumps as distances, local variables in the order of their first use. A lambda, a local function,
   the state machine of an async method or iterator and what an iterator does in a `finally` block belong to the method
   they are written in, because their own names hold ordinals that any member above can shift. So a renamed local
   variable, a comment, members in another order, another folder or another version give no difference, and a changed
-  `const` names every method that uses it. The line and the path that the compiler fills in for `[CallerLineNumber]`
-  and `[CallerFilePath]` don't count when the called method lies in the same assembly. The attribute of a method in
+  `const` names every method that uses it. A renamed range variable of a query (`let`, a second `from`) does count,
+  because its name is the name of a property. `override` that became `new virtual`, `[SkipLocalsInit]` and another
+  calling convention of a function pointer count as well. The line and the path that the compiler fills in for
+  `[CallerLineNumber]` and `[CallerFilePath]` don't count when the called method lies in the same assembly. The attribute of a method in
   another assembly can't be seen from here, so there a moved line does count. A member that is `[CompilerGenerated]` in
   both builds is not listed: a record with one more field shows its two constructors, not its `Equals`. A changed method
   of a type with `[GeneratedCode]` is counted in a note, and the effects of such a type are left out.
@@ -994,14 +996,16 @@ does not establish AOT compatibility.
   in a note as well. Another version of the compiler can write other IL for the same source, and the report can't tell.
   Checked on 2026-12-31 on three pairs of `ANcpLua.Ward` packages (1.0.1 to 1.0.4): the 18 types it named are those of
   the 18 files that git shows as changed.
-* **Attributes in `ref diff`:** `attributeChanges` says which attribute the assembly, a type, a member or a parameter
-  lost, gained or has with another value, for what both builds hold: a removed `[Authorize]` changes no method body.
-  Attributes that stand for a keyword or tell of the compiler's own work (`[Nullable]`, `[IsReadOnly]`,
-  `[AsyncStateMachine]`, `[Debugger…]`, `[GeneratedCode]`) are left out, and one that RefTrace doesn't know is shown.
-  The version, the framework and the configuration of the assembly stand at the head of the report instead. The place in
-  the source that `[TestMethod]` and `[Fact]` take as a path and a line, and the version in the assembly name of a
-  `typeof`, don't count. An enum from another assembly shows its number. With `--type` the attributes of the assembly
-  itself are left out.
+* **Attributes in `ref diff`:** `attributeChanges` says which attribute the assembly, the module, a type, a member, a
+  parameter or a type parameter lost, gained or has with another value, for what both builds hold: a removed
+  `[Authorize]` changes no method body. `[MethodImpl]`, `[StructLayout]`, `[FieldOffset]`, `[MarshalAs]` and
+  `[Serializable]` are read from the flags and tables that the compiler makes of them. Attributes that stand for a
+  keyword or tell of the compiler's own work (`[Nullable]`, `[IsReadOnly]`, `[AsyncStateMachine]`, `[Debugger…]`,
+  `[GeneratedCode]`) are left out, and one that RefTrace doesn't know is shown. The version, the framework and the
+  configuration of the assembly stand at the head of the report instead. The order of attributes and of named arguments,
+  the place in the source that `[TestMethod]` and `[Fact]` take as a path and a line, and the version in the assembly
+  name of a `typeof` don't count. An enum from another assembly shows its number. With `--type` the attributes of the
+  assembly and the module are left out.
 * **Missing nodes:** NuGet may retain a dependency constraint for a library excluded from
   a consuming project's target. Such nodes are marked `unresolved`, never silently presented
   as resolved packages. A policy matching one is inconclusive (exit 2). Unmatched unresolved

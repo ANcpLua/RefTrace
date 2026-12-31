@@ -105,8 +105,9 @@ public static class DiffInspector
             newReport.InformationalVersion, newReport.IsReferenceAssembly, newReport.Types);
         var apiChanges = ApiComparison.Compare([oldPkgAsm], [newPkgAsm]);
         var effectChanges = CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
-        var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
-        var layerChanges = CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
+        var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
+        // A layer is about namespaces, so it says nothing about the types that were asked for.
+        var layerChanges = typePattern == "*" ? CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath) : [];
 
         var methods = CompareMethods(before.Bytes, after.Bytes, typePattern, MethodBodyStatus(beforeSide, afterSide) == NormalizedIlStatus);
         return new(
@@ -237,11 +238,10 @@ public static class DiffInspector
         {
             var hasBefore = beforeMap.TryGetValue(key, out var before);
             var hasAfter = afterMap.TryGetValue(key, out var after);
-            var oldCats = hasBefore ? CategoriesOf(before!) : new HashSet<string>(StringComparer.Ordinal);
-            var newCats = hasAfter ? CategoriesOf(after!) : new HashSet<string>(StringComparer.Ordinal);
+            var (oldCats, newCats) = (before.Categories ?? [], after.Categories ?? []);
             var gained = newCats.Except(oldCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
             var lost = oldCats.Except(newCats, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
-            var sample = hasAfter ? after! : before!;
+            var sample = hasAfter ? after.Method : before.Method;
             if ((gained.IsEmpty && lost.IsEmpty) || generated.Contains(sample.Type) || !PeMetadata.MatchesGlob(sample.Type, typePattern)) continue;
             var change = !hasBefore ? "added" : !hasAfter ? "removed" : "changed";
             changes.Add(new(sample.Assembly, sample.Type, sample.Method, sample.Signature, change, gained, lost));
@@ -258,32 +258,23 @@ public static class DiffInspector
         return [.. reader.TypeDefinitions.Where(type => MetadataOwners.IsFromSourceGenerator(reader, names, type)).Select(type => names.Type(type))];
     }
 
-    private static Dictionary<string, MethodEffectSummary> IndexEffects(IReadOnlyList<MethodEffectSummary> methods)
-    {
-        var map = new Dictionary<string, MethodEffectSummary>(StringComparer.Ordinal);
-        foreach (var method in methods)
-            map.TryAdd(EffectMethod.WithoutFileHash($"{method.Assembly}|{method.Signature}"), method);
-        return map;
-    }
-
-    private static HashSet<string> CategoriesOf(MethodEffectSummary summary)
-    {
-        var set = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var category in summary.DirectCategories) set.Add(category);
-        foreach (var category in summary.TransitiveCategories) set.Add(category);
-        return set;
-    }
+    // Two files can each have a `file class` of the same name; their methods count together.
+    private static Dictionary<string, (MethodEffectSummary Method, HashSet<string> Categories)> IndexEffects(IReadOnlyList<MethodEffectSummary> methods)
+        => methods.GroupBy(static method => EffectMethod.WithoutFileHash($"{method.Assembly}|{method.Signature}"), StringComparer.Ordinal)
+            .ToDictionary(static same => same.Key,
+                static same => (same.First(), same.SelectMany(static method => method.DirectCategories.Concat(method.TransitiveCategories)).ToHashSet(StringComparer.Ordinal)), StringComparer.Ordinal);
 
     private static Ward.EquatableArray<DiffItemChange> CompareShapes(
         byte[] oldBytes,
         string oldPath,
         byte[] newBytes,
-        string newPath)
+        string newPath,
+        string typePattern)
     {
         using var oldStream = new MemoryStream(oldBytes, writable: false);
         using var newStream = new MemoryStream(newBytes, writable: false);
-        var before = ShapesInspector.Read([(oldStream, oldPath)]);
-        var after = ShapesInspector.Read([(newStream, newPath)]);
+        var before = ShapesInspector.Read([(oldStream, oldPath)], typeFilter: typePattern);
+        var after = ShapesInspector.Read([(newStream, newPath)], typeFilter: typePattern);
 
         var changes = ImmutableArray.CreateBuilder<DiffItemChange>();
         DiffSets(changes, "unreachable",
