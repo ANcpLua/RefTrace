@@ -12,7 +12,8 @@ internal static class TerminalRenderer
     public static void Render(string kind, object data, TextWriter writer, bool modules = false)
     {
         var console = Create(writer);
-        console.Write(new Rule($"[bold cyan]REFTRACE[/] [dim]· {Markup.Escape(kind.ToUpperInvariant())}[/]").LeftJustified());
+        if (console.Profile.Out.IsTerminal) console.Write(new Rule($"[bold cyan]REFTRACE[/] [dim]· {Markup.Escape(kind.ToUpperInvariant())}[/]").LeftJustified());
+        else console.WriteLine("REFTRACE · " + kind.ToUpperInvariant());
         switch (data)
         {
             case PackageReleaseReport releases:
@@ -228,15 +229,16 @@ internal static class TerminalRenderer
 
     private static IAnsiConsole Create(TextWriter writer)
     {
-        var terminal = ReferenceEquals(writer, Console.Out) && !Console.IsOutputRedirected
-            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
+        var output = new AnsiConsoleOutput(writer);
+        var color = output.IsTerminal && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
         var console = AnsiConsole.Create(new AnsiConsoleSettings
         {
-            Out = new AnsiConsoleOutput(writer), Ansi = terminal ? AnsiSupport.Detect : AnsiSupport.No,
-            ColorSystem = terminal ? ColorSystemSupport.Detect : ColorSystemSupport.NoColors,
+            Out = output, Ansi = color ? AnsiSupport.Detect : AnsiSupport.No,
+            ColorSystem = color ? ColorSystemSupport.Detect : ColorSystemSupport.NoColors,
             Interactive = InteractionSupport.No
         });
-        if (!terminal) console.Profile.Width = 110;
+        // A pipe has no width. A break in the middle of a name or a path would hide it from grep.
+        if (!output.IsTerminal) console.Profile.Width = int.MaxValue;
         return console;
     }
 
@@ -281,7 +283,7 @@ internal static class TerminalRenderer
         Evidence(console, report.SourcePath, $"Static IL · {report.MethodBodiesScanned} method bodies · {report.Findings.Count} review points");
         var findings = Table("Caller / IL", "Target", "Category");
         foreach (var finding in report.Findings.Take(40))
-            findings.AddRow(Text($"{finding.Caller}\nIL_{finding.IlOffset:x4}" + (finding.DeclaredMethod is null ? "" : $"\ndeclared method {finding.DeclaredMethod}")),
+            findings.AddRow(Text($"{finding.Caller} IL_{finding.IlOffset:x4}" + (finding.DeclaredMethod is null ? "" : $", declared method {finding.DeclaredMethod}")),
                 Text($"{finding.TargetType}.{finding.TargetMember}"), Text(finding.Category));
         if (report.Findings.Count != 0) console.Write(findings);
         if (report.Findings.Count > 40) Note(console, "Showing the first 40 findings; use --json for all findings.");
@@ -383,7 +385,7 @@ internal static class TerminalRenderer
         {
             var table = Table("Caller / IL", "Gate", "Key");
             foreach (var gate in report.Gates.Take(40))
-                table.AddRow(Text($"{gate.Caller}\nIL_{gate.IlOffset:x4}"),
+                table.AddRow(Text($"{gate.Caller} IL_{gate.IlOffset:x4}"),
                     Text($"{gate.GateType}.{gate.GateMethod}"), Text(gate.Key));
             console.Write(table);
             if (report.Gates.Count > 40)

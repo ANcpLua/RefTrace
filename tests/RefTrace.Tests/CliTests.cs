@@ -398,6 +398,35 @@ public sealed class CliTests(TestContext context)
         Assert.AreEqual("error", json.RootElement.GetProperty("kind").GetString());
     }
 
+    // grep and agents read a pipe line by line: a name that is broken there is not found.
+    [TestMethod]
+    [DataRow("packages")]
+    [DataRow("assets")]
+    [DataRow("check", "--forbid-package", "Long.*")]
+    public async Task OutputThatIsNoTerminal_IsNotBrokenAtAWidth(params string[] command)
+    {
+        var name = "Long." + new string('x', 150);
+        var path = Path.Combine(context.TestTempDirectory!, name);
+        await File.WriteAllTextAsync(path, Fixtures.Assets.Replace("Beta", name, StringComparison.Ordinal), context.CancellationToken);
+
+        var result = await RunAsync([command[0], path, .. command[1..]]);
+
+        var lines = result.Output.ReplaceLineEndings("\n").Split('\n');
+        Assert.ContainsSingle(line => line.Contains(name, StringComparison.Ordinal) && line.Contains("3.0.0", StringComparison.Ordinal), lines);
+        Assert.Contains(path, lines);
+        Assert.AreEqual("REFTRACE · " + command[0].ToUpperInvariant(), lines[0]);
+    }
+
+    [TestMethod]
+    [DataRow("declared method RefTrace.Tests.ReflectionSamples.IteratorWithFinally", "System.Type.GetType", "reflection")]
+    [DataRow(" IL_", "cli-enable-banked-quota-resets", "shapes", "--gate-call", "RefTrace.ShapeFixtures.GateFlags.IsEnabled")]
+    public async Task OutputThatIsNoTerminal_HasATablesRowOnOneLine(string caller, string target, params string[] command)
+    {
+        var result = await RunAsync([command[0], typeof(ReflectionSamples).Assembly.Location, .. command[1..]]);
+
+        Assert.ContainsSingle(line => line.Contains(caller, StringComparison.Ordinal) && line.Contains(target, StringComparison.Ordinal), result.Output.Split('\n'));
+    }
+
     [TestMethod]
     public async Task Runtime_InvalidPidAndDuration_ProduceJsonErrors()
     {

@@ -18,6 +18,8 @@
 * **`ref unused`:** makes all `transitive-bloat` findings (`telemetry`, `fakes`, `os-specific`, `older-tfm`) advisory (`fails: false`) so clean solutions pass without false gate failures (pointing to `ref check --forbid-package` when a team wants to forbid a package), recommends `<PrunePackageReference Include="Microsoft.Testing.Extensions.Telemetry" ... />` only for `Microsoft.Testing.Extensions.Telemetry`, collapses advisory transitive bloat to one summary line in default text (`--json` keeps all rows and `whyPath`), and detects sibling `Debug`/`Release` outputs in both directions and in `<UseArtifactsOutput>true</UseArtifactsOutput>` multi-TFM folders (`debug_<tfm>` / `release_<tfm>`) for `build-required` hints.
 * **`ref warnings --files` and `ref cleanup`:** resolve relative file paths against the current directory first and fall back to the solution folder, and reject directories with `invalid-argument` (`is a directory, not a file`) instead of `file-not-found`.
 * **`ref warnings` and `ref suppressions`:** show SDK roll-forward directly in the `dotnet build` header line as `SDK <selected> (<global.json> pins <pinned>)` instead of contradicting `pinned by <global.json>` with a duplicate note, and include `pinnedSdkVersion` in `ref suppressions --json`.
+* **Output into a pipe or a file:** was broken at 110 characters, in the middle of names and paths, so `grep` missed
+  them. Now each name, path and table row stays on one line. In a terminal, errors and `NO_COLOR` output fit its width.
 
 ## 0.28.0
 

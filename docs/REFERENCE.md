@@ -64,7 +64,8 @@ ref unused --gate -c Release --json
 ```
 
 The default terminal view uses Spectre.Console tables, trees and status panels. ANSI is
-disabled for redirected output and `NO_COLOR`; `--plain` gives compact unstyled text.
+disabled for redirected output and `NO_COLOR`. A terminal's width breaks long lines; a pipe or a file
+has no width, so there each name, path and table row stays on one line. `--plain` gives compact unstyled text.
 Add `--json` to any command for structured output; it contains no presentation markup.
 `--plain` and `--json` are mutually exclusive. Quote wildcard patterns so the shell
 passes them to RefTrace. Package/project library IDs match case-insensitively; recorded
