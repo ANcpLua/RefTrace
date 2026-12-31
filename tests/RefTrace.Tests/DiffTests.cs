@@ -105,6 +105,8 @@ public sealed class DiffTests(TestContext context)
     [DataRow("Ns.Type.M(System.Collections.Generic.Dictionary<System.String, System.Int32>)", "Ns.Type.M(Dictionary<String, Int32>)")]
     [DataRow("Ns.Type.M(System.Collections.Generic.IReadOnlyList`1)", "Ns.Type.M(IReadOnlyList`1)")]
     [DataRow("Ns.Type.M()", "Ns.Type.M()")]
+    [DataRow("Ns.Type.M(<1>:!!0,System.Int32)", "Ns.Type.M`1(!!0,Int32)")]
+    [DataRow("Ns.Type.M(<2>:)", "Ns.Type.M`2()")]
     public void ShortenParameters_StripsParameterNamespacesOnly(string input, string expected)
         => Assert.AreEqual(expected, DiffText.ShortenParameters(input));
 
@@ -360,6 +362,7 @@ public sealed class DiffTests(TestContext context)
         Assert.Contains("method + Ns.T.M(New.Order)", text);
         Assert.Contains("method - Ns.T.M(Old.Order)", text);
         Assert.Contains("method + Ns.T.N(Int32)", text);
+        Assert.Contains("Assembly A: 3 methods", text);
     }
 
     [TestMethod]

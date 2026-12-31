@@ -548,7 +548,7 @@ internal static partial class DiffText
         foreach (var asm in report.Assemblies.Where(static asm => !asm.IdenticalBytes))
         {
             var shorten = ShortenerFor(asm);
-            lines.Add($"Assembly {asm.Name}: {(asm.IsEmpty ? "no reported differences" : "differences found")}");
+            lines.Add($"Assembly {asm.Name}: {Summary(asm)}");
             foreach (var api in asm.ApiChanges)
             {
                 lines.Add($"  api {api.Change} {api.Name}");
@@ -578,6 +578,16 @@ internal static partial class DiffText
         return string.Join(Environment.NewLine, lines);
     }
 
+    private static string Summary(DiffAssemblyResult asm)
+    {
+        (int Count, string What)[] parts =
+        [
+            (asm.ApiChanges.Length, "API type"), (asm.AddedMethods.Length + asm.RemovedMethods.Length + asm.ChangedMethods.Length, "method"),
+            (asm.AttributeChanges.Length, "attribute"), (asm.EffectChanges.Length, "effect"), (asm.ShapeChanges.Length, "shape"), (asm.LayerChanges.Length, "layer")
+        ];
+        return asm.IsEmpty ? "no reported differences" : string.Join(", ", parts.Where(static part => part.Count > 0).Select(static part => $"{part.Count} {part.What}{(part.Count == 1 ? "" : "s")}"));
+    }
+
     // Where two names would read the same without the namespaces, as for a parameter type that moved to another one,
     // both keep them.
     private static Func<string, string> ShortenerFor(DiffAssemblyResult asm)
@@ -598,8 +608,9 @@ internal static partial class DiffText
         var open = signature.IndexOf('(');
         var close = signature.LastIndexOf(')');
         if (open < 0 || close <= open + 1) return signature;
-        var shortened = NamespacePrefix().Replace(signature[(open + 1)..close], "");
-        return signature[..(open + 1)] + shortened + signature[close..];
+        var parameters = NamespacePrefix().Replace(signature[(open + 1)..close], "");
+        // A generic method is written as M(<1>:!!0), and here as a generic type is: M`1(!!0).
+        return parameters is ['<', var arity, '>', ':', .. var rest] ? $"{signature[..open]}`{arity}({rest}{signature[close..]}" : signature[..(open + 1)] + parameters + signature[close..];
     }
 
     [GeneratedRegex(@"\b(?:[A-Za-z_][A-Za-z0-9_]*\.)+(?=[A-Za-z_][A-Za-z0-9_`]*)", RegexOptions.CultureInvariant, 1000)]
