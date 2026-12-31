@@ -1129,8 +1129,9 @@ does not establish AOT compatibility.
   the observer's Spectre.Console/diagnostics dependencies into that process.
 * **SDK files:** `sdk` locates the SDK selected in the supplied project/directory context
   using `dotnet --version` and `dotnet --list-sdks`, or reads an explicit SDK installation
-  directory. It reports known native CLI
-  payload files and the bundled Roslyn compiler's assembly/informational version.
+  directory. It says why `dotnet` takes this one (`notes` in `--json`): what the `global.json` it found asks for,
+  or that there is none and the newest installed SDK is taken. An explicit directory has no such line. It reports
+  known native CLI payload files and the bundled Roslyn compiler's assembly/informational version.
   Presence does not prove activation for a particular invocation or Rider's toolset choice.
 * **Artifact limits:** neither static artifact proves dynamic loads, the SDK that performed
   a historical build, the runtime binding of every reference, or the target of dynamically

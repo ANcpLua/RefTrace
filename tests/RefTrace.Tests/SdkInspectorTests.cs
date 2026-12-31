@@ -6,7 +6,7 @@ namespace RefTrace.Tests;
 public sealed class SdkInspectorTests(TestContext context)
 {
     [TestMethod]
-    public void Read_ReportsPayloadPresenceWithoutClaimingActivation()
+    public void Read_ReportsPayloadPresence()
     {
         var path = Path.Combine(context.TestTempDirectory!, "11.0.100-test");
         Directory.CreateDirectory(Path.Combine(path, "Sdks"));
@@ -17,7 +17,6 @@ public sealed class SdkInspectorTests(TestContext context)
         Assert.HasCount(1, report.NativeCliPayloads);
         Assert.AreEqual("11.0.100-test", report.DirectoryVersion);
         Assert.IsNull(report.RoslynAssemblyVersion);
-        Assert.IsTrue(report.Notes.Any(n => n.Contains("does not prove", StringComparison.Ordinal)));
     }
 
     [TestMethod]

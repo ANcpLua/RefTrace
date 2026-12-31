@@ -26,6 +26,8 @@
 * **`ref processes`:** showed several rows that said only `dotnet`. Now it names the app, as in `dotnet Shop`
   (`entryAssembly` in `--json`), and leaves out a program that only has the number of a killed .NET process. The column
   that said the same in every row is gone.
+* **`ref sdk`:** said which SDK a folder selects and not why. Now one line names the `global.json` and what it asks for,
+  or says that there is none. It replaces three general remarks, in `notes` of `--json` too.
 
 ## 0.28.0
 

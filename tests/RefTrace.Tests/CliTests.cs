@@ -437,6 +437,46 @@ public sealed class CliTests(TestContext context)
         Assert.Contains("--seconds", json.RootElement.GetProperty("data").GetProperty("message").GetString()!);
     }
 
+    // dotnet ignores a global.json that it can't read.
+    [TestMethod]
+    [DataRow("""{"sdk":{"version":"11.0.100","rollForward":"latestMajor"}}""", "asks for 11.0.100, rollForward latestMajor.")]
+    [DataRow("""{"sdk":{"version":"11.0.100","rollForward":"latestMajor"}}""", "asks for 11.0.100, rollForward latestMajor.", "--plain")]
+    [DataRow("""{"test":{"runner":"Microsoft.Testing.Platform"}}""", "names no SDK version: dotnet takes the newest installed SDK.")]
+    [DataRow("""{"sdk":{"version":"11.0.100",""", "names no SDK version: dotnet takes the newest installed SDK.")]
+    public async Task Sdk_SaysWhatTheGlobalJsonAboveTheFolderAsksFor(string globalJson, string reason, params string[] options)
+    {
+        var path = Path.Combine(context.TestTempDirectory!, "global.json");
+        await File.WriteAllTextAsync(path, globalJson, context.CancellationToken);
+        var folder = Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "src")).FullName;
+
+        var result = await RunAsync(["sdk", folder, .. options]);
+
+        Assert.Contains($"{path} {reason}", result.Output.ReplaceLineEndings("\n").Split('\n'));
+    }
+
+    [TestMethod]
+    public async Task Sdk_OfAFolderWithoutAGlobalJson_SaysSoAndNothingElse()
+    {
+        var result = await RunAsync("sdk", Path.GetPathRoot(AppContext.BaseDirectory)!, "--json");
+
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreSequenceEqual(["No global.json here or above: dotnet takes the newest installed SDK."],
+            json.RootElement.GetProperty("data").GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
+    }
+
+    [TestMethod]
+    public async Task Sdk_ThatWasNamedItself_NeedsNoReason()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "11.0.100-named")).FullName;
+        Directory.CreateDirectory(Path.Combine(folder, "Sdks"));
+        await File.WriteAllTextAsync(Path.Combine(folder, "dotnet.dll"), "fixture", context.CancellationToken);
+
+        var result = await RunAsync("sdk", folder, "--json");
+
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreEqual(0, json.RootElement.GetProperty("data").GetProperty("notes").GetArrayLength());
+    }
+
     [TestMethod]
     [DataRow("dotnet", "Shop", "dotnet Shop")]
     [DataRow("Shop", "Shop", "Shop")]

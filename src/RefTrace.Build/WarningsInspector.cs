@@ -109,7 +109,7 @@ public static partial class WarningsInspector
             throw new InspectionException("tool-not-pinned",
                 $"--gate needs the jb version in the repository: no tool manifest dotnet reads for this folder pins {InspectCodeNotes.ToolPackage}. "
                 + $"Add it with `dotnet new tool-manifest` and `dotnet tool install {InspectCodeNotes.ToolPackage}`.", root);
-        var (globalJson, pinnedSdk) = SolutionFolder.GlobalJson(root);
+        var (globalJson, pinnedSdk, _) = SolutionFolder.GlobalJson(root);
 
         // Rider reads packages, source generators and generated code from the solution's own bin and obj, and a
         // build can read them too (a fixture project that references the solution's outputs, for one). A fresh

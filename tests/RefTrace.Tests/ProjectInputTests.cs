@@ -347,9 +347,9 @@ public sealed class ProjectInputTests(TestContext context)
     [TestMethod]
     public async Task ResolveSdk_UsesSelectedSdkAndAcceptsExplicitSdkDirectory()
     {
-        var result = await ProjectInputs.ResolveSdkAsync(Root, context.CancellationToken);
+        var (result, _) = await ProjectInputs.ResolveSdkAsync(Root, context.CancellationToken);
         Assert.IsTrue(File.Exists(Path.Combine(result, "dotnet.dll")));
         Assert.IsTrue(Directory.Exists(Path.Combine(result, "Sdks")));
-        Assert.AreEqual(result, await ProjectInputs.ResolveSdkAsync(result, context.CancellationToken));
+        Assert.AreEqual((result, null), await ProjectInputs.ResolveSdkAsync(result, context.CancellationToken));
     }
 }

@@ -37,7 +37,7 @@ What you say before that is a guess, so call it one.
 | What is in this DLL, and does it use reflection? | `ref assembly <dll>`, `ref reflection <dll>` |
 | Which DLL did the running process load, and from where? | `ref processes`, then `ref runtime --pid <pid>` |
 | Does it work as Native AOT? | `ref aot publish <project> --rid <rid> --output <dir>` tries it; `ref aot inspect <dll>` only finds hints |
-| Which SDK does this folder select? | `ref sdk` |
+| Which SDK does this folder select, and why? | `ref sdk` |
 
 ## Reading an answer
 

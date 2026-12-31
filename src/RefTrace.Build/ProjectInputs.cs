@@ -83,12 +83,13 @@ public static class ProjectInputs
         return new(project, assets, properties.TryGetProperty("NETCoreSdkVersion", out var sdk) ? sdk.GetString() : null);
     }
 
-    public static async Task<string> ResolveSdkAsync(string input, CancellationToken cancellationToken = default)
+    // Reason says why dotnet takes this SDK here; an SDK directory that was named itself has none.
+    public static async Task<(string Directory, string? Reason)> ResolveSdkAsync(string input, CancellationToken cancellationToken = default)
     {
         var path = Path.GetFullPath(input);
         var directory = File.Exists(path) ? Path.GetDirectoryName(path) : path;
         if (!Directory.Exists(directory)) throw new InspectionException("directory-not-found", "SDK selection directory does not exist.", directory);
-        if (File.Exists(Path.Combine(directory, "dotnet.dll")) && Directory.Exists(Path.Combine(directory, "Sdks"))) return directory;
+        if (File.Exists(Path.Combine(directory, "dotnet.dll")) && Directory.Exists(Path.Combine(directory, "Sdks"))) return (directory, null);
         var version = await ProcessCapture.RunAsync("dotnet", ["--version"], directory, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
         if (version.ExitCode != 0) throw new InspectionException("sdk-unavailable", CombineOutput(version), directory);
         var installed = await ProcessCapture.RunAsync("dotnet", ["--list-sdks"], directory, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
@@ -97,7 +98,11 @@ public static class ProjectInputs
         if (installed.ExitCode != 0 || entries.Length == 0) throw new InspectionException("sdk-unavailable", "The selected SDK could not be located in dotnet --list-sdks.", directory);
         if (entries.Length != 1) throw new InspectionException("ambiguous-sdk", "More than one installation matches the selected SDK. Supply its directory explicitly.", directory, entries);
         var entry = entries[0];
-        return Path.Combine(entry[prefix.Length..^1], version.Output.Trim());
+        var (globalJson, asked, policy) = SolutionFolder.GlobalJson(directory);
+        var reason = globalJson is null ? "No global.json here or above: dotnet takes the newest installed SDK."
+            : Path.GetFullPath(globalJson, directory) + (asked is null ? " names no SDK version: dotnet takes the newest installed SDK."
+                : $" asks for {asked}{(policy is null ? "" : ", rollForward " + policy)}.");
+        return (Path.Combine(entry[prefix.Length..^1], version.Output.Trim()), reason);
     }
 
     private static IReadOnlyList<string> ReadSolution(string path)

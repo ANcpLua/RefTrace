@@ -199,13 +199,15 @@ public static partial class CliApplication
         aot.Subcommands.Add(publish);
         root.Subcommands.Add(aot);
 
-        var sdk = new Command("sdk", "Inspect an installed SDK.");
+        var sdk = new Command("sdk", "Show which SDK a folder selects, and why.");
         var sdkDirectory = new Argument<string>("input") { Description = "Project, working directory, or explicit SDK directory (default: current directory).", Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => "." };
         sdk.Arguments.Add(sdkDirectory);
         sdk.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "sdk", async () =>
         {
-            var report = SdkInspector.Read(await ProjectInputs.ResolveSdkAsync(parse.GetValue(sdkDirectory)!, token).ConfigureAwait(false));
-            return (report, 0, $"SDK: {report.SdkDirectory}{Environment.NewLine}Native CLI payload: {report.NativeCliPayloadPresent}{Environment.NewLine}Roslyn: {report.RoslynInformationalVersion}");
+            var (directory, reason) = await ProjectInputs.ResolveSdkAsync(parse.GetValue(sdkDirectory)!, token).ConfigureAwait(false);
+            var report = SdkInspector.Read(directory) with { Notes = reason is null ? [] : [reason] };
+            return (report, 0, string.Join(Environment.NewLine, [$"SDK: {report.SdkDirectory}", .. report.Notes,
+                $"Native CLI payload: {report.NativeCliPayloadPresent}", $"Roslyn: {report.RoslynInformationalVersion}"]));
         }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(sdk);
 
