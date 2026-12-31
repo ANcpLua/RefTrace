@@ -206,14 +206,8 @@ internal static class SolutionFolder
     // A relative path resolves against the current directory first, then falls back to the solution folder.
     internal static string NamedFile(string file, string currentDirectory, string root, string option)
     {
-        var path = PathSpelling.RealPath(Path.GetFullPath(file, currentDirectory));
-        if (!Path.IsPathRooted(file) && (!File.Exists(path) || !IsWithin(path, root)))
-        {
-            var fromRoot = PathSpelling.RealPath(Path.GetFullPath(file, root));
-            if (IsWithin(fromRoot, root)
-                && (File.Exists(fromRoot) || ((!Directory.Exists(path) || !IsWithin(path, root)) && Directory.Exists(fromRoot))))
-                path = fromRoot;
-        }
+        string[] places = [Path.GetFullPath(file, currentDirectory), Path.GetFullPath(file, root)];
+        var path = PathSpelling.RealPath(places.FirstOrDefault(File.Exists) ?? places.FirstOrDefault(Directory.Exists) ?? places[0]);
         if (Directory.Exists(path))
             throw new InspectionException("invalid-argument", $"A path named with {option} is a directory, not a file.", path);
         if (!File.Exists(path))

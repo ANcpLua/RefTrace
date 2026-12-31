@@ -918,7 +918,7 @@ configuration, and `-f` restricts inspection to one target framework.
      older-TFM transitive assets (e.g. `net8.0` in `net11.0`) — as advisory (`fails: false`) with exact `why`
      chains (collapsed to one summary line in default text; `--json` keeps every finding; use
      `ref check --forbid-package` to fail on a specific package). `<PrunePackageReference>` is recommended only
-     when `Microsoft.Testing.Extensions.Telemetry` is the package or appears in its `why` chain.
+     for `Microsoft.Testing.Extensions.Telemetry`.
 
 `unused` exits 2 with `restore-required`, `build-required`, `evaluation-failed`, `build-failed`, or
 `mismatched-assets` when required artifacts are missing or unreadable. It also exits 2, with

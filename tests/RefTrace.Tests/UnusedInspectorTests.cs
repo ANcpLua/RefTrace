@@ -671,8 +671,9 @@ public sealed class UnusedInspectorTests(TestContext context)
         Assert.IsTrue(advisory.Any(f => f.Package == "Microsoft.QualityTools.Testing.Fakes" && f.BloatKind == "fakes" && f.WhyPath!.Count >= 2));
         var mtpSelf = Assert.ContainsSingle(advisory.Where(f => f.Package == "Microsoft.Testing.Extensions.Telemetry" && f.BloatKind == "telemetry"));
         Assert.Contains("<PrunePackageReference Include=\"Microsoft.Testing.Extensions.Telemetry\" Version=\"2.5.3\" />", mtpSelf.Recommendation!);
+        Assert.Contains("ref check --forbid-package", mtpSelf.Recommendation!);
         var mtpAppInsights = Assert.ContainsSingle(advisory.Where(f => f.Package == "Microsoft.ApplicationInsights" && f.BloatKind == "telemetry" && f.WhyPath!.Count >= 2));
-        Assert.Contains("<PrunePackageReference Include=\"Microsoft.Testing.Extensions.Telemetry\" Version=\"2.5.3\" />", mtpAppInsights.Recommendation!);
+        Assert.DoesNotContain("<PrunePackageReference", mtpAppInsights.Recommendation!);
         Assert.Contains("ref check --forbid-package", mtpAppInsights.Recommendation!);
         Assert.IsTrue(advisory.Any(f => f.Package == "System.Windows.Extensions" && f.BloatKind == "os-specific" && f.AssetFramework == "net8.0" && f.WhyPath!.Count >= 3));
         Assert.IsTrue(advisory.Any(f => f.Package == "System.Security.Permissions" && f.BloatKind == "os-specific" && f.AssetFramework == "net8.0"));
