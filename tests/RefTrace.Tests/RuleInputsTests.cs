@@ -289,4 +289,41 @@ public sealed class RuleInputsTests(TestContext context)
         Assert.IsLessThan(5_000, started.ElapsedMilliseconds, "Non-lock IO failures must propagate immediately.");
         Assert.AreEqual("", progress.ToString());
     }
+
+    [TestMethod]
+    [Timeout(10000, CooperativeCancellation = true)]
+    public async Task AcquireCacheLock_AndAsync_UseInjectedTimeProviderForDeadline()
+    {
+        var lockPath = Path.Combine(context.TestTempDirectory!, "injected-" + Guid.NewGuid().ToString("N") + ".lock");
+        await using var holder = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+        var syncClock = new AdvancingTimestampProvider(step: TimeSpan.FromSeconds(10));
+        await using var syncProgress = new StringWriter();
+        var syncError = Assert.ThrowsExactly<RefTrace.Core.InspectionException>(() =>
+            RuleInputs.AcquireCacheLock(lockPath, TimeSpan.FromSeconds(5), syncProgress, context.CancellationToken, syncClock));
+        Assert.AreEqual("cache-lock-timeout", syncError.Code);
+        Assert.Contains("waiting for another run to release the inspection cache lock", syncProgress.ToString());
+
+        var asyncClock = new AdvancingTimestampProvider(step: TimeSpan.FromSeconds(10));
+        await using var asyncProgress = new StringWriter();
+        var asyncError = await Assert.ThrowsExactlyAsync<RefTrace.Core.InspectionException>(() =>
+            RuleInputs.AcquireCacheLockAsync(lockPath, TimeSpan.FromSeconds(5), asyncProgress, context.CancellationToken, asyncClock));
+        Assert.AreEqual("cache-lock-timeout", asyncError.Code);
+        Assert.Contains("waiting for another run to release the inspection cache lock", asyncProgress.ToString());
+    }
+
+    private sealed class AdvancingTimestampProvider(TimeSpan step) : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp()
+        {
+            var current = _ticks;
+            // First read captures start; second read stays within timeout to emit wait notice; third exceeds it.
+            _ticks = current == 0 ? 1 : current + step.Ticks;
+            return current;
+        }
+    }
 }

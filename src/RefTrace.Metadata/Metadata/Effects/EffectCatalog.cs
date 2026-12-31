@@ -124,7 +124,9 @@ internal static class EffectCatalog
            || type == "System.IO.Path" && (member == "GetTempPath" || member == "GetFullPath" && parameters.Length == 1)
            || type == "System.AppContext" && member is "get_BaseDirectory" or "TryGetSwitch" or "GetData"
            || type == "System.TimeZoneInfo" && member == "get_Local"
-           || type is "System.DateTime" or "System.DateTimeOffset" && member is "ToLocalTime" or "get_LocalDateTime"
+           || type == "System.TimeProvider" && member == "get_LocalTimeZone"
+           || type == "System.DateTime" && member is "ToLocalTime" or "ToUniversalTime" or "ToFileTime" or "ToFileTimeUtc" or "FromFileTime"
+           || type == "System.DateTimeOffset" && member is "ToLocalTime" or "get_LocalDateTime" or "FromFileTime"
            || type is "System.Globalization.CultureInfo" or "System.Threading.Thread" && member is "get_CurrentCulture" or "get_CurrentUICulture" or "set_CurrentCulture" or "set_CurrentUICulture"
                or "get_DefaultThreadCurrentCulture" or "get_DefaultThreadCurrentUICulture" or "set_DefaultThreadCurrentCulture" or "set_DefaultThreadCurrentUICulture"
            || type == "System.StringComparer" && member.StartsWith("get_CurrentCulture", StringComparison.Ordinal)
@@ -135,7 +137,8 @@ internal static class EffectCatalog
     private static bool IsNonDeterministic(string type, string member, ImmutableArray<EffectType> parameters)
         => type == "System.DateTime" && member is "get_Now" or "get_UtcNow" or "get_Today"
            || type == "System.DateTimeOffset" && member is "get_Now" or "get_UtcNow"
-           || type == "System.TimeProvider" && member is "get_System" or "GetUtcNow" or "GetLocalNow" or "GetTimestamp" or "GetElapsedTime" or "CreateTimer"
+           || type == "System.TimeProvider" && (member is "get_System" or "GetUtcNow" or "GetLocalNow" or "GetTimestamp" or "CreateTimer"
+               || member == "GetElapsedTime" && parameters.Length == 1)
            || type == "System.Guid" && (member == "NewGuid" && parameters.IsEmpty || member == "CreateVersion7")
            || type == "System.IO.Path" && member == "GetRandomFileName"
            || type == "System.Random" && !(member == ".ctor" && parameters.Length == 1)

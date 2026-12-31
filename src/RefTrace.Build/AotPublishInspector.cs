@@ -18,7 +18,7 @@ public static partial class AotPublishInspector
 {
     public static async Task<AotPublishReport> RunAsync(string projectPath, string rid, string outputDirectory,
         TimeSpan timeout, string dotnet = "dotnet", CancellationToken cancellationToken = default,
-        string? targetFramework = null)
+        string? targetFramework = null, TimeProvider? timeProvider = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var project = Path.GetFullPath(projectPath);
@@ -32,11 +32,12 @@ public static partial class AotPublishInspector
         var normalizedOutput = Path.TrimEndingDirectorySeparator(requestedOutput);
         if (string.Equals(normalizedOutput, workingDirectory, SolutionFolder.PathComparison))
             throw new InspectionException("invalid-argument", "Use a separate output directory, not the project's source directory.");
-        var started = TimeProvider.System.GetUtcNow();
-        var deadlineAt = started + timeout;
+        var clock = timeProvider ?? TimeProvider.System;
+        var started = clock.GetUtcNow();
+        var startedTimestamp = clock.GetTimestamp();
         TimeSpan Remaining()
         {
-            var left = deadlineAt - TimeProvider.System.GetUtcNow();
+            var left = timeout - clock.GetElapsedTime(startedTimestamp);
             if (left <= TimeSpan.Zero)
                 throw new InspectionException("timeout", $"Publish exceeded the {timeout.TotalSeconds:g} second deadline.", dotnet);
             return left;
@@ -110,7 +111,7 @@ public static partial class AotPublishInspector
              "Success applies to this specific invocation, not every RID, SDK or runtime input.",
              "Project-supplied warning suppressions and build customizations remain in effect.",
              "Recorded properties come from evaluation before publish; targets may change values later."],
-            sdkVersion, started, TimeProvider.System.GetUtcNow(), evaluation,
+            sdkVersion, started, clock.GetUtcNow(), evaluation,
             File.Exists(binlog) && new FileInfo(binlog).Length != 0 ? binlog : null, "inherited");
     }
 

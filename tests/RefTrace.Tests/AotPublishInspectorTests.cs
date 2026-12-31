@@ -227,4 +227,41 @@ public sealed class AotPublishInspectorTests(TestContext context)
         Assert.AreEqual("timeout", error.Code);
         Assert.Contains("1 second deadline", error.Message);
     }
+
+    [TestMethod]
+    [Timeout(30000, CooperativeCancellation = true)]
+    public async Task Run_WallClockJumpForward_DoesNotTripMonotonicDeadline()
+    {
+        var project = CreateFixtureProject("success");
+        var clock = new JumpingWallClockTimeProvider(TimeSpan.FromHours(2));
+        var report = await AotPublishInspector.RunAsync(
+            project, "osx-arm64", Path.Combine(context.TestTempDirectory!, "reports"), TimeSpan.FromSeconds(20),
+            FixtureExecutable(), context.CancellationToken, timeProvider: clock);
+        Assert.AreEqual("succeeded", report.Outcome);
+        Assert.IsGreaterThanOrEqualTo(TimeSpan.FromHours(2), report.FinishedAtUtc - report.StartedAtUtc);
+    }
+
+    [TestMethod]
+    [Timeout(15000, CooperativeCancellation = true)]
+    public async Task Run_WallClockJumpBackward_StillHitsMonotonicDeadline()
+    {
+        var project = CreateFixtureProject("slow-eval");
+        var clock = new JumpingWallClockTimeProvider(TimeSpan.FromHours(-2));
+        var error = await Assert.ThrowsExactlyAsync<InspectionException>(() => AotPublishInspector.RunAsync(
+            project, "osx-arm64", Path.Combine(context.TestTempDirectory!, "reports"), TimeSpan.FromSeconds(1),
+            FixtureExecutable(), context.CancellationToken, timeProvider: clock));
+        Assert.AreEqual("timeout", error.Code);
+    }
+
+    private sealed class JumpingWallClockTimeProvider(TimeSpan jumpPerRead) : TimeProvider
+    {
+        private DateTimeOffset _now = new(2026, 12, 31, 18, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            var current = _now;
+            _now = _now.Add(jumpPerRead);
+            return current;
+        }
+    }
 }
