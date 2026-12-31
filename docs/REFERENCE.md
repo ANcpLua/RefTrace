@@ -128,7 +128,7 @@ the name but some IDs contain it, `why` and `packages --package` name up to five
 `check` puts the violations of all projects into one report, a violation that several frameworks
 share once. A project that cannot be read ends it with exit 2 and is named, and a pass says what it
 looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A `--forbid-package` with a comma, a
-semicolon, a slash or a blank is `invalid-argument`, because no package ID holds one.
+semicolon, a slash or a space is `invalid-argument`, because no package ID holds one.
 
 Explicit `.slnx` or `.sln` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
 it does not scan the solution's directory. Paths resolve relative to the solution file,
@@ -268,7 +268,7 @@ What is reported although it can't happen:
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
 constructors, types that ASP.NET Core or the host creates and calls (`UseMiddleware<T>`,
-`AddHostedService<T>`, `MapGrpcService<T>` and a dozen more, by name), test/initializer attributes and
+`AddHostedService<T>`, `MapGrpcService<T>` and others, by name), test/initializer attributes and
 `--entry` globs; DI constructor cycles and captive dependencies (`Singleton` depending directly or transitively on `Scoped` or `Transient` services
 registered via `Add*`/`TryAdd*`); decorator and composite wrapper shapes (implements `T`, stores
 `T` or a collection of `T`, accepts it in a constructor, and delegates to `T` in IL); and string
