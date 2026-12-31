@@ -178,7 +178,8 @@ internal sealed partial class MethodEffects
     {
         var target = new EffectTarget(called.Assembly, on.Name, called.Name);
         var instruction = _operations[_index].Code.ToString();
-        var known = KnownOf(called, on).Effect;
+        var knownCall = KnownOf(called, on);
+        var known = knownCall.Effect;
         // The generated MoveNext takes the result of a task that has completed; what it hides is asked for again.
         if (known is { Kind: EffectKind.SyncOverAsync } && _method.StateMachineOwner is not null) known = EffectCatalog.Classify(called, on, isStateMachineBody: true);
         if ((known ?? (_cultureIsFixed ? null : EffectCatalog.ClassifyCulture(called, on, arguments))) is { } effect)
@@ -190,6 +191,9 @@ internal sealed partial class MethodEffects
                     && nodes.All(id => _nodes[id] is { Kind: EffectNodeKind.Made, IsExact: true, IsSettled: true });
             if (!isSettled) _facts.Add(new DirectFact(effect.Kind, null, _offset, instruction, target, effect.Reason));
         }
+        if (knownCall.ReadsLocalTimeZone)
+            _facts.Add(new DirectFact(EffectKind.Environment, null, _offset, instruction, target,
+                $"Reads the local time zone via {on.Name}.{called.Name}."));
         if (on.Name == "System.Random" && called is { Name: ".ctor", Parameters.Length: 1 })
             foreach (var id in arguments[0].Nodes) _nodes[id].IsSettled = true;
         if (_cultureIsFixed) return;
