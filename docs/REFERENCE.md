@@ -35,7 +35,7 @@ ref sdk path/to/App.csproj
 ref review . --catalog-only
 ref review path/to/App.csproj --refresh --package 'NuGet.*'
 ref review path/to/App.slnx --catalog-only --refresh
-ref versions path/to/index.json --current 1.2.3
+ref versions path/to/index.json --current 1.2.3    # for scripts; the list of `ref help` leaves it out
 ref help update
 ref update --json
 ref processes
@@ -68,9 +68,10 @@ disabled for redirected output and `NO_COLOR`. A terminal's width breaks long li
 has no width, so there each name, path and table row stays on one line. `--plain` gives compact unstyled text.
 Add `--json` to any command for structured output; it contains no presentation markup.
 `--plain` and `--json` are mutually exclusive. Quote wildcard patterns so the shell
-passes them to RefTrace. Package and project library IDs match case-insensitively. A project
-is also found by the name of its file and, in `--forbid-project`, by its full path, with the
-case of the file system: its ID is the package ID, such as `ANcpLua.Ward` for `Ward.Analyzers.csproj`. `--type` takes a type's own name, `Scaffold` or `List`, or its full
+passes them to RefTrace. Package and project library IDs match case-insensitively. The ID of a
+project is its package ID, such as `ANcpLua.Ward` for `Ward.Analyzers.csproj`, so `why` and
+`--forbid-project` also find it by its file, `Ward.Analyzers` or `Ward.Analyzers.csproj`, and
+`--forbid-project` by its path, `src/Ward.Analyzers/*`. On Linux the case of a path counts there. `--type` takes a type's own name, `Scaffold` or `List`, or its full
 metadata name, with `+` for nesting and a backtick followed by the generic parameter count:
 `Ward.Cli.Scaffold`, ``System.Collections.Generic.List`1``. Case counts. A pattern with `*` or `?` is
 about the full name: `*Client*`, `Ward.*`. A `--type` that matches nothing ends with exit 2, because
@@ -131,9 +132,10 @@ none has it and all were read, and 2 when none has it and one could not be read.
 the name but some IDs contain it, `why` and `packages --package` name up to five of them.
 `check` puts the violations of all projects into one report, a violation that several frameworks
 share once, with the targets that have it. A project that cannot be read ends it with exit 2 and is named, and a
-pass says what it looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A rule that nothing
-can match is `invalid-argument`, because it would pass whatever `check` reads: `A,B`, `ID@version`, or `--json`
-where the variable in `--forbid-package $RULE --json` was empty.
+pass says what it looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A
+`--forbid-package` that no package ID can match is `invalid-argument`, because it would pass whatever `check` reads:
+`A,B`, `ID@version`, or `--json` where the variable in `--forbid-package $RULE --json` was empty. `--forbid-project`
+refuses a value that begins with `-`.
 
 Explicit `.slnx` or `.sln` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
 it does not scan the solution's directory. Paths resolve relative to the solution file,
@@ -1174,7 +1176,7 @@ does not establish AOT compatibility.
 * **SDK files:** `sdk` locates the SDK selected in the supplied project/directory context
   using `dotnet --version` and `dotnet --list-sdks`, or reads an explicit SDK installation
   directory. It says why `dotnet` takes this one (`notes` in `--json`): what the `global.json` it found asks for,
-  or that there is none and the newest installed SDK is taken. An explicit directory has no such line. It reports
+  or that there is none, or none that names a version in valid JSON, and the newest installed SDK is taken. An explicit directory has no such line. It reports
   known native CLI payload files and the bundled Roslyn compiler's assembly/informational version.
   Presence does not prove activation for a particular invocation or Rider's toolset choice.
 * **Artifact limits:** neither static artifact proves dynamic loads, the SDK that performed
@@ -1218,8 +1220,9 @@ Asked of several projects or frameworks, `why` returns the report of the first o
 dependency, or of the first one, and adds `reports`, the report of each with its `project`, and
 `unreadProjects`, an error for each project that could not be read. `trace.alsoThrough` holds the other
 direct dependencies that lead to it. The one report of `check` then has the solution or directory as
-`sourcePath` and all frameworks in `target`. `summary` says what a passed `check` looked at, and
-`hint`, in `why` and `packages`, names the IDs that contain a name nothing has.
+`sourcePath` and all frameworks in `target`, and each violation has a `target` with those it is in. `summary` says what a passed `check` looked at, and
+`hint`, in `why` and `packages --package`, names up to five IDs that contain a name nothing has. When a
+solution or several projects were asked, `input` in `why` is that solution or directory.
 
 Schema 2 removes the old compact member-name records, omits unrequested package asset
 arrays, and replaces the generic `invalid-input` code with specific errors. JSON is

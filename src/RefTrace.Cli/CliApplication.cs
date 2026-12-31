@@ -90,7 +90,8 @@ public static partial class CliApplication
         why.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "why", async () =>
         {
             // The paths show ID/version, and that is what people paste.
-            var name = parse.GetValue(dependency)!.Split('/')[0];
+            var name = parse.GetValue(dependency)!;
+            if (name.Split('/') is [var id, var version] && NuGet.Versioning.NuGetVersion.TryParse(version, out _)) name = id;
             var input = ProjectInputs.ResolveInput(parse.GetValue(whyProject)!);
             var (graphs, unread) = await ReadGraphsAsync(input, parse.GetValue(whyTarget), needsAll: false, token).ConfigureAwait(false);
             var answers = graphs.Select(graph => new WhyReport(graph.SourcePath, graph.Target, GraphQueries.Explain(graph, IdOf(name, graph)), graph.ProjectPath)).ToArray();
@@ -448,7 +449,8 @@ public static partial class CliApplication
     // The ID of a project is its package ID, such as ANcpLua.Ward for Ward.Analyzers.csproj, and people know it by its file.
     private static string IdOf(string name, DependencyGraph graph)
         => graph.Nodes.Any(node => node.Id.Equals(name, StringComparison.OrdinalIgnoreCase)) ? name
-            : graph.Nodes.FirstOrDefault(node => node.Kind == "project" && name.Equals(Path.GetFileNameWithoutExtension(node.ProjectPath), StringComparison.OrdinalIgnoreCase))?.Id ?? name;
+            : graph.Nodes.FirstOrDefault(node => node.Kind == "project" && new[] { Path.GetFileName(node.ProjectPath), Path.GetFileNameWithoutExtension(node.ProjectPath) }
+                .Contains(Path.GetFileName(name), StringComparer.OrdinalIgnoreCase))?.Id ?? name;
 
     // Part of a name, such as Swashbuckle for Swashbuckle.AspNetCore, finds nothing, which reads like "we don't use it".
     private static string? Similar(IEnumerable<DependencyNode> nodes, string name)

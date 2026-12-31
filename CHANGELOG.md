@@ -10,9 +10,9 @@ The commands answer in the folder you stand in, say less, and call nothing clean
   * `ref layers --forbid 'Domain=>Infrastructure'` covers the namespaces below both sides, as it did with `.*` behind them,
     and `--namespace Shop` the ones below `Shop`.
   * `ref check` reads every project of the solution or directory, every framework and every runtime identifier, and a
-    project that it can't read ends it with exit 2. `--forbid-project` also finds a project by its full path and by the name
-    of its file. A rule that nothing can match is refused, because it always passed: `A,B`, `ID@version`, or `--json` where
-    the variable in `--forbid-package $RULE --json` was empty.
+    project that it can't read ends it with exit 2. `--forbid-project` also finds a project by its path and by its file,
+    `Orders` or `Orders.csproj`. A `--forbid-package` that no package ID can match is refused, because it always passed:
+    `A,B`, `ID@version`, or `--json` where the variable in `--forbid-package $RULE --json` was empty.
   * `ref shapes` counts a hosted service as a singleton, a context of `AddDbContext<T>` as scoped and a client of
     `AddHttpClient<T>` as transient, so a singleton that takes one is a captive dependency.
   * `effects`, `shapes`, `layers`, `reflection` and `aot inspect` refuse a reference assembly, which has no code to read.

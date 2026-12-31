@@ -244,8 +244,10 @@ public sealed class DependencyCommandTests(TestContext context)
     [TestMethod]
     [DataRow("*/src/App.Core/*", ArgumentsDisplayName = "By its folder")]
     [DataRow("<src>/App.Core/Orders.csproj", ArgumentsDisplayName = "By its whole path")]
+    [DataRow("src/App.Core/Orders.csproj", "src/App.Core/Orders.csproj", ArgumentsDisplayName = "By its path in the repository")]
+    [DataRow("Orders.csproj", "Orders.csproj", ArgumentsDisplayName = "By its file")]
     [DataRow("Orders", ArgumentsDisplayName = "By the name of its file, which is not its package ID")]
-    public async Task AProjectReference_IsFoundByItsPathAndByItsFileName(string rule)
+    public async Task AProjectReference_IsFoundByItsPathAndByItsFileName(string rule, string name = "Orders")
     {
         var source = Directory.CreateDirectory(Path.Combine(Root, "src", "App")).Parent!.FullName;
         var assets = Path.Combine(source, "App", "project.assets.json");
@@ -256,7 +258,7 @@ public sealed class DependencyCommandTests(TestContext context)
         }), context.CancellationToken);
 
         var check = await Run("check", assets, "--forbid-project", rule.Replace("<src>", source, StringComparison.Ordinal), "--plain");
-        var why = await Run("why", "Orders", assets, "--plain");
+        var why = await Run("why", name, assets, "--plain");
 
         Assert.AreEqual(1, check.Exit, check.Output + check.Error);
         Assert.EndsWith(" -> App.Core/1.0.0", why.Output.TrimEnd(), why.Error);

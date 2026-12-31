@@ -99,8 +99,8 @@ public static class GraphQueries
     private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase) =>
         FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true)
         || (node is { Kind: "project", ProjectPath: not null }
-            && new[] { pattern.Replace('\\', '/'), $"*/{pattern}.??proj" }.Any(path => FileSystemName.MatchesSimpleExpression(
-                path, node.ProjectPath.Replace('\\', '/'), ignoreCase: ignoreProjectPathCase)));
+            && new[] { pattern, "*/" + pattern, $"*/{pattern}.??proj" }.Any(path => FileSystemName.MatchesSimpleExpression(
+                path.Replace('\\', '/'), node.ProjectPath.Replace('\\', '/'), ignoreCase: ignoreProjectPathCase)));
 
     private static Dictionary<string, DependencyNode> IndexNodes(EquatableArray<DependencyNode> nodes)
     {
