@@ -242,12 +242,13 @@ public sealed class DependencyCommandTests(TestContext context)
 
     // The restore writes ../App.Core/App.Core.csproj, as seen from the project that references it.
     [TestMethod]
-    [DataRow("*/src/App.Core/*", ArgumentsDisplayName = "By its folder")]
-    [DataRow("<src>/App.Core/Orders.csproj", ArgumentsDisplayName = "By its whole path")]
-    [DataRow("src/App.Core/Orders.csproj", "src/App.Core/Orders.csproj", ArgumentsDisplayName = "By its path in the repository")]
-    [DataRow("Orders.csproj", "Orders.csproj", ArgumentsDisplayName = "By its file")]
-    [DataRow("Orders", ArgumentsDisplayName = "By the name of its file, which is not its package ID")]
-    public async Task AProjectReference_IsFoundByItsPathAndByItsFileName(string rule, string name = "Orders")
+    [DataRow("*/src/App.Core/*", 1, ArgumentsDisplayName = "By its folder")]
+    [DataRow("<src>/App.Core/Orders.csproj", 1, ArgumentsDisplayName = "By its whole path")]
+    [DataRow("src/App.Core/Orders.csproj", 1, "src/App.Core/Orders.csproj", ArgumentsDisplayName = "By its path in the repository")]
+    [DataRow("Orders.csproj", 1, "Orders.csproj", ArgumentsDisplayName = "By its file")]
+    [DataRow("orders", 1, "orders", ArgumentsDisplayName = "By the name of its file, which is not its package ID")]
+    [DataRow("src*", 0, ArgumentsDisplayName = "Not by a folder that a rule without a slash begins with")]
+    public async Task AProjectReference_IsFoundByItsPathAndByItsFileName(string rule, int exit, string name = "Orders")
     {
         var source = Directory.CreateDirectory(Path.Combine(Root, "src", "App")).Parent!.FullName;
         var assets = Path.Combine(source, "App", "project.assets.json");
@@ -260,7 +261,7 @@ public sealed class DependencyCommandTests(TestContext context)
         var check = await Run("check", assets, "--forbid-project", rule.Replace("<src>", source, StringComparison.Ordinal), "--plain");
         var why = await Run("why", name, assets, "--plain");
 
-        Assert.AreEqual(1, check.Exit, check.Output + check.Error);
+        Assert.AreEqual(exit, check.Exit, check.Output + check.Error);
         Assert.EndsWith(" -> App.Core/1.0.0", why.Output.TrimEnd(), why.Error);
     }
 

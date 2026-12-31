@@ -95,12 +95,18 @@ public static class GraphQueries
         return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, false, violations.ToImmutable(), unresolved));
     }
 
-    // The ID of a project is its package ID, such as ANcpLua.Ward for Ward.Analyzers.csproj, and people know it by its file.
-    private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase) =>
-        FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true)
-        || (node is { Kind: "project", ProjectPath: not null }
-            && new[] { pattern, "*/" + pattern, $"*/{pattern}.??proj" }.Any(path => FileSystemName.MatchesSimpleExpression(
-                path.Replace('\\', '/'), node.ProjectPath.Replace('\\', '/'), ignoreCase: ignoreProjectPathCase)));
+    // The ID of a project is its package ID, such as ANcpLua.Ward for Ward.Analyzers.csproj, so its file counts as well. A
+    // rule with a slash is about the path and one without about the file: Core* is not everything below a folder Core.
+    private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase)
+    {
+        if (FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true)) return true;
+        if (node is not { Kind: "project", ProjectPath: not null }) return false;
+        var (rule, path) = (pattern.Replace('\\', '/'), node.ProjectPath.Replace('\\', '/'));
+        var file = path[(path.LastIndexOf('/') + 1)..];
+        return FileSystemName.MatchesSimpleExpression(rule, path, ignoreProjectPathCase)
+            || (rule.Contains('/') ? FileSystemName.MatchesSimpleExpression("*/" + rule, path, ignoreProjectPathCase)
+                : FileSystemName.MatchesSimpleExpression(rule, file, ignoreCase: true) || FileSystemName.MatchesSimpleExpression(rule + ".??proj", file, ignoreCase: true));
+    }
 
     private static Dictionary<string, DependencyNode> IndexNodes(EquatableArray<DependencyNode> nodes)
     {

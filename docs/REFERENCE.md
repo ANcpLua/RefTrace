@@ -71,7 +71,7 @@ Add `--json` to any command for structured output; it contains no presentation m
 passes them to RefTrace. Package and project library IDs match case-insensitively. The ID of a
 project is its package ID, such as `ANcpLua.Ward` for `Ward.Analyzers.csproj`, so `why` and
 `--forbid-project` also find it by its file, `Ward.Analyzers` or `Ward.Analyzers.csproj`, and
-`--forbid-project` by its path, `src/Ward.Analyzers/*`. On Linux the case of a path counts there. `--type` takes a type's own name, `Scaffold` or `List`, or its full
+`--forbid-project` by its path, `src/Ward.Analyzers/*`. On Linux the case of the path counts. `--type` takes a type's own name, `Scaffold` or `List`, or its full
 metadata name, with `+` for nesting and a backtick followed by the generic parameter count:
 `Ward.Cli.Scaffold`, ``System.Collections.Generic.List`1``. Case counts. A pattern with `*` or `?` is
 about the full name: `*Client*`, `Ward.*`. A `--type` that matches nothing ends with exit 2, because
@@ -135,7 +135,7 @@ share once, with the targets that have it. A project that cannot be read ends it
 pass says what it looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A
 `--forbid-package` that no package ID can match is `invalid-argument`, because it would pass whatever `check` reads:
 `A,B`, `ID@version`, or `--json` where the variable in `--forbid-package $RULE --json` was empty. `--forbid-project`
-refuses a value that begins with `-`.
+refuses an empty value and one that begins with `-`.
 
 Explicit `.slnx` or `.sln` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
 it does not scan the solution's directory. Paths resolve relative to the solution file,
@@ -1222,7 +1222,7 @@ dependency, or of the first one, and adds `reports`, the report of each with its
 direct dependencies that lead to it. The one report of `check` then has the solution or directory as
 `sourcePath` and all frameworks in `target`, and each violation has a `target` with those it is in. `summary` says what a passed `check` looked at, and
 `hint`, in `why` and `packages --package`, names up to five IDs that contain a name nothing has. When a
-solution or several projects were asked, `input` in `why` is that solution or directory.
+solution, several projects or several targets were asked, `input` in `why` is that solution, directory or project.
 
 Schema 2 removes the old compact member-name records, omits unrequested package asset
 arrays, and replaces the generic `invalid-input` code with specific errors. JSON is
