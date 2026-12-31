@@ -605,7 +605,8 @@ internal static partial class DiffText
         (int Count, string What)[] parts =
         [
             (asm.ApiChanges.Length, "API type"), (asm.AddedMethods.Length + asm.RemovedMethods.Length + asm.ChangedMethods.Length, "method"),
-            (asm.AttributeChanges.Length, "attribute"), (asm.EffectChanges.Length, "effect"), (asm.ShapeChanges.Length, "shape"), (asm.LayerChanges.Length, "layer")
+            (asm.AttributeChanges.Length, "attribute"), (asm.TypeChanges.Length, "declaration"), (asm.ResourceChanges.Length, "embedded file"),
+            (asm.EffectChanges.Length, "effect"), (asm.ShapeChanges.Length, "shape"), (asm.LayerChanges.Length, "layer")
         ];
         return asm.IsEmpty ? "no reported differences" : string.Join(", ", parts.Where(static part => part.Count > 0).Select(static part => $"{part.Count} {part.What}{(part.Count == 1 ? "" : "s")}"));
     }
