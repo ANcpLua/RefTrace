@@ -1185,6 +1185,8 @@ Layout:
   `Microsoft.Build.Framework` without shipping it. The tool reads two constants from it and never loads it.
 * `RefTrace.Cli`: command parsing, Spectre.Console presentation and exit-code mapping.
 * `RefTrace.Tests`: reader, graph, policy, metadata and CLI tests using MSTest with native MTP.
+* `RefTrace.DiffFixture`: `Old`, `New` and `OldAgain` assemblies, one type for each row of the truth table for `ref diff`
+  (`DiffTruthTableTests`).
 * `RefTrace.EffectsFixture`: C# constructs whose IL `ref effects` tests read.
 * `RefTrace.EffectsSinceFixture`: `Old` and `New` assemblies for `ref effects --since` tests.
 * `RefTrace.RuntimeFixture`: a controlled child process for live-observation integration tests.
