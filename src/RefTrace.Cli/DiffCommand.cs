@@ -278,7 +278,10 @@ internal static class DiffRunner
         {
             if (framework is not null)
                 throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
-            return await CompareDirectoriesAsync(oldPath, newPath, typePattern, ignoredInput, token).ConfigureAwait(false);
+            // ~/.nuget/packages/serilog/4.3.0 holds the package and everything in it once more, unpacked.
+            return Directory.GetFiles(oldPath, "*.nupkg") is [var oldPackage] && Directory.GetFiles(newPath, "*.nupkg") is [var newPackage]
+                ? await RunAsync(oldPackage, newPackage, framework, typePattern, ignoredInput, token).ConfigureAwait(false)
+                : await CompareDirectoriesAsync(oldPath, newPath, typePattern, ignoredInput, token).ConfigureAwait(false);
         }
 
         var oldExt = Path.GetExtension(oldPath);
@@ -620,13 +623,17 @@ internal static partial class DiffText
                 foreach (var member in api.Removed) lines.Add($"    - {member}");
                 foreach (var member in api.Added) lines.Add($"    + {member}");
             }
-            foreach (var eff in asm.EffectChanges)
+            // What a method touches also changes with a method that it calls, and that one has a line of its own.
+            var itself = asm.AddedMethods.Concat(asm.RemovedMethods).Concat(asm.ChangedMethods).Select(static method => method.Split('(')[0]).ToHashSet(StringComparer.Ordinal);
+            var own = report.MethodBodyDiffStatus == DiffInspector.NormalizedIlStatus ? asm.EffectChanges.Where(eff => itself.Contains($"{eff.Type}.{eff.Method}")).ToArray() : [.. asm.EffectChanges];
+            foreach (var eff in own)
             {
                 var deltas = new List<string>(2);
                 if (!eff.Gained.IsEmpty) deltas.Add($"+{string.Join(",", eff.Gained)}");
                 if (!eff.Lost.IsEmpty) deltas.Add($"-{string.Join(",", eff.Lost)}");
                 lines.Add($"  effect {eff.Change} {shorten(eff.Signature)}: {string.Join(' ', deltas)}");
             }
+            if (own.Length < asm.EffectChanges.Length) lines.Add($"  effect: {asm.EffectChanges.Length - own.Length} more through methods they call; --json lists them");
             foreach (var shape in asm.ShapeChanges)
                 lines.Add($"  shape {shape.Kind} {shape.Change}: {shorten(shape.Name)}");
             foreach (var layer in asm.LayerChanges)

@@ -4,6 +4,14 @@
 
 * **`ref diff <package> <old version> [<new version>]`:** downloads both versions of a package and says what changed,
   such as `ref diff Serilog 4.3.0 4.4.2`. Without the new version it takes the newest listed stable one.
+* **`ref diff`** names an effect only for a method that changed itself, and counts the ones that came through a method it
+  calls: between two patch versions of Microsoft.OpenApi that is 99 lines instead of 1,831. Two directories that hold one
+  `.nupkg` each, as in `~/.nuget/packages`, are compared as packages.
+* **`ref aot publish`** names the reason of a failure: the lines of the Native AOT compiler were dropped, and "failed" with
+  one `MSB3073` was left. `--rid` defaults to this machine, `-r` and `-o` work as in `dotnet publish`, and the evaluated
+  MSBuild properties stand in the `--json` report only.
+* **A directory in place of a DLL** is called one. `assembly`, `reflection`, `layers`, `effects`, `shapes` and
+  `aot inspect` said "access-denied".
 
 ## 0.28.0
 

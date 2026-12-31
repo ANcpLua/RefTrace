@@ -978,11 +978,15 @@ does not establish AOT compatibility.
   lies in the folders of three Roslyn versions is compared three times. Native DLLs and satellite assemblies are
   compared by the hash of the file, as every file of the package is. Of the `.nuspec` the ID, the version, the
   description, the tags and the dependencies are compared, and any other change in it shows as another hash.
-* **Directories in `ref diff`:** Each managed DLL and EXE that both directories have at the same path is compared,
-  except satellite assemblies. `git diff --no-index` then compares both directories as a whole, so its part also lists
-  files that only one of them has, native DLLs, and each DLL that was built again as a binary file that differs, also
-  when nothing in it changed. A directory can be given as a link (`current -> v2`). In it, links to files are followed
-  and links to directories aren't. An assembly that can't be read is named in a note.
+* **Effects in `ref diff`:** The text names an effect only for a method that is new, gone or changed itself, and counts
+  the others, which came through a method they call. `effectChanges` in the JSON has all of them, and so has the text when
+  method bodies are not compared.
+* **Directories in `ref diff`:** Two directories that hold one `.nupkg` each are compared as packages. Else each managed
+  DLL and EXE that both directories have at the same path is compared, except satellite assemblies. `git diff
+  --no-index` then compares both directories as a whole, so its part also lists files that only one of them has, native
+  DLLs, and each DLL that was built again as a binary file that differs, also when nothing in it changed. A directory
+  can be given as a link (`current -> v2`). In it, links to files are followed and links to directories aren't. An
+  assembly that can't be read is named in a note.
 * **`--type` in `ref diff`:** Only the matching types are compared, and the layers, which are about namespaces, are left
   out.
 * **Method bodies in `ref diff`:** A method is changed when its compiled body does something else, and a rebuild of the

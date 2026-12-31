@@ -404,6 +404,39 @@ public sealed class DiffTests(TestContext context)
         => [.. report.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray()
             .Select(a => $"{a.GetProperty("name").GetString()} {(a.GetProperty("identicalBytes").GetBoolean() ? "same" : "differs")}")];
 
+    // As in ~/.nuget/packages/<id>/<version>, where the package lies beside everything in it.
+    [TestMethod]
+    public async Task FoldersWithOnePackageEach_AreComparedAsPackages()
+    {
+        var (before, after) = (TempDir(), TempDir());
+        var assembly = await File.ReadAllBytesAsync(OrdersPath("Old"), context.CancellationToken);
+        WritePackage(Path.Combine(before, "gen.1.0.0.nupkg"), "Gen", "1.0.0", "gen", null, [], [("lib/net10.0/Gen.dll", assembly)]);
+        WritePackage(Path.Combine(after, "gen.1.0.1.nupkg"), "Gen", "1.0.1", "gen", null, [], [("lib/net10.0/Gen.dll", assembly)]);
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "Gen.dll"));
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreEqual("package", doc.RootElement.GetProperty("data").GetProperty("mode").GetString());
+        Assert.AreSequenceEqual(["lib/net10.0/Gen.dll same"], ComparedAssemblies(doc));
+    }
+
+    [TestMethod]
+    [DataRow(DiffInspector.NormalizedIlStatus, "changed Ns.T.Caller(), 1 more", DisplayName = "the other one only calls it")]
+    [DataRow(DiffInspector.NotComparedStatus, "changed Ns.T.Caller(), changed Ns.T.Other()", DisplayName = "Debug against Release: nobody knows which changed")]
+    public void Render_NamesTheEffectsOfTheMethodsThatChanged(string status, string expected)
+    {
+        var side = new DiffSide("a.dll", "assembly", "A", "1.0.0", null, null, null, null, "aaa");
+        var assembly = new DiffAssemblyResult("A", false, [],
+            [new("A", "Ns.T", "Caller", "Ns.T.Caller()", "changed", ["filesystem"], []), new("A", "Ns.T", "Other", "Ns.T.Other()", "changed", ["filesystem"], [])],
+            [], [], ChangedMethods: ["Ns.T.Caller()"]);
+
+        var effects = DiffText.Render(new("assembly", side, side, status, [assembly])).ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("  effect", StringComparison.Ordinal));
+
+        Assert.AreEqual(expected, string.Join(", ", effects.Select(line => line.Replace("  effect: ", "", StringComparison.Ordinal).Replace("  effect ", "", StringComparison.Ordinal)
+            .Replace(": +filesystem", "", StringComparison.Ordinal).Replace(" through methods they call; --json lists them", "", StringComparison.Ordinal))));
+    }
+
     // The source lists 1.0.0, 2.0.0, a hidden 2.1.0 and a prerelease of 3.0.0.
     [TestMethod]
     [DataRow("2.1.0", "2.1.0", DisplayName = "two versions")]
