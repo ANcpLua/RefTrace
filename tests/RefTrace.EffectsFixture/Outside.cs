@@ -58,6 +58,9 @@ public static class Clocks
     [Effects("environment")] public static bool ZoneIsDst(TimeZoneInfo zone, DateTime value) => zone.IsDaylightSavingTime(value);
     [Effects("environment")] public static bool ZoneIsAmbiguous(TimeZoneInfo zone, DateTime value) => zone.IsAmbiguousTime(value);
     [Effects("environment")] public static TimeSpan[] ZoneAmbiguousOffsets(TimeZoneInfo zone, DateTime value) => zone.GetAmbiguousTimeOffsets(value);
+    [Effects("environment")] public static TimeSpan ZoneGetUtcOffset(TimeZoneInfo zone, DateTime value) => zone.GetUtcOffset(value);
+    [Effects("environment")] public static bool ZoneIsInvalidTime(TimeZoneInfo zone, DateTime value) => zone.IsInvalidTime(value);
+    [Effects] public static TimeSpan ZoneGetUtcOffsetOffset(TimeZoneInfo zone, DateTimeOffset value) => zone.GetUtcOffset(value);
     [Effects("environment")] public static TimeZoneInfo ZoneById(string id) => TimeZoneInfo.FindSystemTimeZoneById(id);
     [Effects("environment")] public static bool TryZoneById(string id, out TimeZoneInfo? zone) => TimeZoneInfo.TryFindSystemTimeZoneById(id, out zone);
     [Effects("environment")] public static IReadOnlyCollection<TimeZoneInfo> AllZones() => TimeZoneInfo.GetSystemTimeZones();

@@ -127,7 +127,8 @@ internal static class EffectCatalog
                    or "GetSystemTimeZones" or "ConvertTimeBySystemTimeZoneId"
                || member == "ConvertTimeToUtc" && parameters is [{ Name: "System.DateTime" }]
                || member == "ConvertTime" && parameters is [{ Name: "System.DateTime" }, { Name: "System.TimeZoneInfo" }]
-               || member is "IsDaylightSavingTime" or "IsAmbiguousTime" or "GetAmbiguousTimeOffsets" && parameters is [{ Name: "System.DateTime" }])
+               || member is "IsDaylightSavingTime" or "IsAmbiguousTime" or "GetAmbiguousTimeOffsets"
+                   or "GetUtcOffset" or "IsInvalidTime" && parameters is [{ Name: "System.DateTime" }])
            || type == "System.TimeProvider" && member == "get_LocalTimeZone"
            || type == "System.DateTime" && member is "ToLocalTime" or "ToUniversalTime" or "ToFileTime" or "ToFileTimeUtc"
                or "FromFileTime" or "ToBinary" or "FromBinary" or "IsDaylightSavingTime"
