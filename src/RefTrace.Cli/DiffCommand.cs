@@ -371,6 +371,7 @@ internal static partial class DiffRunner
     {
         var results = ImmutableArray.CreateBuilder<DiffAssemblyResult>();
         var status = "not-applicable";
+        var hasType = typePattern == "*";
         foreach (var (name, readBefore, readAfter) in pairs)
         {
             token.ThrowIfCancellationRequested();
@@ -382,6 +383,7 @@ internal static partial class DiffRunner
                 if (wasManaged != isManaged) notes.Add($"{name}: not compared. Only the {(isManaged ? "new" : "old")} one is managed code.");
                 if (!wasManaged || !isManaged) continue;
                 if (status == "not-applicable") status = DiffInspector.NormalizedIlStatus;
+                hasType = hasType || DiffInspector.HasType(before.Bytes, typePattern) || DiffInspector.HasType(after.Bytes, typePattern);
                 if (before.Bytes.AsSpan().SequenceEqual(after.Bytes))
                 {
                     results.Add(new(name, true, [], [], [], []));
@@ -398,6 +400,7 @@ internal static partial class DiffRunner
                 notes.Add($"{name}: not compared. {exception.Message}");
             }
         }
+        if (!hasType) throw InspectionException.NoTypeMatches("compared type", typePattern);
         return (results.ToImmutable(), status);
     }
 
@@ -636,7 +639,7 @@ internal static partial class DiffText
             lines.Add($"Assembly {asm.Name}: {Summary(asm)}");
             foreach (var api in asm.ApiChanges)
             {
-                lines.Add($"  api {api.Change} {api.Name}");
+                lines.Add($"  api {api.Change} {api.Name}{(api.MovedTo is null ? "" : $" to {api.MovedTo}")}");
                 if (api is { Before: { } declared, After: { } now } && declared != now) lines.AddRange([$"    - {declared}", $"    + {now}"]);
                 foreach (var member in api.Removed) lines.Add($"    - {member}");
                 foreach (var member in api.Added) lines.Add($"    + {member}");

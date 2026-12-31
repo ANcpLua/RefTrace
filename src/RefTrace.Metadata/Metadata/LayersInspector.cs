@@ -78,6 +78,7 @@ public static class LayersInspector
             {
                 var fullPath = Path.GetFullPath(path);
                 opened.Add((PeMetadata.Open(fullPath), fullPath));
+                PeMetadata.RequireCode(opened[^1].Stream, fullPath);
             }
             return ReadCore(opened.Select(item => ((Stream)item.Stream, item.Path)).ToArray(), rules, failOnCycles, includeTypeCycles, namespaceFilter);
         }
@@ -333,6 +334,9 @@ public static class LayersInspector
             }
         }
 
+        if (typesScanned == 0 && namespaceFilter is not null)
+            throw new InspectionException("invalid-argument", $"No scanned namespace matches --namespace '{namespaceFilter}'. A namespace covers those below it, '*' stands for the rest, and case counts.");
+
         var edges = edgeSet
             .OrderBy(e => e.SourceAssembly, StringComparer.Ordinal)
             .ThenBy(e => e.SourceType, StringComparer.Ordinal)
@@ -350,7 +354,9 @@ public static class LayersInspector
                 g.Key.TargetNamespace,
                 g.Count(),
                 g.Select(e => e.Kind).Distinct(StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal).ToArray()))
-            .OrderBy(d => d.SourceNamespace, StringComparer.Ordinal)
+            // How the scanned namespaces depend on each other comes before what they use of .NET.
+            .OrderBy(d => !definedNamespaces.Contains(d.TargetNamespace))
+            .ThenBy(d => d.SourceNamespace, StringComparer.Ordinal)
             .ThenBy(d => d.TargetNamespace, StringComparer.Ordinal)
             .ToArray();
 
@@ -380,10 +386,12 @@ public static class LayersInspector
         var violations = new List<LayerViolation>();
         foreach (var rule in rules)
         {
+            // A rule for a misspelled layer would pass. That nothing matches the right side is what a kept rule looks like.
+            if (!definedTypes.Any(type => MatchesLayer(rule.FromPattern, type.Type)))
+                throw new InspectionException("invalid-argument", $"No scanned type is in '{rule.FromPattern}', the left side of --forbid '{rule.Pattern}'. A side is a namespace, which covers those below it, or a full type name, with '*' for the rest; case counts.");
             foreach (var edge in edges)
             {
-                if (MatchesLayerTarget(rule.FromPattern, edge.SourceNamespace, edge.SourceType)
-                    && MatchesLayerTarget(rule.ToPattern, edge.TargetNamespace, edge.TargetType))
+                if (MatchesLayer(rule.FromPattern, edge.SourceType) && MatchesLayer(rule.ToPattern, edge.TargetType))
                 {
                     violations.Add(new(rule.Pattern, edge.SourceAssembly, edge.SourceNamespace, edge.SourceType,
                         edge.SourceMember, edge.TargetAssembly, edge.TargetNamespace, edge.TargetType, edge.Kind));
@@ -500,49 +508,12 @@ public static class LayersInspector
         return new PEReader(buffer);
     }
 
-    // Exact linear-time glob matcher supporting only '*' and '?' wildcards (so '<', '>', '"' in generic names stay literal).
-    internal static bool MatchesGlob(string pattern, string text)
-    {
-        var pi = 0;
-        var ti = 0;
-        var starIndex = -1;
-        var matchIndex = 0;
-
-        while (ti < text.Length)
-        {
-            if (pi < pattern.Length && (pattern[pi] == '?' || pattern[pi] == text[ti]))
-            {
-                pi++;
-                ti++;
-            }
-            else if (pi < pattern.Length && pattern[pi] == '*')
-            {
-                starIndex = pi++;
-                matchIndex = ti;
-            }
-            else if (starIndex >= 0)
-            {
-                pi = starIndex + 1;
-                ti = ++matchIndex;
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        while (pi < pattern.Length && pattern[pi] == '*')
-            pi++;
-
-        return pi == pattern.Length;
-    }
-
+    // "Domain" is the namespace and all that lies below it, and a type covers those inside it.
     private static bool MatchesNamespaceFilter(string ns, string? filter)
-        => filter is null || MatchesGlob(filter, ns);
+        => PeMetadata.MatchesGlob(ns, filter) || PeMetadata.MatchesGlob(ns, filter + ".*") || (ns.Length == 0 && filter == "(global)");
 
-    private static bool MatchesLayerTarget(string pattern, string ns, string type)
-        => MatchesGlob(pattern, type)
-           || (ns.Length > 0 && MatchesGlob(pattern, ns));
+    private static bool MatchesLayer(string pattern, string type)
+        => PeMetadata.MatchesGlob(type, pattern) || PeMetadata.MatchesGlob(type, pattern + ".*") || PeMetadata.MatchesGlob(type, pattern + "+*") || (pattern == "(global)" && !type.Contains('.', StringComparison.Ordinal));
 
     // Iterative Tarjan SCC so deep graphs never overflow the call stack.
     internal static IReadOnlyList<DependencyCycle> FindCycles(

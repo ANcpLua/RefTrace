@@ -35,6 +35,20 @@ public sealed partial class EffectsCommandTests(TestContext context)
         Assert.Contains($"can have the effect non-determinism through {Namespace}SystemClock.get_Now (possible: {Namespace}IClock.get_Now)", error.Groups["text"].Value);
     }
 
+    // A PASS over one project of a solution says nothing about what the others do.
+    [TestMethod]
+    public async Task Text_BeginsWithTheSummaryAndNamesTheProjectsThatWereNotRead()
+    {
+        var result = await Fixtures.RunCliAsync(context, "effects", typeof(RefTrace.Cli.CliApplication).Assembly.Location, "--type", "DiffInputParser");
+        var lines = result.Output.Split('\n');
+
+        Assert.StartsWith("RefTrace.Cli: ", lines[0]);
+        Assert.StartsWith("Not read, so what they do is missing here: RefTrace.", lines[1]);
+        Assert.Contains("RefTrace.Metadata", lines[1]);
+        Assert.DoesNotContain("System.CommandLine", lines[1]);
+        Assert.StartsWith("Methods by what they touch: ", lines[2]);
+    }
+
     [TestMethod]
     public async Task Gate_RefusesASelectionThatMatchesNothing()
     {

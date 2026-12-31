@@ -64,17 +64,21 @@ public static partial class CliApplication
                 ? $"PASS: {report.NamespaceDependencies.Count} namespace dependencies; {report.Cycles.Count} cycles; 0 violations."
                 : $"FAIL: {report.Violations.Count} violations; {report.Cycles.Count} cycles."
         ];
-        foreach (var dep in report.NamespaceDependencies)
-            lines.Add($"  {DisplayNamespace(dep.SourceNamespace)} -> {DisplayNamespace(dep.TargetNamespace)} ({dep.EdgeCount}: {string.Join(", ", dep.Kinds)})");
-        foreach (var cycle in report.Cycles)
-            lines.Add($"  cycle [{cycle.Scope}]: {string.Join(" <-> ", cycle.Nodes.Select(DisplayNamespace))}");
         foreach (var violation in report.Violations)
         {
             var member = violation.SourceMember is null ? "" : "." + violation.SourceMember;
             lines.Add($"  FAIL [{violation.Rule}]: {violation.SourceType}{member} -> {violation.TargetType} ({violation.Kind})");
         }
+        foreach (var cycle in report.Cycles)
+            lines.Add($"  cycle [{cycle.Scope}]: {DescribeCycle(cycle)}");
+        foreach (var dep in report.NamespaceDependencies)
+            lines.Add($"  {DisplayNamespace(dep.SourceNamespace)} -> {DisplayNamespace(dep.TargetNamespace)} ({dep.EdgeCount}: {string.Join(", ", dep.Kinds)})");
         return string.Join(Environment.NewLine, lines);
     }
+
+    // Of more than two only the order of the names is known, not who depends on whom directly.
+    internal static string DescribeCycle(DependencyCycle cycle)
+        => cycle.Nodes.Count == 2 ? string.Join(" <-> ", cycle.Nodes.Select(DisplayNamespace)) : "each reaches all others: " + string.Join(", ", cycle.Nodes.Select(DisplayNamespace));
 
     internal static string DisplayNamespace(string ns) => ns.Length == 0 ? "(global)" : ns;
 }

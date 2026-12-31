@@ -16,6 +16,7 @@ public sealed record PackageAssembly(string Path, AssemblyIdentity Identity, str
     string? InformationalVersion, bool IsReferenceAssembly, EquatableArray<ApiType> Types)
 {
     public string? ReferencedBy { get; init; }
+    public EquatableArray<ForwardedType> Forwards { get; init; } = [];
 }
 
 [Ward.FunctionalCore]
@@ -23,7 +24,11 @@ public sealed record PackageApiReport(PackageIdentity Package, EquatableArray<Pa
 
 [Ward.FunctionalCore]
 public sealed record ApiTypeChange(string Name, string Change, string? Before, string? After,
-    EquatableArray<string> Removed, EquatableArray<string> Added);
+    EquatableArray<string> Removed, EquatableArray<string> Added)
+{
+    // The assembly that a type is in now, when Change is "moved".
+    public string? MovedTo { get; init; }
+}
 
 [Ward.FunctionalCore]
 public sealed record PackageApiChangeReport(PackageIdentity Before, PackageIdentity After, EquatableArray<ApiTypeChange> Types);
@@ -31,8 +36,6 @@ public sealed record PackageApiChangeReport(PackageIdentity Before, PackageIdent
 [Ward.FunctionalCore]
 public static class ApiText
 {
-    public static string Describe(ApiType type) => Head(type) + Facts(type);
-
     public static string Declaration(ApiType type)
     {
         var generics = type.GenericParameters.IsEmpty ? ""
@@ -95,8 +98,10 @@ public static class ApiComparison
                 case (false, _, true, { } addedType):
                     changes.Add(new(name, "added", null, ApiText.Declaration(addedType), [], Signatures(addedType)));
                     break;
-                case (true, { } removedType, false, _):
-                    changes.Add(new(name, "removed", ApiText.Declaration(removedType), null, Signatures(removedType), []));
+                case (true, { } goneType, false, _):
+                    changes.Add(after.SelectMany(static assembly => assembly.Forwards).FirstOrDefault(type => type.Name == goneType.Name) is { } moved
+                        ? new(name, "moved", ApiText.Declaration(goneType), null, [], []) { MovedTo = moved.Assembly }
+                        : new(name, "removed", ApiText.Declaration(goneType), null, Signatures(goneType), []));
                     break;
                 case (true, { } beforeType, true, { } afterType):
                     var declaredBefore = ApiText.Declaration(beforeType);

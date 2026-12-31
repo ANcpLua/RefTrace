@@ -43,6 +43,13 @@ public static class ShapesInspector
         "NUnit.Framework.TearDownAttribute"
     };
 
+    // ASP.NET Core and the host create the type argument of these and call its public methods, so no call to them is in any IL.
+    private static readonly HashSet<string> CreatesItsTypeArgument = new(StringComparer.Ordinal)
+    {
+        "AddCheck", "AddDbContext", "AddDbContextFactory", "AddDbContextPool", "AddEndpointFilter", "AddExceptionHandler", "AddHostedService", "AddHttpClient",
+        "AddOptions", "AddTypeActivatedCheck", "Configure", "ConfigureOptions", "MapGrpcService", "MapHub", "UseMiddleware", "UseStartup"
+    };
+
     private static readonly string[] BuiltInGatePatterns =
     [
         "*.IFeatureManager.IsEnabledAsync",
@@ -73,9 +80,10 @@ public static class ShapesInspector
             {
                 var fullPath = Path.GetFullPath(path);
                 opened.Add((PeMetadata.Open(fullPath), fullPath));
+                PeMetadata.RequireCode(opened[^1].Stream, fullPath);
             }
             return ReadCore(opened.Select(item => ((Stream)item.Stream, item.Path)).ToArray(),
-                entryPatterns ?? [], gateCallPatterns ?? [], policies, typeFilter);
+                entryPatterns ?? [], gateCallPatterns ?? [], policies, typeFilter, mustMatch: true);
         }
         finally
         {
@@ -83,6 +91,7 @@ public static class ShapesInspector
         }
     }
 
+    // `ref diff` reads each side on its own, and a type that is new or gone is missing on one of them.
     public static ShapesReport Read(
         IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
         IReadOnlyList<string>? entryPatterns = null,
@@ -92,7 +101,7 @@ public static class ShapesInspector
     {
         if (inputs.Count == 0)
             throw new InspectionException("invalid-argument", "Specify at least one managed DLL or EXE.");
-        return ReadCore(inputs, entryPatterns ?? [], gateCallPatterns ?? [], ValidatePolicyKinds(failOnKinds), typeFilter);
+        return ReadCore(inputs, entryPatterns ?? [], gateCallPatterns ?? [], ValidatePolicyKinds(failOnKinds), typeFilter, mustMatch: false);
     }
 
     private static string[] ValidatePolicyKinds(IReadOnlyList<string>? failOnKinds)
@@ -130,7 +139,8 @@ public static class ShapesInspector
         IReadOnlyList<string> entryPatterns,
         IReadOnlyList<string> gateCallPatterns,
         string[] failOnKinds,
-        string? typeFilter)
+        string? typeFilter,
+        bool mustMatch)
     {
         var graphBuilder = new CallGraphBuilder();
         var typeInfosByKey = new Dictionary<(string Assembly, string Type), TypeShapeInfo>();
@@ -139,6 +149,7 @@ public static class ShapesInspector
         var generatedTypes = new HashSet<(string Assembly, string Type)>();
         var generatedAccessors = new HashSet<MethodId>();
         var registrationEntries = new List<DiRegistrationEntry>();
+        var createdByFramework = new HashSet<(string Assembly, string Type)>();
         var gates = new List<GateCallSite>();
         var delegatedCallsByType = new Dictionary<(string Assembly, string Type), Dictionary<(string Assembly, string Type), HashSet<string>>>();
         var typesScanned = 0;
@@ -266,16 +277,18 @@ public static class ShapesInspector
                     var isDeclaredInstanceMethod = isDeclared && !method.Attributes.HasFlag(MethodAttributes.Static);
                     ScanMethodBody(reader, names, sigTypes, body, operations, names.AssemblyName, ownerType,
                         rawMethodName, isDeclaredInstanceMethod, callerLocation, callerToken,
-                        allGatePatterns, delegatedCallsByType, registrationEntries, gates);
+                        allGatePatterns, delegatedCallsByType, registrationEntries, createdByFramework, gates);
                 }
             }
         }
 
         var graph = graphBuilder.Build();
+        if (mustMatch && typeFilter is not null && !typeInfosByKey.Keys.Any(key => MatchesTypeFilter(key.Type, typeFilter)))
+            throw InspectionException.NoTypeMatches("type", typeFilter);
 
         // 1. Reachability & Unreachable private/internal methods.
         var unreachable = ComputeUnreachable(graph, typeInfosByKey, explicitOverrides,
-            attributeConstructors, generatedTypes, generatedAccessors, registrationEntries, entryPatterns, typeFilter);
+            attributeConstructors, generatedTypes, generatedAccessors, registrationEntries, createdByFramework, entryPatterns, typeFilter);
 
         // 2. DI Captive Dependencies & Constructor Cycles.
         var (captive, ctorCycles) = AnalyzeDiWiring(typeInfosByKey, registrationEntries, typeFilter);
@@ -347,6 +360,7 @@ public static class ShapesInspector
         string[] allGatePatterns,
         Dictionary<(string Assembly, string Type), Dictionary<(string Assembly, string Type), HashSet<string>>> delegatedCallsByType,
         List<DiRegistrationEntry> registrations,
+        HashSet<(string Assembly, string Type)> createdByFramework,
         List<GateCallSite> gates)
     {
         var savedStacks = new Dictionary<int, StackValue[]>();
@@ -602,6 +616,9 @@ public static class ShapesInspector
                         }
                         members.Add(target.Member);
                     }
+
+                    if (CreatesItsTypeArgument.Contains(target.Member) && targetHandle.Kind == HandleKind.MethodSpecification)
+                        createdByFramework.UnionWith(reader.GetMethodSpecification((MethodSpecificationHandle)targetHandle).DecodeSignature(sigTypes, null).Select(static type => (type.Assembly, StripGenericArgs(type.Name))));
 
                     // DI registration detection.
                     if (hasSig && TryParseDiLifetime(target.Type, target.Member) is { } lifetime)
@@ -911,6 +928,7 @@ public static class ShapesInspector
         HashSet<(string Assembly, string Type)> generatedTypes,
         HashSet<MethodId> generatedAccessors,
         IReadOnlyList<DiRegistrationEntry> registrations,
+        HashSet<(string Assembly, string Type)> createdByFramework,
         IReadOnlyList<string> entryPatterns,
         string? typeFilter)
     {
@@ -954,6 +972,11 @@ public static class ShapesInspector
                 continue;
             }
             if (node.Id.Name == ".ctor" && registeredImplKeys.Contains((node.Id.Assembly, node.Id.Type)))
+            {
+                Enqueue(node.Id);
+                continue;
+            }
+            if (createdByFramework.Contains((node.Id.Assembly, node.Id.Type)) && (node.Attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public)
             {
                 Enqueue(node.Id);
                 continue;
@@ -1279,7 +1302,8 @@ public static class ShapesInspector
                     var depKey = ResolveTypeKey(typeInfosByKey, depAsm, depType);
                     var depNode = FormatCtorNode(depKey);
                     ctorNodes.Add(depNode);
-                    ctorEdges.Add((fromNode, depNode));
+                    // A copy constructor and a linked list take their own type. Only a registered one is a cycle for the container.
+                    if (depNode != fromNode) ctorEdges.Add((fromNode, depNode));
                 }
             }
         }
@@ -1409,7 +1433,7 @@ public static class ShapesInspector
 
         return methodName switch
         {
-            "AddSingleton" or "TryAddSingleton" or "AddKeyedSingleton" or "TryAddKeyedSingleton" => "singleton",
+            "AddSingleton" or "TryAddSingleton" or "AddKeyedSingleton" or "TryAddKeyedSingleton" or "AddHostedService" => "singleton",
             "AddScoped" or "TryAddScoped" or "AddKeyedScoped" or "TryAddKeyedScoped" => "scoped",
             "AddTransient" or "TryAddTransient" or "AddKeyedTransient" or "TryAddKeyedTransient" => "transient",
             _ => null
@@ -1431,10 +1455,10 @@ public static class ShapesInspector
     }
 
     private static bool MatchesTypeFilter(string typeName, string? filter)
-        => filter is null || LayersInspector.MatchesGlob(filter, typeName);
+        => PeMetadata.MatchesType(typeName, filter);
 
     private static bool MatchesAny(string value, IReadOnlyList<string> patterns)
-        => patterns.Any(p => LayersInspector.MatchesGlob(p, value));
+        => patterns.Any(p => PeMetadata.MatchesGlob(value, p));
 
     private static bool TryGetTypeInfo(
         Dictionary<(string Assembly, string Type), TypeShapeInfo> typeInfosByKey,

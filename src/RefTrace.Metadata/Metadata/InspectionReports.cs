@@ -8,6 +8,8 @@ public sealed record ReflectionFinding(string Caller, string CallerToken, int Il
     public string? DeclaredMethod { get; init; }
     // Metadata token of the declared method; it tells overloads with the same name apart.
     public string? DeclaredMethodToken { get; init; }
+    // In a type with [GeneratedCode]. The JSON source generator writes hundreds of these so that a program can be trimmed.
+    public bool IsGenerated { get; init; }
 }
 public sealed record ReflectionReport(string SourcePath, string AssemblyName, string ModuleVersionId,
     int MethodBodiesScanned, string CatalogVersion, IReadOnlyList<ReflectionFinding> Findings,

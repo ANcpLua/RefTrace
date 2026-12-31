@@ -37,6 +37,7 @@ public static partial class CliApplication
                 var current = await reader.ReadAsync(packageArg, parse.GetValue(version)).ConfigureAwait(false);
                 if (parse.GetValue(since) is not { } older)
                 {
+                    RequireType(parse.GetValue(type)!, current);
                     if (asJson) WriteJson(output, "api", current);
                     else await output.WriteAsync((ApiMarkdown.Render(current) + "\n").AsMemory(), token).ConfigureAwait(false);
                     return 0;
@@ -45,6 +46,7 @@ public static partial class CliApplication
                 var olderPackage = olderIsFile ? older
                     : PackageApiReader.IsFile(packageArg) ? current.Package.Package : packageArg;
                 var previous = await reader.ReadAsync(olderPackage, olderIsFile ? null : older).ConfigureAwait(false);
+                RequireType(parse.GetValue(type)!, previous, current);
                 var changes = new PackageApiChangeReport(previous.Package, current.Package,
                     ApiComparison.Compare(previous.Assemblies, current.Assemblies));
                 if (asJson) WriteJson(output, "api-changes", changes);
@@ -55,6 +57,13 @@ public static partial class CliApplication
             catch (Exception exception) when (IsInputError(exception)) { return Error(exception, asJson, output, error, parse.GetValue(plain)); }
         });
         root.Subcommands.Add(command);
+    }
+
+    private static void RequireType(string pattern, params PackageApiReport[] sides)
+    {
+        var assemblies = sides.SelectMany(static side => side.Assemblies).ToArray();
+        if (pattern != "*" && assemblies.All(static assembly => assembly.Types.IsEmpty))
+            throw InspectionException.NoTypeMatches("public type", pattern, [.. assemblies.SelectMany(static assembly => assembly.Forwards)]);
     }
 }
 
@@ -98,7 +107,7 @@ internal sealed class PackageApiReader(PackageFeed feed, string source, string? 
             {
                 var report = AssemblyInspector.Read(stream, entry.Path, typePattern);
                 assemblies.Add(new(entry.Path, report.Identity, report.TargetFramework, report.InformationalVersion,
-                    report.IsReferenceAssembly, report.Types) { ReferencedBy = entry.ReferencedBy });
+                    report.IsReferenceAssembly, report.Types) { ReferencedBy = entry.ReferencedBy, Forwards = report.Forwards });
             }
             // A native DLL next to the managed ones declares no API.
             catch (Exception exception) when (exception is BadImageFormatException or InspectionException { Code: "unsupported-artifact" })
@@ -135,6 +144,7 @@ internal static class ApiMarkdown
                 $"Assembly {assembly.Identity.Name}, Version={assembly.Identity.Version}"
                 + (assembly.InformationalVersion is null ? "" : $", informational version {assembly.InformationalVersion}")
                 + (assembly.IsReferenceAssembly ? ", reference assembly" : "") + $"; {Count(assembly.Types.Length, "type")}."
+                + (assembly.Types.IsEmpty && !assembly.Forwards.IsEmpty ? $" It forwards {Count(assembly.Forwards.Length, "type")} to {string.Join(", ", assembly.Forwards.Select(type => type.Assembly).Distinct(StringComparer.Ordinal))}." : "")
                 + (assembly.ReferencedBy is null ? "" : $" Referenced through {assembly.ReferencedBy}; a condition there can select another copy.")]);
             foreach (var type in assembly.Types)
             {
@@ -149,7 +159,7 @@ internal static class ApiMarkdown
 
     internal static string Render(PackageApiChangeReport report)
     {
-        var groups = new[] { ("added", "Added types"), ("removed", "Removed types"), ("changed", "Changed types") };
+        var groups = new[] { ("added", "Added types"), ("removed", "Removed types"), ("changed", "Changed types"), ("moved", "Moved types") };
         var heading = string.Equals(report.Before.Package, report.After.Package, StringComparison.OrdinalIgnoreCase)
             ? $"# {report.After.Package} {report.Before.Version} to {report.After.Version}"
             : $"# {report.Before.Package} {report.Before.Version} to {report.After.Package} {report.After.Version}";
@@ -159,14 +169,21 @@ internal static class ApiMarkdown
             "- Before: " + Describe(report.Before),
             "- After: " + Describe(report.After),
             "- Types: " + string.Join(", ", groups.Select(group => $"{report.Types.Count(type => type.Change == group.Item1).ToString(CultureInfo.InvariantCulture)} {group.Item1}")),
-            "- A changed signature appears as one removed and one added member."
+            $"- Members: {report.Types.Sum(type => type.Removed.Length)} removed, {report.Types.Sum(type => type.Added.Length)} added. A changed signature counts as one of each."
         ];
         if (report.Types.IsEmpty) lines.AddRange(["", "The declared public API of the two versions is the same in these framework folders."]);
-        foreach (var (change, title) in groups)
+        // What can break a caller comes first.
+        foreach (var (change, title) in groups.OrderBy(static group => group.Item1 == "added"))
         {
             var types = report.Types.Where(type => type.Change == change).ToArray();
             if (types.Length == 0) continue;
             lines.AddRange(["", "## " + title]);
+            if (change == "moved")
+            {
+                lines.AddRange(["", "The assembly forwards these to another one, where code that uses them still finds them. Their members are not compared.", ""]);
+                lines.AddRange(types.Select(type => $"- {Heading(type.Name)}: {type.MovedTo}"));
+                continue;
+            }
             foreach (var type in types)
             {
                 lines.AddRange(["", "### " + Heading(type.Name), "", "```diff"]);

@@ -81,7 +81,7 @@ internal sealed class MethodBodyReader : ISignatureTypeProvider<string, object?>
         var bodies = new List<MethodBody>();
         foreach (var handle in reader._reader.TypeDefinitions)
         {
-            if (!PeMetadata.MatchesGlob(reader._names.Type(handle), typePattern) || !MetadataOwners.IsWritten(reader._reader, reader._names, handle, reader._stateMachines)) continue;
+            if (!PeMetadata.MatchesType(reader._names.Type(handle), typePattern) || !MetadataOwners.IsWritten(reader._reader, reader._names, handle, reader._stateMachines)) continue;
             var inGeneratedType = MetadataOwners.IsFromSourceGenerator(reader._reader, reader._names, handle);
             foreach (var method in reader._reader.GetTypeDefinition(handle).GetMethods())
                 if (reader.Describe(method, inGeneratedType) is { } body) bodies.Add(body);
