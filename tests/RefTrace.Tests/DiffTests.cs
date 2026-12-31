@@ -167,7 +167,7 @@ public sealed class DiffTests(TestContext context)
         Assert.AreEqual("diff", doc.RootElement.GetProperty("kind").GetString());
         var data = doc.RootElement.GetProperty("data");
         Assert.AreEqual("assembly", data.GetProperty("mode").GetString());
-        Assert.AreEqual(DiffInspector.PendingIlNormalizerStatus, data.GetProperty("methodBodyDiffStatus").GetString());
+        Assert.AreEqual(DiffInspector.NormalizedIlStatus, data.GetProperty("methodBodyDiffStatus").GetString());
         Assert.AreEqual(Path.GetFullPath(oldDll), data.GetProperty("before").GetProperty("path").GetString());
         Assert.AreEqual(Path.GetFullPath(newDll), data.GetProperty("after").GetProperty("path").GetString());
         Assert.IsTrue(data.GetProperty("before").TryGetProperty("isDebugBuild", out _));

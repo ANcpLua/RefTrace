@@ -329,7 +329,7 @@ internal static class DiffRunner
         var addedAssemblies = newAsmMap.Keys.Except(oldAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
         var removedAssemblies = oldAsmMap.Keys.Except(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray();
         var assemblyResults = ImmutableArray.CreateBuilder<DiffAssemblyResult>();
-        var sawDebugMismatch = false;
+        var methodBodyStatus = DiffInspector.NormalizedIlStatus;
         foreach (var fileName in oldAsmMap.Keys.Intersect(newAsmMap.Keys, StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
         {
             var oldEntry = oldAsmMap[fileName];
@@ -340,8 +340,10 @@ internal static class DiffRunner
                     new(oldEntry.Bytes, $"{oldPath}!/{oldEntry.Path}", oldTime),
                     new(newEntry.Bytes, $"{newPath}!/{newEntry.Path}", newTime),
                     typePattern);
-                if (pair.Before.IsDebugBuild.HasValue && pair.After.IsDebugBuild.HasValue && pair.Before.IsDebugBuild != pair.After.IsDebugBuild)
-                    sawDebugMismatch = true;
+                if (DiffInspector.MethodBodyStatus(pair.Before, pair.After) != DiffInspector.NormalizedIlStatus)
+                    methodBodyStatus = DiffInspector.NotComparedStatus;
+                foreach (var note in DiffInspector.BuildNotes(pair.Before, pair.After).Concat(pair.Notes))
+                    notes.Add($"{fileName}: {note}");
                 assemblyResults.Add(pair.Result);
             }
             catch (Exception ex) when (ex is BadImageFormatException or InspectionException { Code: "unsupported-artifact" })
@@ -349,10 +351,6 @@ internal static class DiffRunner
                 // Native or non-assembly DLL next to managed ones.
             }
         }
-
-        if (sawDebugMismatch)
-            notes.Add("Debug vs Release mismatch detected in package assemblies: JIT optimizations differ, so IL body diffs may include compiler noise.");
-        notes.Add("Method-body normalized-IL diff is not wired yet (pending-il-normalizer); showing package files, dependencies, metadata, API, effects, shapes, and layers.");
 
         var summary = new DiffPackageSummary(
             oldSnap.SelectedFramework,
@@ -364,7 +362,7 @@ internal static class DiffRunner
             depChanges,
             addedAssemblies,
             removedAssemblies);
-        return new("package", beforeSide, afterSide, DiffInspector.PendingIlNormalizerStatus,
+        return new("package", beforeSide, afterSide, methodBodyStatus,
             assemblyResults.ToImmutable(), summary, IgnoredInput: ignoredInput, Notes: notes.ToImmutable());
     }
 

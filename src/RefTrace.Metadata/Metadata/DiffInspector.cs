@@ -12,16 +12,18 @@ public sealed record DiffAssemblyInput(byte[] Bytes, string SourcePath, string? 
 public sealed record DiffAssemblyComparison(
     DiffSide Before,
     DiffSide After,
-    DiffAssemblyResult Result);
+    DiffAssemblyResult Result,
+    Ward.EquatableArray<string> Notes = default);
 
 /// <summary>
-///     Compares two managed assemblies across identity, public API, static effects, shapes, and layers.
-///     Method-body normalized-IL diffing integrates into <c>AddedMethods</c>, <c>RemovedMethods</c>, and
-///     <c>ChangedMethods</c> once the shared normalizer lands.
+///     Compares two managed assemblies across identity, public API, static effects, shapes, layers, and what each
+///     method does: <see cref="MethodBodyReader" /> brings the compiled bodies into a form that a rebuild of the same
+///     source doesn't change.
 /// </summary>
 public static class DiffInspector
 {
-    public const string PendingIlNormalizerStatus = "pending-il-normalizer";
+    public const string NormalizedIlStatus = "normalized-il";
+    public const string NotComparedStatus = "not-compared";
 
     public static DiffReport CompareAssemblies(string oldPath, string newPath, string typePattern = "*")
     {
@@ -35,14 +37,13 @@ public static class DiffInspector
             new(oldBytes, fullOld, oldTime),
             new(newBytes, fullNew, newTime),
             typePattern);
-        var notes = BuildNotes(comparison.Before, comparison.After);
         return new(
             "assembly",
             comparison.Before,
             comparison.After,
-            PendingIlNormalizerStatus,
+            MethodBodyStatus(comparison.Before, comparison.After),
             [comparison.Result],
-            Notes: notes);
+            Notes: [.. BuildNotes(comparison.Before, comparison.After), .. comparison.Notes]);
     }
 
     public static DiffAssemblyComparison CompareAssemblyPair(
@@ -100,12 +101,18 @@ public static class DiffInspector
         var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
         var layerChanges = CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
 
-        // Method-body normalized-IL diff (addedMethods/removedMethods/changedMethods) attaches here once shared.
+        var methods = CompareMethods(before.Bytes, after.Bytes, typePattern, MethodBodyStatus(beforeSide, afterSide) == NormalizedIlStatus);
         return new(
             beforeSide,
             afterSide,
-            new(newReport.Identity.Name, false, apiChanges, effectChanges, shapeChanges, layerChanges));
+            new(newReport.Identity.Name, false, apiChanges, effectChanges, shapeChanges, layerChanges, methods.Added, methods.Removed, methods.Changed),
+            methods.Notes);
     }
+
+    // Debug and Release write other IL for the same source, nine methods in ten, and a reference assembly has no bodies.
+    // A list of changed methods would then name nearly all of them.
+    public static string MethodBodyStatus(DiffSide before, DiffSide after)
+        => before.IsDebugBuild != after.IsDebugBuild || before.IsReferenceAssembly == true || after.IsReferenceAssembly == true ? NotComparedStatus : NormalizedIlStatus;
 
     public static Ward.EquatableArray<string> BuildNotes(DiffSide before, DiffSide after)
     {
@@ -114,10 +121,38 @@ public static class DiffInspector
         {
             var left = before.IsDebugBuild.Value ? "Debug" : "Release";
             var right = after.IsDebugBuild.Value ? "Debug" : "Release";
-            notes.Add($"Debug vs Release ({left} vs {right}): JIT optimizations differ, so IL body diffs may include compiler noise.");
+            notes.Add($"Debug vs Release ({left} vs {right}): the compiler writes other IL for the same source, so changed method bodies are not listed.");
         }
-        notes.Add("Method-body normalized-IL diff is not wired yet (pending-il-normalizer); showing API, effects, shapes, and layers.");
+        if (before.IsReferenceAssembly == true || after.IsReferenceAssembly == true)
+            notes.Add("A reference assembly has no method bodies, so changed method bodies are not listed.");
         return notes.ToImmutable();
+    }
+
+    private static (ImmutableArray<string> Added, ImmutableArray<string> Removed, ImmutableArray<string> Changed, ImmutableArray<string> Notes) CompareMethods(
+        byte[] oldBytes,
+        byte[] newBytes,
+        string typePattern,
+        bool compareBodies)
+    {
+        var before = MethodBodyReader.Read(oldBytes, typePattern);
+        var after = MethodBodyReader.Read(newBytes, typePattern);
+        (MethodBody Old, MethodBody New)[] differing = compareBodies
+            ? [.. after.Values.Where(m => before.TryGetValue(m.Signature, out var old) && old.Text != m.Text).Select(m => (before[m.Signature], m))]
+            : [];
+        var otherwiseCompiled = differing.Count(static pair => !pair.Old.IsComparableTo(pair.New));
+        var generated = differing.Count(static pair => pair.New.InGeneratedType && pair.Old.IsComparableTo(pair.New));
+        var notes = ImmutableArray.CreateBuilder<string>();
+        if (otherwiseCompiled > 0)
+            notes.Add($"{otherwiseCompiled} async methods are not compared: one build compiles them to state machines, the other with runtime-async.");
+        if (generated > 0)
+            notes.Add($"{generated} methods in types written by a source generator differ too and are not listed.");
+        return (Missing(after, before), Missing(before, after),
+            [.. differing.Where(static pair => !(pair.Old.IsGenerated && pair.New.IsGenerated) && !pair.New.InGeneratedType && pair.Old.IsComparableTo(pair.New))
+                .Select(static pair => pair.New.Signature).Order(StringComparer.Ordinal)],
+            notes.ToImmutable());
+
+        static ImmutableArray<string> Missing(Dictionary<string, MethodBody> these, Dictionary<string, MethodBody> others)
+            => [.. these.Values.Where(m => m is { IsGenerated: false, InGeneratedType: false } && !others.ContainsKey(m.Signature)).Select(static m => m.Signature).Order(StringComparer.Ordinal)];
     }
 
     private static AssemblyReport ReadAssembly(byte[] bytes, string sourcePath, string typePattern)
@@ -250,8 +285,8 @@ public static class DiffInspector
         IEnumerable<string> before,
         IEnumerable<string> after)
     {
-        var oldSet = new HashSet<string>(before, StringComparer.Ordinal);
-        var newSet = new HashSet<string>(after, StringComparer.Ordinal);
+        var oldSet = new HashSet<string>(before.Select(EffectMethod.WithoutFileHash), StringComparer.Ordinal);
+        var newSet = new HashSet<string>(after.Select(EffectMethod.WithoutFileHash), StringComparer.Ordinal);
         foreach (var removed in oldSet.Except(newSet, StringComparer.Ordinal).Order(StringComparer.Ordinal))
             changes.Add(new(kind, "removed", removed));
         foreach (var added in newSet.Except(oldSet, StringComparer.Ordinal).Order(StringComparer.Ordinal))

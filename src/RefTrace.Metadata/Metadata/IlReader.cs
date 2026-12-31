@@ -176,7 +176,7 @@ internal static class IlReader
     // br.s to blt.un.s, br to blt.un, leave and leave.s.
     private static bool IsBranch(int code) => code is >= 0x2b and <= 0x44 or 0xdd or 0xde;
 
-    private static IlOperandKind ClassifyOperand(int code) => code switch
+    public static IlOperandKind ClassifyOperand(int code) => code switch
     {
         0x27 or 0x28 or 0x6f or 0x73 or 0xfe06 or 0xfe07 => IlOperandKind.Method,
         >= 0x7b and <= 0x80 => IlOperandKind.Field,
