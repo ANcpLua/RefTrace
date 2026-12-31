@@ -54,6 +54,7 @@ public sealed partial class TypeNameTests(TestContext context)
     [DataRow("layers <old> --forbid RefTrace.Dif=>System", "No scanned type is in 'RefTrace.Dif', the left side of --forbid 'RefTrace.Dif=>System'.")]
     [DataRow("effects <ref>", "This is a reference assembly: it has signatures and no code.")]
     [DataRow("layers <ref>", "This is a reference assembly: it has signatures and no code.")]
+    [DataRow("aot inspect <ref>", "This is a reference assembly: it has signatures and no code.")]
     [DataRow("reflection <ref>", "This is a reference assembly: it has signatures and no code.")]
     [DataRow("shapes <ref>", "This is a reference assembly: it has signatures and no code.")]
     public async Task NothingToLookAt_IsAnErrorAndNoCleanAnswer(string line, string message)

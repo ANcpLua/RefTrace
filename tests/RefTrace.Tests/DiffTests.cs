@@ -335,24 +335,58 @@ public sealed class DiffTests(TestContext context)
     [TestMethod]
     public async Task FolderDiff_LeavesGitTheFilesThatNoAssemblyStandsFor()
     {
-        var (before, after) = (TempDir(), TempDir());
-        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
-        File.Copy(OrdersPath("New"), Path.Combine(after, "App.dll"));
-        File.Copy(OrdersPath("Old"), Path.Combine(Directory.CreateDirectory(Path.Combine(before, "plugins")).FullName, "App.dll"));
-        await File.WriteAllTextAsync(Path.Combine(before, "App.xml"), "<doc>one</doc>\n", context.CancellationToken);
-        await File.WriteAllTextAsync(Path.Combine(after, "App.xml"), "<doc>two</doc>\n", context.CancellationToken);
-        await File.WriteAllTextAsync(Path.Combine(before, "App.pdb"), "one\n", context.CancellationToken);
-        await File.WriteAllTextAsync(Path.Combine(after, "App.pdb"), "two\n", context.CancellationToken);
-        await File.WriteAllTextAsync(Path.Combine(before, "app.json"), "one\n", context.CancellationToken);
-        await File.WriteAllTextAsync(Path.Combine(after, "app.json"), "two\n", context.CancellationToken);
+        var before = Directory.CreateDirectory(Path.Combine(TempDir(), "früher")).FullName;
+        var after = Directory.CreateDirectory(Path.Combine(TempDir(), "für")).FullName;
+        Copy("Old", before, "App.dll");
+        Copy("New", after, "App.dll");
+        Copy("Old", before, "plugins", "App.dll");
+        Copy("New", after, "x", "für", "App.dll");
+        await WriteAsync("App.xml", "<?xml version=\"1.0\"?>\n<doc>one</doc>\n", "<?xml version=\"1.0\"?>\n<doc>two</doc>\n");
+        await WriteAsync("App.pdb", "one\n", "two\n");
+        await WriteAsync("app.json", "one\n", "zwölf\n");
 
         var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
 
         using var doc = JsonDocument.Parse(result.Output);
-        var files = doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!.ReplaceLineEndings("\n").Split('\n')
-            .Where(line => line.StartsWith("diff --git ", StringComparison.Ordinal)).Select(line => line.TrimEnd('"').Split('/')[^2..]).Select(way => way[0] == "plugins" ? "plugins/" + way[1] : way[1]);
-        Assert.AreEqual("app.json, plugins/App.dll", string.Join(", ", files));
+        var data = doc.RootElement.GetProperty("data");
+        var text = data.GetProperty("textDiff").GetString()!.ReplaceLineEndings("\n");
+        Assert.AreEqual("app.json, plugins/App.dll, x/für/App.dll", string.Join(", ", GitFiles(text, before, after)));
+        Assert.Contains("+zwölf", text);
+        Assert.Contains("Not shown: 2 .pdb and .xml files of the compared assemblies that differ too.", data.GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
+
+        void Copy(string version, params string[] path) => File.Copy(OrdersPath(version), Path.Combine(Directory.CreateDirectory(Path.Combine(path[..^1])).FullName, path[^1]));
+        async Task WriteAsync(string name, string old, string now)
+        {
+            await File.WriteAllTextAsync(Path.Combine(before, name), old, context.CancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(after, name), now, context.CancellationToken);
+        }
     }
+
+    // An .xml beside a DLL can also be a setting, and symbols or documentation that differ beside the same DLL are news.
+    [TestMethod]
+    [DataRow("New", "App.xml", "<config timeout=\"9\"/>", DisplayName = "a setting beside another DLL")]
+    [DataRow("Old", "App.xml", "<doc>two</doc>", DisplayName = "documentation beside the same DLL")]
+    [DataRow("Old", "App.pdb", "two", DisplayName = "symbols beside the same DLL")]
+    public async Task FolderDiff_ShowsAFileBesideAnAssemblyThatSaysSomething(string version, string name, string text)
+    {
+        var (before, after) = (TempDir(), TempDir());
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
+        File.Copy(OrdersPath(version), Path.Combine(after, "App.dll"));
+        await File.WriteAllTextAsync(Path.Combine(before, name), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, name), text + "\n", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+
+        using var doc = JsonDocument.Parse(result.Output);
+        var data = doc.RootElement.GetProperty("data");
+        Assert.AreEqual(name, string.Join(", ", GitFiles(data.GetProperty("textDiff").GetString()!, before, after)));
+        Assert.IsFalse(data.GetProperty("isEmpty").GetBoolean());
+    }
+
+    // The files that git has a block for, by their path in the folder.
+    private static IEnumerable<string> GitFiles(string text, params string[] roots)
+        => text.ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("diff --git ", StringComparison.Ordinal))
+            .Select(line => roots.Aggregate(line, (rest, root) => rest.Replace(root.Replace('\\', '/').TrimStart('/') + "/", "", StringComparison.Ordinal)).Split(" b/")[^1]);
 
     [TestMethod]
     public void Render_SaysTheSameChangesOnce()
@@ -442,8 +476,9 @@ public sealed class DiffTests(TestContext context)
     // build directory can hold a package too, and there the DLL beside it is what counts.
     [TestMethod]
     [DataRow(".nupkg.metadata", "package: lib/net10.0/Gen.dll same")]
+    [DataRow(".nupkg.metadata", "package: lib/net10.0/Gen.dll same", "--framework=net10.0")]
     [DataRow("nothing.special", "directory: Gen.dll differs")]
-    public async Task FolderOfTheNuGetCache_IsComparedAsItsPackage(string marker, string expected)
+    public async Task FolderOfTheNuGetCache_IsComparedAsItsPackage(string marker, string expected, params string[] options)
     {
         var (before, after) = (TempDir(), TempDir());
         var assembly = await File.ReadAllBytesAsync(OrdersPath("Old"), context.CancellationToken);
@@ -454,7 +489,7 @@ public sealed class DiffTests(TestContext context)
         await File.WriteAllTextAsync(Path.Combine(before, marker), "{}", context.CancellationToken);
         await File.WriteAllTextAsync(Path.Combine(after, marker), "{}", context.CancellationToken);
 
-        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+        var result = await Fixtures.RunCliAsync(context, ["diff", before, after, .. options, "--json"]);
 
         using var doc = JsonDocument.Parse(result.Output);
         Assert.AreEqual(expected, $"{doc.RootElement.GetProperty("data").GetProperty("mode")}: {string.Join(", ", ComparedAssemblies(doc))}");
@@ -493,6 +528,22 @@ public sealed class DiffTests(TestContext context)
         var data = doc.RootElement.GetProperty("data");
         Assert.AreEqual($"1.0.0 -> {expected}", $"{data.GetProperty("before").GetProperty("version")} -> {data.GetProperty("after").GetProperty("version")}");
         Assert.AreSequenceEqual(["lib/net10.0/Demo.dll differs"], ComparedAssemblies(doc));
+    }
+
+    // In a repository a folder often has the name of the package that is built in it.
+    [TestMethod]
+    [DataRow("1.0.0")]
+    [DataRow("1.0.0", "2.0.0")]
+    public async Task PackageVersions_AreAskedForAlsoWhereAFolderHasThatName(params string[] versions)
+    {
+        var folder = new DirectoryInfo(Directory.GetCurrentDirectory()).EnumerateDirectories().First().Name;
+        using var source = PackageApiTests.DemoSource();
+        await using var output = new StringWriter();
+
+        var exit = await CliApplication.RunAsync(["diff", folder, .. versions, "--source", PackageApiTests.Source, "--json"], output, output, source, context.CancellationToken);
+
+        Assert.AreEqual(2, exit);
+        Assert.Contains("\"package-not-found\"", output.ToString());
     }
 
     [TestMethod]

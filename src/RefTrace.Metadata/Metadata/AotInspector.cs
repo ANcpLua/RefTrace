@@ -10,6 +10,7 @@ public static class AotInspector
     {
         var fullPath = Path.GetFullPath(path);
         using var stream = PeMetadata.Open(fullPath);
+        PeMetadata.RequireCode(stream, fullPath);
         return Read(stream, fullPath);
     }
 

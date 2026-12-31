@@ -3,6 +3,7 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.IO.Enumeration;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using NuGet.Versioning;
 using RefTrace.Core;
@@ -92,7 +93,7 @@ public static partial class CliApplication
         try
         {
             DiffReport report;
-            if (DiffRunner.IsPackageWithVersion(oldArg, newArg))
+            if (DiffRunner.IsPackageWithVersion(oldArg, newArg, newVersion))
             {
                 using var feed = new PackageFeed(packageSource);
                 report = await DiffRunner.CompareVersionsAsync(feed, source, oldArg!, newArg!, newVersion, framework, typePattern, token).ConfigureAwait(false);
@@ -276,11 +277,11 @@ internal static partial class DiffRunner
             throw new InspectionException("invalid-argument", $"Cannot diff a directory with a file: '{oldPath}' vs '{newPath}'.");
         if (oldIsDir)
         {
+            if (PackageInCache(oldPath) is { } oldPackage && PackageInCache(newPath) is { } newPackage)
+                return await RunAsync(oldPackage, newPackage, framework, typePattern, ignoredInput, token).ConfigureAwait(false);
             if (framework is not null)
                 throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
-            return PackageInCache(oldPath) is { } oldPackage && PackageInCache(newPath) is { } newPackage
-                ? await RunAsync(oldPackage, newPackage, framework, typePattern, ignoredInput, token).ConfigureAwait(false)
-                : await CompareDirectoriesAsync(oldPath, newPath, typePattern, ignoredInput, token).ConfigureAwait(false);
+            return await CompareDirectoriesAsync(oldPath, newPath, typePattern, ignoredInput, token).ConfigureAwait(false);
         }
 
         var oldExt = Path.GetExtension(oldPath);
@@ -329,10 +330,11 @@ internal static partial class DiffRunner
             AssemblyFiles(oldRoot).Intersect(AssemblyFiles(newRoot), StringComparer.Ordinal).Order(StringComparer.Ordinal)
                 .Select(name => (name, Read(Path.Combine(oldRoot, name)), Read(Path.Combine(newRoot, name)))),
             typePattern, notes, token);
+        var (text, hidden) = WithoutAssemblies(report.TextDiff!, newRoot, [.. assemblies.Where(static assembly => !assembly.IdenticalBytes).Select(static assembly => assembly.Name)]);
+        if (hidden != 0) notes.Add($"Not shown: {hidden} .pdb and .xml files of the compared assemblies that differ too.");
         return report with
         {
-            Mode = "directory", Before = report.Before with { Path = oldPath }, After = report.After with { Path = newPath },
-            TextDiff = WithoutAssemblies(report.TextDiff!, Path.GetFileName(Path.TrimEndingDirectorySeparator(newRoot)), assemblies.Select(static assembly => assembly.Name)),
+            Mode = "directory", Before = report.Before with { Path = oldPath }, After = report.After with { Path = newPath }, TextDiff = text,
             Assemblies = assemblies, MethodBodyDiffStatus = status, Notes = [.. report.Notes, .. notes]
         };
 
@@ -342,12 +344,26 @@ internal static partial class DiffRunner
         static Func<DiffAssemblyInput> Read(string file) => () => new(File.ReadAllBytes(file), file, File.GetLastWriteTimeUtc(file).ToString("O"));
     }
 
-    // git has a block for each file. The compared assemblies need none, and neither do the symbols and the documentation that
-    // the compiler writes beside them: every build has other symbols, and the documentation can be longer than all the rest.
-    private static string WithoutAssemblies(string text, string directory, IEnumerable<string> assemblies)
+    // git has a block for each file. The assemblies that were compared need none. The symbols and the documentation that the
+    // compiler wrote beside them are only counted: every build has other symbols, and the documentation can be longer than
+    // all the rest.
+    private static (string Text, int Hidden) WithoutAssemblies(string text, string root, string[] assemblies)
     {
-        var files = assemblies.SelectMany(static name => new[] { name, Path.ChangeExtension(name, ".pdb"), Path.ChangeExtension(name, ".xml") }).Select(name => $"{directory}/{name}").ToArray();
-        return string.Concat(FileBlock().Split(text).Where(block => !Array.Exists(files, block.Split('\n')[0].TrimEnd('\r', '"').EndsWith))).TrimEnd();
+        var start = $" b/{root.Replace('\\', '/').Trim('/')}/";
+        var beside = assemblies.Select(static name => Path.ChangeExtension(name, ".pdb"))
+            .Concat(assemblies.Select(static name => Path.ChangeExtension(name, ".xml")).Where(name => IsDocumentation(Path.Combine(root, name)))).ToArray();
+        var blocks = FileBlock().Split(text).Where(block => !assemblies.Contains(File(block))).ToArray();
+        var shown = blocks.Where(block => !beside.Contains(File(block))).ToArray();
+        return (string.Concat(shown).TrimEnd(), blocks.Length - shown.Length);
+
+        // The path in the new directory, and none for a file that only the old one has.
+        string? File(string block)
+        {
+            var header = block.Split('\n')[0].TrimEnd('\r');
+            return header.LastIndexOf(start, StringComparison.Ordinal) is >= 0 and var at ? header[(at + start.Length)..] : null;
+        }
+
+        static bool IsDocumentation(string path) => System.IO.File.Exists(path) && System.IO.File.ReadLines(path).Take(2).Any(static line => line.Contains("<doc>", StringComparison.Ordinal));
     }
 
     [GeneratedRegex("^(?=diff --git )", RegexOptions.Multiline | RegexOptions.CultureInvariant, 1000)]
@@ -409,9 +425,9 @@ internal static partial class DiffRunner
     private static async Task<PackageInput> ReadPackageAsync(string path, CancellationToken token)
         => new(path, await File.ReadAllBytesAsync(path, token).ConfigureAwait(false), File.GetLastWriteTimeUtc(path).ToString("O"));
 
-    // `Serilog 4.3.0`: nothing on the disk has the name, and the second one is a version.
-    internal static bool IsPackageWithVersion(string? id, string? version)
-        => id is not null && version is not null && NuGetVersion.TryParse(version, out _) && !Path.Exists(id) && !Path.Exists(version);
+    // `Serilog 4.3.0`, also where a directory has the name of the package. Two arguments can be paths, three can't.
+    internal static bool IsPackageWithVersion(string? id, string? version, string? newVersion)
+        => id?.AsSpan().IndexOfAny('/', '\\') < 0 && NuGetVersion.TryParse(version, out _) && (newVersion is not null || !Path.Exists(version));
 
     internal static async Task<DiffReport> CompareVersionsAsync(PackageFeed feed, string source, string id, string oldVersion, string? newVersion, string? framework, string typePattern, CancellationToken token)
     {
@@ -554,8 +570,12 @@ internal static partial class DiffRunner
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
             UseShellExecute = false
         };
+        // Without this a name with an umlaut comes in quotes, as octal numbers.
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("core.quotePath=false");
         psi.ArgumentList.Add("--no-pager");
         psi.ArgumentList.Add("diff");
         psi.ArgumentList.Add("--no-index");

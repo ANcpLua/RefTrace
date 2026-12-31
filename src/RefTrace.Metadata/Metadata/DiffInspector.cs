@@ -381,7 +381,7 @@ public static class DiffInspector
             var sample = hasAfter ? after.Method : before.Method;
             if ((gained.IsEmpty && lost.IsEmpty) || generated.Contains(sample.Type) || !PeMetadata.MatchesType(sample.Type, typePattern)) continue;
             var change = !hasBefore ? "added" : !hasAfter ? "removed" : "changed";
-            changes.Add(new(sample.Assembly, sample.Type, sample.Method, sample.Signature, change, gained, lost));
+            changes.Add(new(sample.Assembly, EffectMethod.WithoutFileHash(sample.Type), sample.Method, EffectMethod.WithoutFileHash(sample.Signature), change, gained, lost));
         }
 
         return changes.ToImmutable();

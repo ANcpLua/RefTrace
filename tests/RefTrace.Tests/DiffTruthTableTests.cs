@@ -27,6 +27,7 @@ public sealed class DiffTruthTableTests
         Row("CallerPath"),
         Row("FileLocal"),
         Row("FileLocalTwin"),
+        Row("FileLocalEffect"),
         Row("FromAGenerator"),
         Row("HiddenConstants"),
         Row("MovedMembers"),
@@ -142,13 +143,14 @@ public sealed class DiffTruthTableTests
         => Assert.AreEqual(Text(changed, added, removed),
             Text(Of(type, There.ChangedMethods), Of(type, There.AddedMethods), Of(type, There.RemovedMethods)));
 
-    // No row looks at a method of <PrivateImplementationDetails>, of an anonymous type or of a file-local type.
+    // No row looks at a method of <PrivateImplementationDetails>, of an anonymous type or of a file-local type. Of those
+    // only the one that FileLocalEffect.cs changes has a line.
     [TestMethod]
     public void Diff_NamesNothingOutsideTheTable()
     {
         string[] named = [.. There.ChangedMethods, .. There.AddedMethods, .. There.RemovedMethods];
         var seen = Table.SelectMany(row => Of(row.Value.Type, named).Select(rest => Namespace + row.Value.Type + rest));
-        Assert.AreEqual("", List(named.Except(seen)));
+        Assert.AreEqual("RefTrace.Diff.<FileLocalEffect>F__Source.Text(String)", List(named.Except(seen)));
     }
 
     // What an attribute says changes no instruction. The types Attributes and AttributesInTables say what differs.

@@ -126,12 +126,13 @@ none has it and all were read, and 2 when none has it and one could not be read.
 the name but some IDs contain it, `why` and `packages --package` name up to five of them.
 `check` puts the violations of all projects into one report, a violation that several frameworks
 share once. A project that cannot be read ends it with exit 2 and is named, and a pass says what it
-looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.`
+looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A `--forbid-package` with a comma, a
+semicolon, a slash or a blank is `invalid-argument`, because no package ID holds one.
 
 Explicit `.slnx` or `.sln` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
 it does not scan the solution's directory. Paths resolve relative to the solution file,
 including entries in logical solution folders. Both slash styles are accepted, repeated normalized paths are
-selected once, and non-.NET projects and solution items are ignored. Malformed XML,
+selected once, and non-.NET projects and solution items are ignored. In a `.slnx`, malformed XML,
 an invalid root, or a project without a Path returns `invalid-solution`; a missing
 listed .NET project returns `file-not-found` with its resolved path. An empty solution
 or one with no .NET projects returns `project-not-found`. Solutions are never read as
@@ -155,8 +156,8 @@ method (C# 15, `runtime-async=on`) has no state machine: its calls have the meth
 `caller` and no `declaredMethod`. Lambdas and local functions are reported under their
 compiler-generated names only. A call in a type with `[GeneratedCode]` has `isGenerated` in the JSON.
 The text counts these and lists the others, and `--fail-on-findings` leaves them out: the JSON source
-generator writes hundreds of them so that a program can be trimmed. `reflection`, `effects`, `layers`
-and `shapes` refuse a reference assembly, which has no code to read.
+generator writes hundreds of them so that a program can be trimmed. `reflection`, `effects`, `layers`,
+`shapes` and `aot inspect` refuse a reference assembly, which has no code to read.
 
 `layers` reads managed metadata and IL across one or more DLL/EXE files without loading them
 to build the static type and namespace dependency graph. Every edge records its source type,
@@ -1015,7 +1016,7 @@ does not establish AOT compatibility.
   types, both commands end with exit 2 and name the first one and its assembly. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
 * **Packages in `ref diff`:** `ref diff Serilog 4.3.0 4.4.2` downloads both versions from `--source`, and without the
-  second one it takes the newest listed stable version. Of `lib/` and `ref/` one framework folder is compared: the
+  second version it takes the newest listed stable one. Of `lib/` and `ref/` one framework folder is compared: the
   newest that both packages have, or the one of `--framework`. When they share none, a note says which two were taken.
   An assembly that lies in both is taken from `lib/`, because one in `ref/` has no method bodies. Every other DLL or EXE
   of the package (`analyzers/`, `tools/`, build tasks) is compared with the one at the same path, so an analyzer that
@@ -1028,8 +1029,8 @@ does not establish AOT compatibility.
 * **Directories in `ref diff`:** Two version directories of the NuGet cache (`~/.nuget/packages/serilog/4.3.0`) are compared as packages. Else each managed
   DLL and EXE that both directories have at the same path is compared, except satellite assemblies. `git diff
   --no-index` then compares both directories as a whole, so its part also lists files that only one of them has and
-  native DLLs. The compared assemblies are left out of it, and so are the `.pdb` and the `.xml` of the same name beside
-  them, which every build writes anew. A directory can be given as a link (`current -> v2`). In it, links to files are
+  native DLLs. The compared assemblies are left out of it. So are the `.pdb` and the documentation (`<doc>`) `.xml` of the
+  same name beside an assembly that differs, which every build writes anew; a note says how many. A directory can be given as a link (`current -> v2`). In it, links to files are
   followed and links to directories aren't. An assembly that can't be read is named in a note.
 * **`--type` in `ref diff`:** Only the matching types are compared, and the layers, which are about namespaces, are left
   out.

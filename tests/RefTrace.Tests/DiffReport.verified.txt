@@ -1,7 +1,7 @@
 Before: <old> | v<version> | .NETCoreApp,Version=v11.0 | <build> | <time> | sha256:<hash>
 After:  <new> | v<version> | .NETCoreApp,Version=v11.0 | <build> | <time> | sha256:<hash>
 Note: Not listed: 1 changed method(s) in types that a source generator wrote.
-Assembly RefTrace.Diff: 22 API types, 136 methods, 12 attributes, 10 declarations, 4 embedded files, 1 effect, 1 layer
+Assembly RefTrace.Diff: 22 API types, 137 methods, 12 attributes, 10 declarations, 4 embedded files, 3 effects, 1 layer
   api changed RefTrace.Diff.AddedMethod
     + public static System.Int32 Newcomer(System.String path)
   api added RefTrace.Diff.AddedType
@@ -55,7 +55,9 @@ Assembly RefTrace.Diff: 22 API types, 136 methods, 12 attributes, 10 declaration
   api changed RefTrace.Diff.ShiftedStateMachines
     + public static System.Collections.Generic.IEnumerable`1<System.Int32> AddedItems(System.Int32 first)
     + public static System.Threading.Tasks.Task`1<System.Int32> AddedAsync(System.Threading.Tasks.Task`1<System.Int32> pending)
+  effect changed RefTrace.Diff.<FileLocalEffect>F__Source.Text(String): +filesystem
   effect added RefTrace.Diff.AddedMethod.Newcomer(String): +filesystem,mutable-static
+  effect: 1 more through methods they call; --json lists them
   layer namespace-dependency removed: RefTrace.Diff => System.Diagnostics.CodeAnalysis
   method + RefTrace.Diff.AddedMethod.Newcomer(String)
   method + RefTrace.Diff.AddedType.Run(Int32)
@@ -77,6 +79,7 @@ Assembly RefTrace.Diff: 22 API types, 136 methods, 12 attributes, 10 declaration
   method - RefTrace.Diff.ChangedParameters.Send(String)
   method - RefTrace.Diff.RemovedMethod.Dropped(Int32)
   method - RefTrace.Diff.RemovedType.Run(Guid)
+  method ~ RefTrace.Diff.<FileLocalEffect>F__Source.Text(String)
   method ~ RefTrace.Diff.Accessors+Money.op_Addition(Accessors+Money,Accessors+Money)
   method ~ RefTrace.Diff.Accessors.get_Level()
   method ~ RefTrace.Diff.Accessors.get_Limit()

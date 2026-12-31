@@ -11,7 +11,7 @@ The commands answer in the folder you stand in, say less, and call nothing clean
   * `ref check` reads every project of the solution or directory, every framework and every runtime identifier, and a
     project that it can't read ends it with exit 2. `--forbid-package 'A,B'` is refused: it always passed, because no
     package ID holds a comma.
-  * `effects`, `shapes`, `layers` and `reflection` refuse a reference assembly, which has no code for them to read.
+  * `effects`, `shapes`, `layers`, `reflection` and `aot inspect` refuse a reference assembly, which has no code to read.
   * A project that a `.sln` lists and that doesn't exist is an error in `warnings` and `unused`, as in a `.slnx`.
 * **A gate that was red without a reason passes:**
   * `ref unused` only advises on the packages that others bring along (`transitive-bloat`), in one line; `--json` has them
@@ -20,7 +20,7 @@ The commands answer in the folder you stand in, say less, and call nothing clean
     `JsonSerializerContext` had hundreds of rows, and `--fail-on-findings` could not pass. `--json` keeps them, with
     `isGenerated`.
   * `ref shapes` knows that the framework calls the public methods of a type handed to `UseMiddleware<T>`,
-    `AddHostedService<T>`, `MapGrpcService<T>`, `AddHttpClient<T>`, `Configure<T>` and a dozen more. A constructor that takes
+    `AddHostedService<T>`, `MapGrpcService<T>`, `AddHttpClient<T>`, `Configure<T>` and others. A constructor that takes
     its own type is a cycle only when the container creates that type. Hosted services take part in the check for captive
     dependencies.
 * **`ref why` in the root of a repository** asks every project, and no longer wants you to choose one. It shows the path in
@@ -35,8 +35,8 @@ The commands answer in the folder you stand in, say less, and call nothing clean
   `~/.nuget/packages` are compared as packages.
 * **`ref diff` is shorter:** it names an effect only for a method that changed itself and counts the ones that came through a
   method it calls (two patch versions of Microsoft.OpenApi: 99 lines instead of 1,831). An assembly with the same changes as
-  one above says so in a line. Of two directories the part of git leaves out the compared assemblies and the `.pdb` and
-  `.xml` beside them, so two builds of the same source end with "No differences found, only other bytes."
+  one above says so in a line. Of two directories the part of git leaves out the compared assemblies and only counts the
+  symbols and documentation beside them, so two builds of the same source end with "No differences found, only other bytes."
 * **`ref diff` and `ref api --since`:** a type that the newer assembly forwards to another one is `moved` (with `movedTo`) and
   not `removed`: `Azure.Identity` 1.21 seemed to have lost all its 55 types. `ref api --since` lists what can break a caller
   first and says how many members are gone.
@@ -51,8 +51,8 @@ The commands answer in the folder you stand in, say less, and call nothing clean
   `MSB3073` was left. `--rid` defaults to this machine, and `-r` and `-o` work as in `dotnet publish`.
 * **`ref runtime`** puts each assembly under the directory it came from, because two `Newtonsoft.Json` looked the same.
   **`ref processes`** names the app behind `dotnet`, as in `dotnet Shop`. **`ref sdk`** says which `global.json` decided.
-* **`ref outdated`** looks a prerelease package up once more when `dotnet list package` answers "Not found at the sources", and
-  puts the packages without an answer into one line each.
+* **`ref outdated`** looks a prerelease package up once more when `dotnet list package` answers with no version, such as "Not
+  found at the sources". What stays without an answer is one line for each package, version and answer.
 * **`ref warnings --files` and `ref cleanup`** take paths from the current directory first and then from the folder of the
   solution. The header of `warnings` and `suppressions` says when another SDK runs than `global.json` pins.
 * **Output into a pipe or a file** was broken at 110 characters, in the middle of names and paths, so `grep` missed them. Now

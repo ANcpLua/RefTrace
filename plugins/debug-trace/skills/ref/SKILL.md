@@ -33,18 +33,18 @@ What you say before that is a guess, so call it one.
 | Which `#pragma`, `NoWarn` and other suppressions can go? | `ref suppressions` |
 | Bring the files I changed into the repository's style | `ref cleanup <file>...` |
 | Which methods are dead, which DI registrations are traps? | `ref shapes <dll>...` |
-| Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check --forbid-package '<glob>'`, which reads every project of the folder |
+| Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check --forbid-package '<glob>'`, which reads every project of the solution or folder |
 | What is in this DLL, and does it use reflection? | `ref assembly <dll>`, `ref reflection <dll>` |
 | Which DLL did the running process load, and from where? | `ref processes`, then `ref runtime --pid <pid>` |
-| Does it work as Native AOT? | `ref aot publish <project> --rid <rid> --output <dir>` tries it; `ref aot inspect <dll>` only finds hints |
+| Does it work as Native AOT? | `ref aot publish <project> --output <dir>` tries it; `ref aot inspect <dll>` only finds hints |
 | Which SDK does this folder select, and why? | `ref sdk` |
 
 ## Reading an answer
 
 - **Exit status:** 0 is a clean answer, 1 means that something you asked to forbid or find was found, 2 means that the
   check could not run. Treat 2 as no answer, also when the output lists something. Two commands read the other way:
-  `ref why` ends with 0 when it found a path and with 1 when there is none (2 when it could not read every project), and
-  `ref aot publish` with 1 when the publish failed. `ref diff` ends with 0 also when it found differences: then
+  `ref why` ends with 0 when it found a path and with 1 when there is none (2 when none has it and one
+  project could not be read), and `ref aot publish` with 1 when the publish failed. `ref diff` ends with 0 also when it found differences: then
   `data.isEmpty` is `false` in the `--json` report.
 - `diff` compares what the compiled methods do, without the source. Give it two Release builds or two Debug builds: of one
   each it lists no changed method bodies, and says so.
