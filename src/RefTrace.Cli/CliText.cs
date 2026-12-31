@@ -20,4 +20,9 @@ internal static class CliText
 
     internal static string ShownSolution(string root, string solution)
         => Path.GetRelativePath(Path.GetDirectoryName(root) ?? root, solution).Replace('\\', '/');
+
+    internal static string SdkLabel(string sdkVersion, string? globalJson, string? pinnedSdkVersion)
+        => pinnedSdkVersion is null || globalJson is null ? $"SDK {sdkVersion}"
+            : pinnedSdkVersion == sdkVersion ? $"SDK {sdkVersion}, pinned by {globalJson}"
+            : $"SDK {sdkVersion} ({globalJson} pins {pinnedSdkVersion})";
 }

@@ -20,7 +20,7 @@ public static partial class CliApplication
               over-scoped-package  Shared Directory.Build.props <PackageReference> injected into N projects where fewer than N actually use it.
               fan-out-bloat        Non-PrivateAssets="all" <PackageReference> in a non-packable helper library whose callers in that library are only reached by 1 of K downstream projects.
               sdk-profile-bloat    Broad SDK profile (such as TestingExtensionsProfile=AllMicrosoft) injecting optional testing extensions into every test project.
-              transitive-bloat     Telemetry (Application Insights / MTP telemetry), Fakes, or OS-specific transitive packages on a platform-neutral target (fails); older-TFM transitive assets (advisory).
+              transitive-bloat     Telemetry (Application Insights / MTP telemetry), Fakes, OS-specific transitive packages on a platform-neutral target, and older-TFM transitive assets (advisory; use `ref check --forbid-package` to fail on a specific package).
 
             Compile-time-stripped [Conditional] attribute packages (such as JetBrains.Annotations) are verified against the project's compiled C# source files using metadata + lexical scanning. Uncertain or non-IL packages (analyzers, build/buildTransitive targets, native/runtime-only bindings, packable dependencies, transitive pins) are classified transparently and never reported as false-positive unused.
             """);
@@ -113,9 +113,11 @@ internal static class UnusedText
         if (advisory.Length > 0)
         {
             lines.Add("");
-            lines.Add($"advisory transitive bloat ({advisory.Length})  does not fail --gate");
-            foreach (var row in advisory)
-                lines.AddRange(DetailRows(row));
+            var grouped = advisory
+                .GroupBy(item => item.BloatKind ?? item.Category, StringComparer.Ordinal)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .Select(group => $"{group.Count()} {group.Key}");
+            lines.Add($"advisory transitive bloat ({advisory.Length}): {string.Join(", ", grouped)}  (--json lists each package and why chain; does not fail --gate)");
         }
 
         if (report.SdkInjected.Count > 0)
@@ -143,7 +145,7 @@ internal static class UnusedText
         lines.Add("");
         lines.Add(report.Verdict == "pass"
             ? "PASS  no dead, over-scoped, fan-out, or actionable bloated dependencies"
-                + (advisory.Length == 0 ? "" : $"; {CliText.Plural(advisory.Length, "advisory older-TFM transitive")} listed")
+                + (advisory.Length == 0 ? "" : $"; {CliText.Plural(advisory.Length, "advisory transitive bloat finding")}")
             : $"FAIL  {CliText.Plural(failing.Length, "finding")}: {CategorySummary(failing)}");
         return string.Join('\n', lines);
     }

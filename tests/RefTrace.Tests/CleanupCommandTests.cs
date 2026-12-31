@@ -238,4 +238,36 @@ public sealed class CleanupCommandTests(TestContext context)
         foreach (var option in new[] { "--solution", "--profile", "--configuration", "--json" }) Assert.Contains(option, help.Output);
         Assert.Contains("cleanup <file>...", (await Fixtures.RunCliAsync(context, "help")).Output);
     }
+
+    [TestMethod]
+    public async Task RelativeFileResolvesAgainstSolutionRoot_WhenCurrentDirectoryIsOutside()
+    {
+        var checkout = await Checkout.CreateAsync(context);
+        var outsideCwd = PathSpelling.RealPath(Directory.CreateDirectory(
+            Path.Combine(context.TestTempDirectory!, "outside-cwd-" + Guid.NewGuid().ToString("N"))).FullName);
+        await using var output = new StringWriter();
+        await using var error = new StringWriter();
+
+        var exit = await CliApplication.RunAsync(["cleanup", "src/Mine.cs", "-s", checkout.Root],
+            output, error, packageSource: null, context.CancellationToken, checkout.Host with { CurrentDirectory = outsideCwd });
+
+        Assert.AreEqual(0, exit, error.ToString() + output);
+        Assert.Contains("--include=src/Mine.cs", checkout.Cleanup.Arguments.ToArray());
+    }
+
+    [TestMethod]
+    public async Task DirectoryAsFile_FailsWithInvalidArgumentNamingDirectory()
+    {
+        var checkout = await Checkout.CreateAsync(context);
+        var relative = await RunAsync(checkout, "src");
+        var absolute = await RunAsync(checkout, Path.Combine(checkout.Root, "src"));
+
+        Assert.AreEqual(2, relative.Exit);
+        Assert.Contains("error [invalid-argument]", relative.Error);
+        Assert.Contains("is a directory, not a file", relative.Error);
+        Assert.AreEqual(2, absolute.Exit);
+        Assert.Contains("error [invalid-argument]", absolute.Error);
+        Assert.Contains("is a directory, not a file", absolute.Error);
+        Assert.IsEmpty(checkout.Requests);
+    }
 }

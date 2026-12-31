@@ -91,7 +91,7 @@ internal static class SuppressionsText
         var measured = judged.Where(row => row.Silences is not null).ToArray();
         var fresh = judged.Where(row => row.New is not null).ToArray();
         var since = report.Base?.Ref ?? "the default branch";
-        var sdk = report.GlobalJson is null ? $"SDK {report.SdkVersion}" : $"SDK {report.SdkVersion}, pinned by {report.GlobalJson}";
+        var sdk = CliText.SdkLabel(report.SdkVersion, report.GlobalJson, report.PinnedSdkVersion);
         List<string> lines =
         [
             $"ref suppressions{(report.Gate ? " --gate" : "")}{(report.Measured ? " --measure" : "")}{(report.Online ? " --online" : "")}  "

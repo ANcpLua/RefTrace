@@ -25,7 +25,7 @@ public static partial class CliApplication
             jb's cache for a solution is the folder <cache>/inspectcode/<jb version>/<solution name>-<hash>, with a file <solution name>-<hash>.rules beside it. <cache> is the folder that REFTRACE_CACHE names, else ~/Library/Caches/RefTrace (macOS), $XDG_CACHE_HOME/RefTrace or ~/.cache/RefTrace (Linux), %LOCALAPPDATA%\RefTrace\Cache (Windows). <hash> is the first 16 hex digits of the SHA-256 of the solution file's full path. Deleting the folder costs one slower run.
             """);
         var solution = new Argument<string>("solution") { Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => ".", Description = ".slnx, .sln or project file, or a folder with one (default: current directory)." };
-        var files = new Option<string[]>("--files") { Arity = ArgumentArity.OneOrMore, AllowMultipleArgumentsPerToken = true, Description = "Report only these files, for example the ones you changed; relative to the current directory or absolute." };
+        var files = new Option<string[]>("--files") { Arity = ArgumentArity.OneOrMore, AllowMultipleArgumentsPerToken = true, Description = "Report only these files, for example the ones you changed; relative to the current directory, the solution folder, or absolute." };
         var gate = new Option<bool>("--gate") { Description = "Print only what fails, one finding per line in a fixed order, and no suggestions; needs jb pinned in the repository's tool manifest." };
         var all = new Option<bool>("--all") { Description = "Also list Rider's suggestions, which never fail; without it they are not listed. Not with --gate." };
         var riderOnly = new Option<bool>(WarningsInspector.RiderOnlyOption) { Description = "Run Rider's inspections alone, without the rebuild that lists the build's warnings and errors. For a solution whose own build, with warnings as errors, has just succeeded; the report says that the build was not run." };
@@ -56,7 +56,7 @@ internal static class WarningsText
     {
         var build = report.Build;
         var rider = report.Rider;
-        var sdk = build.PinnedSdkVersion is null ? $"SDK {build.SdkVersion}" : $"SDK {build.SdkVersion}, pinned by {build.GlobalJson}";
+        var sdk = CliText.SdkLabel(build.SdkVersion, build.GlobalJson, build.PinnedSdkVersion);
         var jb = rider.Origin == "tool-manifest" ? $"jb {rider.PinnedVersion} pinned in {rider.Manifest}" : "global jb";
         var built = $"{sdk}{(build.Configuration is null ? "" : $", {build.Configuration}")}";
         // The option that kept the build engine from running. Its line then has no counts, no result and no time

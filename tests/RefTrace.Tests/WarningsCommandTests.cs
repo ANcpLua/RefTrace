@@ -928,7 +928,7 @@ public sealed class WarningsCommandTests(TestContext context)
             (rider.GetProperty("origin").GetString(), rider.GetProperty("manifest").GetString(), rider.GetProperty("pinnedVersion").GetString(), rider.GetProperty("version").GetString()));
         Assert.AreEqual(4, rider.GetProperty("disabledSettingsLayers").GetArrayLength());
         var notes = string.Join('\n', data.GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
-        Assert.Contains("global.json pins SDK 11.0.100; dotnet selected 11.0.101.", notes);
+        Assert.DoesNotContain("pins SDK", notes);
         Assert.Contains("Local constants", notes);
         var findings = data.GetProperty("findings").EnumerateArray().ToArray();
         Assert.HasCount(2, findings);
@@ -1370,5 +1370,51 @@ public sealed class WarningsCommandTests(TestContext context)
             Assert.Contains("error [cache-lock-timeout]", result.Error);
             _ = holder.Folder;
         }
+    }
+
+    [TestMethod]
+    public async Task Files_ResolveAgainstSolutionRootWhenCurrentDirectoryIsOutside_AndRejectDirectories()
+    {
+        var engines = new Engines(context);
+        var outsideCwd = PathSpelling.RealPath(Directory.CreateDirectory(
+            Path.Combine(context.TestTempDirectory!, "outside-cwd-" + Guid.NewGuid().ToString("N"))).FullName);
+        await using var output = new StringWriter();
+        await using var error = new StringWriter();
+
+        var exit = await CliApplication.RunAsync(["warnings", engines.Root, "--files", "src/App/A.cs"],
+            output, error, packageSource: null, context.CancellationToken, engines.Host with { CurrentDirectory = outsideCwd });
+
+        Assert.AreEqual(0, exit, error.ToString() + output);
+        Assert.Contains("--include=src/App/A.cs", engines.Inspect.Arguments.ToArray());
+
+        var dirResult = await RunAsync(engines, "--files", "src/App");
+        Assert.AreEqual(2, dirResult.Exit);
+        Assert.Contains("error [invalid-argument]", dirResult.Error);
+        Assert.Contains("is a directory, not a file", dirResult.Error);
+
+        // When a relative path exists under both CWD (inside root) and root, CWD wins.
+        var cwdEngines = new Engines(context);
+        cwdEngines.Write("Same.cs", "");
+        cwdEngines.Write("src/App/Same.cs", "");
+        await using var cwdOut = new StringWriter();
+        await using var cwdErr = new StringWriter();
+        var cwdExit = await CliApplication.RunAsync(["warnings", cwdEngines.Root, "--files", "Same.cs"],
+            cwdOut, cwdErr, packageSource: null, context.CancellationToken, cwdEngines.Host with { CurrentDirectory = Path.Combine(cwdEngines.Root, "src", "App") });
+        Assert.AreEqual(0, cwdExit, cwdErr.ToString() + cwdOut);
+        Assert.Contains("--include=src/App/Same.cs", cwdEngines.Inspect.Arguments.ToArray());
+    }
+
+    [TestMethod]
+    public async Task SdkRollForward_IsShownInHeaderWithoutContradictionOrDuplicateNote()
+    {
+        var engines = new Engines(context);
+        engines.Write("global.json", """{ "sdk": { "version": "11.0.100", "rollForward": "latestPatch" } }""");
+
+        var result = await RunAsync(engines);
+
+        Assert.AreEqual(0, result.Exit, result.Error + result.Output);
+        Assert.Contains("dotnet build       0 errors, 0 warnings  (SDK 11.0.101 (global.json pins 11.0.100), build succeeded, 0.0 s)", result.Output);
+        Assert.DoesNotContain("pinned by global.json", result.Output);
+        Assert.DoesNotContain("dotnet selected 11.0.101", result.Output);
     }
 }
