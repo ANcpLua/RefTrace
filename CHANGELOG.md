@@ -17,6 +17,8 @@ The commands answer in the folder you stand in, say less, and call nothing clean
     `AddHttpClient<T>` as transient, so a singleton that takes one is a captive dependency.
   * `effects`, `shapes`, `layers`, `reflection` and `aot inspect` refuse a reference assembly, which has no code to read.
   * A project that a `.sln` lists and that doesn't exist is an error in `warnings` and `unused`, as in a `.slnx`.
+  * `ref outdated` said "nothing is outdated" of projects with a `packages.config`, which it doesn't read. Now it names them
+    and ends with exit 2.
 * **A gate that was red without a reason passes:**
   * `ref unused` only advises on the packages that others bring along (`transitive-bloat`), in one line; `--json` has them
     all. To forbid one, use `ref check --forbid-package`.

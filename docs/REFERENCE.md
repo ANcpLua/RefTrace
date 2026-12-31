@@ -683,7 +683,7 @@ same input as `warnings` and runs in the solution's folder.
   version and answer across the projects that hit them. An error-level problem in the answer, such as a restore that failed inside
   the command, is a check that could not run; the answer still is valid JSON without projects, and would
   otherwise read as "nothing outdated". `is not a PackageReference project`, which every `.esproj` gets, is
-  no failure.
+  no failure, but a project with a `packages.config` gets it too, and those are named as not checked.
 * **Pins.** What that command leaves out: the local tools that `dotnet tool list --local` resolves, the
   `msbuild-sdks` of the `global.json` the SDK uses (the first one up the folders, comments allowed), and the
   tools of a manifest that dotnet never reads. dotnet looks for `.config/dotnet-tools.json`, then
