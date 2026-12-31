@@ -5,8 +5,8 @@
 * **`ref diff <package> <old version> [<new version>]`:** downloads both versions of a package and says what changed,
   such as `ref diff Serilog 4.3.0 4.4.2`. Without the new version it takes the newest listed stable one.
 * **`ref diff`** names an effect only for a method that changed itself, and counts the ones that came through a method it
-  calls: between two patch versions of Microsoft.OpenApi that is 99 lines instead of 1,831. Two directories that hold one
-  `.nupkg` each, as in `~/.nuget/packages`, are compared as packages. Of two other directories the part of git leaves out
+  calls: between two patch versions of Microsoft.OpenApi that is 99 lines instead of 1,831. Two version
+  directories of `~/.nuget/packages` are compared as packages. Of two other directories the part of git leaves out
   the compared assemblies and the `.pdb` and `.xml` beside them, so two builds of the same source end with "No
   differences found, only other bytes.", and an assembly with the same changes as one above says so in a line.
 * **`ref aot publish`** names the reason of a failure: the lines of the Native AOT compiler were dropped, and "failed" with

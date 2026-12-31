@@ -438,21 +438,26 @@ public sealed class DiffTests(TestContext context)
         => [.. report.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray()
             .Select(a => $"{a.GetProperty("name").GetString()} {(a.GetProperty("identicalBytes").GetBoolean() ? "same" : "differs")}")];
 
-    // As in ~/.nuget/packages/<id>/<version>, where the package lies beside everything in it.
+    // In ~/.nuget/packages/<id>/<version> the package lies beside everything in it, and .nupkg.metadata tells that place. A
+    // build directory can hold a package too, and there the DLL beside it is what counts.
     [TestMethod]
-    public async Task FoldersWithOnePackageEach_AreComparedAsPackages()
+    [DataRow(".nupkg.metadata", "package: lib/net10.0/Gen.dll same")]
+    [DataRow("nothing.special", "directory: Gen.dll differs")]
+    public async Task FolderOfTheNuGetCache_IsComparedAsItsPackage(string marker, string expected)
     {
         var (before, after) = (TempDir(), TempDir());
         var assembly = await File.ReadAllBytesAsync(OrdersPath("Old"), context.CancellationToken);
         WritePackage(Path.Combine(before, "gen.1.0.0.nupkg"), "Gen", "1.0.0", "gen", null, [], [("lib/net10.0/Gen.dll", assembly)]);
         WritePackage(Path.Combine(after, "gen.1.0.1.nupkg"), "Gen", "1.0.1", "gen", null, [], [("lib/net10.0/Gen.dll", assembly)]);
         File.Copy(OrdersPath("Old"), Path.Combine(before, "Gen.dll"));
+        File.Copy(OrdersPath("New"), Path.Combine(after, "Gen.dll"));
+        await File.WriteAllTextAsync(Path.Combine(before, marker), "{}", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, marker), "{}", context.CancellationToken);
 
         var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
 
         using var doc = JsonDocument.Parse(result.Output);
-        Assert.AreEqual("package", doc.RootElement.GetProperty("data").GetProperty("mode").GetString());
-        Assert.AreSequenceEqual(["lib/net10.0/Gen.dll same"], ComparedAssemblies(doc));
+        Assert.AreEqual(expected, $"{doc.RootElement.GetProperty("data").GetProperty("mode")}: {string.Join(", ", ComparedAssemblies(doc))}");
     }
 
     [TestMethod]

@@ -278,8 +278,7 @@ internal static partial class DiffRunner
         {
             if (framework is not null)
                 throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
-            // ~/.nuget/packages/serilog/4.3.0 holds the package and everything in it once more, unpacked.
-            return Directory.GetFiles(oldPath, "*.nupkg") is [var oldPackage] && Directory.GetFiles(newPath, "*.nupkg") is [var newPackage]
+            return PackageInCache(oldPath) is { } oldPackage && PackageInCache(newPath) is { } newPackage
                 ? await RunAsync(oldPackage, newPackage, framework, typePattern, ignoredInput, token).ConfigureAwait(false)
                 : await CompareDirectoriesAsync(oldPath, newPath, typePattern, ignoredInput, token).ConfigureAwait(false);
         }
@@ -312,6 +311,11 @@ internal static partial class DiffRunner
             throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
         return await RunTextDiffAsync(oldPath, newPath, "file", ignoredInput, token).ConfigureAwait(false);
     }
+
+    // ~/.nuget/packages/serilog/4.3.0 holds the package and, once more, everything in it. NuGet puts .nupkg.metadata beside
+    // them, and a build directory that happens to hold a package has no such file.
+    private static string? PackageInCache(string directory)
+        => File.Exists(Path.Combine(directory, ".nupkg.metadata")) && Directory.GetFiles(directory, "*.nupkg") is [var package] ? package : null;
 
     // git says of two DLLs only that they differ, so the assemblies that both folders have are compared as well.
     private static async Task<DiffReport> CompareDirectoriesAsync(string oldPath, string newPath, string typePattern, Ward.EquatableArray<string> ignoredInput, CancellationToken token)

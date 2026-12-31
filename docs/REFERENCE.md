@@ -991,7 +991,7 @@ does not establish AOT compatibility.
 * **Effects in `ref diff`:** The text names an effect only for a method that is new, gone or changed itself, and counts
   the others, which came through a method they call. `effectChanges` in the JSON has all of them, and so has the text when
   method bodies are not compared.
-* **Directories in `ref diff`:** Two directories that hold one `.nupkg` each are compared as packages. Else each managed
+* **Directories in `ref diff`:** Two version directories of the NuGet cache (`~/.nuget/packages/serilog/4.3.0`) are compared as packages. Else each managed
   DLL and EXE that both directories have at the same path is compared, except satellite assemblies. `git diff
   --no-index` then compares both directories as a whole, so its part also lists files that only one of them has and
   native DLLs. The compared assemblies are left out of it, and so are the `.pdb` and the `.xml` of the same name beside
