@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.28.0
 
 * **`ref diff` (alias `dif`):** says what changed between two builds of a DLL or EXE, two `.nupkg` packages, two
   directories or two other files. For assemblies it compares the identity, the public API, what each method does, the
