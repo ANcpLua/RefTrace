@@ -8,8 +8,8 @@
   the layers. A rebuild of the same source, a renamed local variable, another folder and another version make no
   difference. Of a package it compares the newest framework folder that both have, every DLL and EXE outside `lib/` and
   `ref/` (analyzers, tools, build tasks), the dependencies, the `.nuspec` and the hash of each file. Of two directories,
-  such as what runs on a server and what was built, it compares every DLL and EXE that both have, and the rest with
-  `git diff --no-index`, as it does for two text files. Without paths it asks for them in a terminal: both fit into one
+  such as what runs on a server and what was built, it compares every managed DLL and EXE that both have, and runs
+  `git diff --no-index` over both, as it does for two text files. Without paths it asks for them in a terminal: both fit into one
   paste, with quotes, `\ ` escapes, spaces and `~/`, and text behind them is ignored. The report is `kind: "diff"` with
   `schemaVersion: 2`. "Evidence and limits" in `docs/REFERENCE.md` says what the comparison leaves out.
 * **`ref help <command>`** takes an alias as well, such as `ref help dif`.

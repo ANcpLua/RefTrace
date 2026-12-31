@@ -43,9 +43,10 @@ What you say before that is a guess, so call it one.
 - **Exit status:** 0 is a clean answer, 1 means that something you asked to forbid or find was found, 2 means that the
   check could not run. Treat 2 as no answer, also when the output lists something. Two commands read the other way:
   `ref why` ends with 0 when it found a path and with 1 when there is none, and `ref aot publish` with 1 when the
-  publish failed. `ref diff` ends with 0 also when it found differences; `isEmpty` in the `--json` report says it.
+  publish failed. `ref diff` ends with 0 also when it found differences: then `data.isEmpty` is `false` in the `--json`
+  report.
 - `diff` compares what the compiled methods do, without the source. Give it two Release builds or two Debug builds: of one
-  each it lists no changed methods, and says so.
+  each it lists no changed method bodies, and says so.
 - `restore-required`: run `dotnet restore <project>` and ask again. `ambiguous-target`: pick one with `--framework`.
 - `effects`, `shapes`, `layers` and `unused` read compiled output, so build first; an old DLL gives an old answer.
 - `--json` gives a report to parse.

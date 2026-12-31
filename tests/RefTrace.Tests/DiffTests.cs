@@ -289,12 +289,12 @@ public sealed class DiffTests(TestContext context)
         var newPkg = Path.Combine(root, "Gen.1.0.1.nupkg");
         WritePackage(oldPkg, "Gen", "1.0.0", "gen", null, [],
         [
-            ("lib/net10.0/Gen.dll", oldBytes), ("tools/net10.0/any/Gen.dll", oldBytes), ("analyzers/dotnet/roslyn5.0/cs/Gen.dll", oldBytes),
+            ("ref/net10.0/Gen.dll", oldBytes), ("lib/net10.0/Gen.dll", oldBytes), ("tools/net10.0/any/Gen.dll", oldBytes), ("analyzers/dotnet/roslyn5.0/cs/Gen.dll", oldBytes),
             ("analyzers/dotnet/roslyn5.6/cs/Gen.dll", oldBytes), ("analyzers/dotnet/roslyn5.6/cs/de/Gen.resources.dll", oldBytes)
         ]);
         WritePackage(newPkg, "Gen", "1.0.1", "gen", null, [],
         [
-            ("lib/net10.0/Gen.dll", newBytes), ("tools/net10.0/any/Gen.dll", newBytes), ("analyzers/dotnet/roslyn5.0/cs/Gen.dll", oldBytes),
+            ("ref/net10.0/Gen.dll", oldBytes), ("lib/net10.0/Gen.dll", newBytes), ("tools/net10.0/any/Gen.dll", newBytes), ("analyzers/dotnet/roslyn5.0/cs/Gen.dll", oldBytes),
             ("analyzers/dotnet/roslyn5.6/cs/Gen.dll", newBytes), ("analyzers/dotnet/roslyn5.6/cs/de/Gen.resources.dll", newBytes)
         ]);
 

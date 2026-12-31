@@ -23,7 +23,6 @@ internal sealed partial class AttributeReader : ICustomAttributeTypeProvider<str
         "System.CodeDom.Compiler.GeneratedCodeAttribute",
         // The version, the framework and Debug or Release stand at the head of the report.
         "System.Diagnostics.DebuggableAttribute",
-        "System.Reflection.AssemblyConfigurationAttribute",
         "System.Reflection.AssemblyFileVersionAttribute",
         "System.Reflection.AssemblyInformationalVersionAttribute",
         "System.Reflection.DefaultMemberAttribute",

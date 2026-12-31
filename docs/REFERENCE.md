@@ -969,15 +969,20 @@ does not establish AOT compatibility.
   a version and members by their whole signature, so a changed signature is one removed and one added line,
   and a type that moved to another assembly of the same package is no change. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
-* **Packages and directories in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both
-  packages have, or the one of `--framework`. When they share none, a note says which two were taken. Every other DLL or
-  EXE of the package (`analyzers/`, `tools/`, build tasks), and every one of a directory, is compared with the one at the
-  same path, so an analyzer that lies in the folders of three Roslyn versions is compared three times. A directory can
-  be given as a link (`current -> v2`). In it, links to files are followed and links to directories aren't. Native DLLs and
-  satellite assemblies are compared by the hash of the file alone, and an assembly that can't be read is named in a
-  note. In a directory `git diff --no-index` compares the other files, and it lists each DLL that was built again as a
-  binary file that differs, also when nothing in it changed. With `--type` only the
-  matching types are compared, and the layers, which are about namespaces, are left out.
+* **Packages in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both packages have,
+  or the one of `--framework`. When they share none, a note says which two were taken. An assembly that lies in both is
+  taken from `lib/`, because one in `ref/` has no method bodies. Every other DLL or EXE of the package (`analyzers/`,
+  `tools/`, build tasks) is compared with the one at the same path, so an analyzer that lies in the folders of three
+  Roslyn versions is compared three times. Native DLLs and satellite assemblies are compared by the hash of the file, as
+  every file of the package is. Of the `.nuspec` the ID, the version, the description, the tags and the dependencies are
+  compared, and any other change in it shows as another hash.
+* **Directories in `ref diff`:** Each managed DLL and EXE that both directories have at the same path is compared,
+  except satellite assemblies. `git diff --no-index` then compares both directories as a whole, so its part also lists
+  files that only one of them has, native DLLs, and each DLL that was built again as a binary file that differs, also
+  when nothing in it changed. A directory can be given as a link (`current -> v2`). In it, links to files are followed
+  and links to directories aren't. An assembly that can't be read is named in a note.
+* **`--type` in `ref diff`:** Only the matching types are compared, and the layers, which are about namespaces, are left
+  out.
 * **Method bodies in `ref diff`:** A method is changed when its compiled body does something else, and a rebuild of the
   same source changes nothing. `MethodBodies.cs` writes each body as text: names and values in place of tokens, the long
   form of each opcode, jumps as distances, local variables in the order of their first use. A lambda, a local function,
@@ -987,36 +992,37 @@ does not establish AOT compatibility.
   `const` names every method that uses it. A renamed range variable of a query (`let`, a second `from`) does count,
   because its name is the name of a property. `override` that became `new virtual`, `[SkipLocalsInit]` and another
   calling convention of a function pointer count as well. The line and the path that the compiler fills in for
-  `[CallerLineNumber]` and `[CallerFilePath]` don't count when the called method lies in the same assembly. The attribute of a method in
-  another assembly can't be seen from here, so there a moved line does count. A member that is `[CompilerGenerated]` in
-  both builds is not listed: a record with one more field shows its two constructors, not its `Equals`. A changed method
-  of a type with `[GeneratedCode]` is counted in a note, and the effects of such a type are left out.
-  Of the same source, only 1 to 10 % of the bodies are equal between Debug and Release (three projects, 2026-12-31), and
-  a reference assembly has none. Changed bodies are then not listed, `methodBodyDiffStatus` is `not-compared`, and a note
-  says why. An async method that one build compiles to a state machine and the other with `runtime-async=on` is counted
-  in a note as well. Another version of the compiler can write other IL for the same source, and the report can't tell.
-  Checked on 2026-12-31 on three pairs of `ANcpLua.Ward` packages (1.0.1 to 1.0.4): the 18 types it named are those of
-  the 18 files that git shows as changed.
+  `[CallerLineNumber]` and `[CallerFilePath]` don't count when the called method lies in the same assembly. The
+  attribute of a method in another assembly can't be seen from here, so there a moved line and another folder do count.
+  A member that is `[CompilerGenerated]` in both builds is not listed: a record with one more field shows its two
+  constructors, not its `Equals`. A changed method of a type with `[GeneratedCode]` is counted in a note, and the
+  effects of such a type are left out. Of the same source, only 1 to 10 % of the bodies are equal between Debug and
+  Release (three projects, 2026-12-31), and a reference assembly has none. Changed bodies are then not listed,
+  `methodBodyDiffStatus` is `not-compared`, and a note says why. An async method that one build compiles to a state
+  machine and the other with `runtime-async=on` is counted in a note as well. Another version of the compiler can write
+  other IL for the same source, and the report can't tell. Checked on 2026-12-31 on three pairs of `ANcpLua.Ward`
+  packages (1.0.1 to 1.0.4): the 18 types it named are those of the 18 files that git shows as changed.
 * **Attributes in `ref diff`:** `attributeChanges` says which attribute the assembly, the module, a type, a member, a
   parameter or a type parameter lost, gained or has with another value, for what both builds hold: a removed
   `[Authorize]` changes no method body. `[MethodImpl]`, `[StructLayout]`, `[FieldOffset]`, `[MarshalAs]` and
   `[Serializable]` are read from the flags and tables that the compiler makes of them. Attributes that stand for a
   keyword or tell of the compiler's own work (`[Nullable]`, `[IsReadOnly]`, `[AsyncStateMachine]`, `[Debugger…]`,
-  `[GeneratedCode]`) are left out, and one that RefTrace doesn't know is shown. The version, the framework and the
-  configuration of the assembly stand at the head of the report instead. The order of attributes and of named arguments,
-  the place in the source that `[TestMethod]` and `[Fact]` take as a path and a line, and the version in the assembly
-  name of a `typeof` don't count. An enum from another assembly shows its number. With `--type` the attributes of the
-  assembly and the module are left out.
-* **Types, constants and embedded files in `ref diff`:** `typeChanges` says of each type that isn't public which base
-  class and interfaces it has now, and whether it is new or gone (`type`), and of each constant that isn't public which
-  value it has (`constant`): an enum that is only parsed or written as text is in no method body. The public ones stand
-  in `apiChanges`. For a struct with sequential layout, public or not, it also says when its fields are others or stand
-  in another order (`struct`), which is what a native call sees. `resourceChanges` names each embedded file that is new,
-  gone or has another content, with its size and the start of its SHA-256; with `--type` it is empty. Of a `.resources`
-  file that both builds have it names the entries, such as a text of a `.resx` before and after, or the XAML of a window
-  in `App.g.resources`. One whose entries ask for a reader of another assembly, as images in WinForms do, is compared as
-  a whole. When nothing differs but the bytes, as after a rebuild with another version, the text ends with
-  `No differences found, only other bytes.`
+  `[GeneratedCode]`) are left out, and one that RefTrace doesn't know is shown. The version, the framework and Debug or
+  Release stand at the head of the report, and the file version and the informational version are left out. The order of
+  attributes and of named arguments, the place in the source that `[TestMethod]` and `[Fact]` take as a path and a line,
+  and the version in the assembly name of a `typeof` don't count. An enum from another assembly shows its number, and
+  when it isn't an `int` the attribute shows its bytes. With `--type` the attributes of the assembly and the module are
+  left out.
+* **Types, constants and embedded files in `ref diff`:** `typeChanges` says of each type that isn't public or protected
+  which base class and interfaces it has now, and whether it is new or gone (`type`), and of each constant that isn't
+  either which value it has (`constant`): an enum that is only parsed or written as text is in no method body. The
+  public ones stand in `apiChanges`. For a struct with sequential layout, public or not, it also says when its fields
+  are others or stand in another order (`struct`), which is what a native call sees. `resourceChanges` names each
+  embedded file that is new, gone or has another content, with its size and the start of its SHA-256; with `--type` it
+  is empty. Of a `.resources` file that both builds have it names the entries, such as a text of a `.resx` before and
+  after, or the XAML of a window in `App.g.resources`. One whose entries ask for a reader of another assembly, as images
+  in WinForms do, is compared as a whole. When nothing differs but the bytes, as after a rebuild with another version,
+  the text ends with `No differences found, only other bytes.`
 * **Missing nodes:** NuGet may retain a dependency constraint for a library excluded from
   a consuming project's target. Such nodes are marked `unresolved`, never silently presented
   as resolved packages. A policy matching one is inconclusive (exit 2). Unmatched unresolved

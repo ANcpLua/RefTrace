@@ -260,7 +260,8 @@ public static class PackageArchive
            && !path.EndsWith(".resources.dll", StringComparison.OrdinalIgnoreCase);
 
     // Reads archive file hashes, .nuspec metadata/dependencies, and the assemblies for `ref diff`: those of one framework
-    // folder of lib/ and ref/, and every other DLL of the package (analyzers/, tools/, tasks/).
+    // folder of lib/ and ref/, and every other DLL of the package (analyzers/, tools/, tasks/). lib/ comes first, because
+    // an assembly in ref/ has no method bodies.
     public static PackageDiffSnapshot ReadForDiff(byte[] package, string source, string? framework = null)
     {
         try
@@ -295,7 +296,7 @@ public static class PackageArchive
                             $"The package has no assemblies for '{framework}'. Its framework folders are given as candidates.", framework, frameworks);
                 assemblies.AddRange(libraries.Where(item => string.Equals(item.Parts[1], selected, StringComparison.OrdinalIgnoreCase))
                     .GroupBy(item => item.Parts[2], StringComparer.OrdinalIgnoreCase)
-                    .Select(group => group.OrderBy(item => item.Parts[0] == "ref" ? 0 : 1).First().Entry)
+                    .Select(group => group.OrderBy(item => item.Parts[0] == "lib" ? 0 : 1).First().Entry)
                     .Select(entry => new PackageEntry(entry.FullName, Bytes(entry, source))));
                 assemblies.AddRange(BuildReferences(archive, selected, assemblies, source));
             }
