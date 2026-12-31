@@ -440,8 +440,7 @@ its folder can ignore `.editorconfig` sections.
   a package or project reference, and for a Rider inspection ReSharper's engine.
 * **Notes.** Known false findings of the jb version in use, with their YouTrack IDs (below 2026.3.0.1:
   RSRP-505432; below 2026.3.1: RSRP-505479 and RSRP-505485; below 2026.3.2: RSRP-505490); a jb version that
-  differs from the Rider installed on a Mac; Rider's built-in naming rules seen in its findings; a
-  `global.json` pin that differs from the SDK dotnet selected; a failed build, whose findings can be incomplete
+  differs from the Rider installed on a Mac; Rider's built-in naming rules seen in its findings; a failed build, whose findings can be incomplete
   because the projects that reference a failing project are not compiled; a build in place that ran with
   warnings left as warnings and was cleaned afterwards; projects that one engine judges or neither does (see
   there); compiler errors that only Rider reports. After a build without an error such an error is most likely
@@ -453,7 +452,9 @@ its folder can ignore `.editorconfig` sections.
   fails the run: Rider shows it as an error, the construct has a form both engines read
   (`new Dictionary<,>(comparer)`), and the same kind of finding, 7 names jb could not resolve, was the only
   sign of a run that read the wrong outputs (see "Projects that one engine judges"). After a failed build the
-  note names only what Rider cannot resolve, since the outputs it reads can be missing.
+  note names only what Rider cannot resolve, since the outputs it reads can be missing. (When a `global.json`
+  SDK pin differs from the SDK dotnet selected, the `dotnet build` header line states it directly as
+  `SDK <selected> (<global.json> pins <pinned>)` instead of repeating it as a note.)
 * **Projects that one engine judges.** jb loads the projects that the solution lists, or the one project
   named; the build compiles what the solution's configuration and the project references reach. The logger
   names the projects that the build in place starts, and the header names where the two differ. Neither is a
@@ -509,8 +510,10 @@ its folder can ignore `.editorconfig` sections.
   the run could not judge. They are no findings: they have no level, are not counted, and change neither the
   verdict nor the exit code. Other ways to hide a finding are not read: `#pragma warning disable`,
   `[SuppressMessage]`, a `NoWarn` on one `PackageReference`, and `MSBuildWarningsAsMessages` set on its own.
-* **`--files`.** Named files are given relative to the current folder or absolute and must lie in the
-  solution's folder. jb gets them as `--include`; the build compiles the nearest project above each file,
+* **`--files`.** Named files are given relative to the current folder, the solution's folder, or absolute,
+  and must lie in the solution's folder (relative paths resolve against the current folder first, falling back
+  to the solution's folder; a directory is refused with `invalid-argument`). jb gets them as `--include`; the
+  build compiles the nearest project above each file,
   with the projects it references, instead of the whole solution, and falls back to the solution when a file
   has no single project above it. The report keeps findings in the named files, and build errors elsewhere
   when the build failed, because they stop the build before it reaches the named files.
@@ -629,7 +632,11 @@ same input as `warnings` and runs in the solution's folder.
 
 * **Packages.** `dotnet list <solution> package --outdated --format json`, which restores in place. One row
   per package and version step; the projects that resolve it are its places. Packages the SDK adds itself
-  (`autoReferenced`) are left out. An error-level problem in the answer, such as a restore that failed inside
+  (`autoReferenced`) are left out. When `dotnet list package --outdated` returns a non-version answer (such as
+  `"Not found at the sources"`) for a prerelease package without `--prerelease`, `outdated` looks that package
+  up once with `dotnet package search <ID> --exact-match --prerelease --format json` so prerelease-only packages
+  follow the same rule as tools and MSBuild SDKs. Remaining unresolvable package answers are grouped per package,
+  version and answer across the projects that hit them. An error-level problem in the answer, such as a restore that failed inside
   the command, is a check that could not run; the answer still is valid JSON without projects, and would
   otherwise read as "nothing outdated". `is not a PackageReference project`, which every `.esproj` gets, is
   no failure.
@@ -676,7 +683,7 @@ version, a manifest dotnet never reads, a jb older than Rider), else 0. Its JSON
 manifest pins (`dotnet tool run jb`; without a pin the `jb` on `PATH`, with a note), `--no-updates`, the SDK
 version dotnet selected and the settings layers of `warnings`. `--include` takes the named files relative to
 the solution's folder; jb builds the solution before it cleans up, which is its default and lets it resolve
-the names its style rules depend on. The files are given relative to the current folder or absolute; a file
+the names its style rules depend on. The files are given relative to the current folder, the solution's folder, or absolute; a directory, a file
 outside the solution's folder, a solution among the files, or a project in place of the solution is refused.
 Before and after jb runs, `git status --porcelain` lists the changed and new files below the solution's
 folder, and each is hashed: a file that is not among the named ones and whose content differs afterwards is
@@ -852,8 +859,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
 `suppressions` exits 2 with an `error` when the solution's measuring build fails (`build-failed`), when jb
 fails in the copy, or for `--measure --gate` without jb pinned in a tool manifest. With `--online`, an issue
 that could not be checked makes the verdict `incomplete` and the exit code 2, with the rest of the report.
-Otherwise it exits 1 when a suppression fails, else 0. Its JSON `data` has `verdict` (`pass`, `fail` or
-`incomplete`), `gate`, `measured`, `online`, `sdkVersion`, `globalJson`, `configuration`, `riderTool`,
+Otherwise it exits 1 when a suppression fails, else 0. Its `dotnet build` header line uses the same SDK roll-forward format as `warnings` (`SDK <selected> (<global.json> pins <pinned>)`). Its JSON `data` has `verdict` (`pass`, `fail` or
+`incomplete`), `gate`, `measured`, `online`, `sdkVersion`, `globalJson`, `pinnedSdkVersion`, `configuration`, `riderTool`,
 `notes`, `base` (`ref` and `commit` of the merge base the new ones were found against) or `baseProblem` (why
 there is none), `counts` (one per category and `new`), `seconds` (`total`, `build`, and with `--measure` `copy`
 and `rider`) and `suppressions`. Each has `category`, `form` (`pragma`, `attribute`, `resharper`, `nowarn`,
@@ -904,11 +911,14 @@ configuration, and `-f` restricts inspection to one target framework.
      `LayersInspector` are reached by only 1 of `K` downstream projects (and by no other assembly on a path that
      bypasses that sole consumer), with exact leaked transitive packages and `GraphQueries.Explain` `why` paths.
   4. `sdk-profile-bloat` and `transitive-bloat`: separates `sdkInjected` packages, flags
-     `<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`, telemetry (`Microsoft.ApplicationInsights*`,
-     `Microsoft.Testing.Extensions.Telemetry`), Fakes (`Microsoft.QualityTools.Testing.Fakes`,
-     `Microsoft.Testing.Extensions.Fakes`), and OS-specific transitive packages (`System.Windows.*`,
-     `System.Security.Permissions`, etc.) in platform-neutral targets as failing, and lists older-TFM transitive
-     assets (e.g. `net8.0` in `net11.0`) as advisory (`fails: false`) with exact `why` chains.
+     `<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>` as failing, and reports transitive
+     bloat — telemetry (`Microsoft.ApplicationInsights*`, `Microsoft.Testing.Extensions.Telemetry`), Fakes
+     (`Microsoft.QualityTools.Testing.Fakes`, `Microsoft.Testing.Extensions.Fakes`), OS-specific transitive
+     packages (`System.Windows.*`, `System.Security.Permissions`, etc.) in platform-neutral targets, and
+     older-TFM transitive assets (e.g. `net8.0` in `net11.0`) — as advisory (`fails: false`) with exact `why`
+     chains (collapsed to one summary line in default text; `--json` keeps every finding; use
+     `ref check --forbid-package` to fail on a specific package). `<PrunePackageReference>` is recommended only
+     for `Microsoft.Testing.Extensions.Telemetry`.
 
 `unused` exits 2 with `restore-required`, `build-required`, `evaluation-failed`, `build-failed`, or
 `mismatched-assets` when required artifacts are missing or unreadable. It also exits 2, with

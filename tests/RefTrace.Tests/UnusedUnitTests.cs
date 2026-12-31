@@ -1,12 +1,13 @@
 using System.Text;
 using RefTrace.Build;
+using RefTrace.Cli;
 using RefTrace.Core;
 using RefTrace.Metadata;
 
 namespace RefTrace.Tests;
 
 [TestClass]
-public sealed class UnusedUnitTests
+public sealed class UnusedUnitTests(TestContext context)
 {
     private static readonly IReadOnlyList<ConditionalAttributeType> JetBrainsLike =
     [
@@ -367,5 +368,101 @@ public sealed class UnusedUnitTests
             }
             """);
         Assert.IsNull(ConditionalAttributeScanner.FindFirstMatch([collectionExpressions], [], new Dictionary<string, string>(StringComparer.Ordinal), JetBrainsLike));
+    }
+
+    [TestMethod]
+    public void UnusedText_CollapsesAdvisoryTransitiveBloatToOneSummaryLine()
+    {
+        var report = new UnusedReport(
+            "/repo/Sample.slnx",
+            "/repo",
+            "pass",
+            Gate: false,
+            Configuration: null,
+            Framework: null,
+            ProjectsInspected: 2,
+            new UnusedCounts(0, 0, 0, 0, 0, 0, 3, 0),
+            [
+                new UnusedFinding(UnusedInspector.TransitiveBloat, "advisory", false, "Microsoft.ApplicationInsights", "2.23.0", "Tests/Tests.csproj", 0, "telemetry")
+                {
+                    BloatKind = "telemetry",
+                    Reason = "telemetry / Application Insights package in dependency graph",
+                    WhyPath = ["Tests/Tests.csproj", "Microsoft.Testing.Extensions.Telemetry/2.5.3", "Microsoft.ApplicationInsights/2.23.0"],
+                    Recommendation = "Prune Microsoft.Testing.Extensions.Telemetry"
+                },
+                new UnusedFinding(UnusedInspector.TransitiveBloat, "advisory", false, "System.Windows.Extensions", "8.0.0", "App/App.csproj", 0, "os-specific")
+                {
+                    BloatKind = "os-specific",
+                    Reason = "Windows/OS-specific transitive package in platform-neutral net11.0 project",
+                    WhyPath = ["App/App.csproj", "System.Windows.Extensions/8.0.0"],
+                    Recommendation = "Inspect the why chain"
+                },
+                new UnusedFinding(UnusedInspector.TransitiveBloat, "advisory", false, "Legacy.Helper", "1.0.0", "App/App.csproj", 0, "older-tfm")
+                {
+                    BloatKind = "older-tfm",
+                    AssetFramework = "net8.0",
+                    Reason = "transitive package selects older net8.0 assets in net11.0 project",
+                    WhyPath = ["App/App.csproj", "Legacy.Helper/1.0.0"],
+                    Recommendation = "Inspect the why chain"
+                }
+            ],
+            [],
+            [],
+            []);
+
+        var rendered = UnusedText.Render(report);
+
+        Assert.Contains("advisory transitive bloat (3): 1 older-tfm, 1 os-specific, 1 telemetry  (--json lists each package and why chain; does not fail --gate)\n", rendered);
+        Assert.DoesNotContain("    evidence:", rendered);
+        Assert.DoesNotContain("    why:", rendered);
+        Assert.DoesNotContain("    action:", rendered);
+        Assert.EndsWith("\nPASS  no dead, over-scoped, fan-out, or actionable bloated dependencies; 3 advisory transitive bloat findings", rendered);
+    }
+
+    [TestMethod]
+    public void BuildRequiredHint_FindsSiblingConfigurationForArtifactsAndReverseDirection()
+    {
+        var root = PathSpelling.RealPath(Directory.CreateDirectory(
+            Path.Combine(context.TestTempDirectory!, "build-hint-" + Guid.NewGuid().ToString("N"))).FullName);
+
+        var artifactsRelease = Path.Combine(root, "artifacts", "bin", "App", "release_net11.0", "App.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(artifactsRelease)!);
+        File.WriteAllText(artifactsRelease, "");
+        var missingArtifactsDebug = Path.Combine(root, "artifacts", "bin", "App", "debug_net11.0", "App.dll");
+        Assert.Contains("-c Release", UnusedInspector.BuildRequiredHint(missingArtifactsDebug, configuration: null));
+
+        var artifactsDebug = Path.Combine(root, "artifacts", "bin", "Other", "debug_net11.0", "Other.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(artifactsDebug)!);
+        File.WriteAllText(artifactsDebug, "");
+        var missingArtifactsRelease = Path.Combine(root, "artifacts", "bin", "Other", "release_net11.0", "Other.dll");
+        Assert.Contains("-c Debug", UnusedInspector.BuildRequiredHint(missingArtifactsRelease, configuration: "Release"));
+
+        var classicDebug = Path.Combine(root, "src", "Classic", "bin", "Debug", "net11.0", "Classic.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(classicDebug)!);
+        File.WriteAllText(classicDebug, "");
+        var missingClassicRelease = Path.Combine(root, "src", "Classic", "bin", "Release", "net11.0", "Classic.dll");
+        Assert.Contains("-c Debug", UnusedInspector.BuildRequiredHint(missingClassicRelease, configuration: "Release"));
+
+        var nestedDebugParent = Path.Combine(root, "debug", "artifacts", "bin", "App", "release_net11.0", "App.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(nestedDebugParent)!);
+        File.WriteAllText(nestedDebugParent, "");
+        var missingUnderDebugParent = Path.Combine(root, "debug", "artifacts", "bin", "App", "debug_net11.0", "App.dll");
+        Assert.Contains("-c Release", UnusedInspector.BuildRequiredHint(missingUnderDebugParent, configuration: null));
+
+        // Ancestor `debug` folder must not override a deeper `release_net11.0` segment when configuration is null.
+        var decoyReleaseParent = Path.Combine(root, "release", "artifacts", "bin", "Deep", "release_net11.0", "Deep.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(decoyReleaseParent)!);
+        File.WriteAllText(decoyReleaseParent, "");
+        var missingDeepRelease = Path.Combine(root, "debug", "artifacts", "bin", "Deep", "release_net11.0", "Deep.dll");
+        Assert.AreEqual(" (`dotnet build`)", UnusedInspector.BuildRequiredHint(missingDeepRelease, configuration: null));
+    }
+
+    [TestMethod]
+    public void CliText_SdkLabel_FormatsUnpinnedMatchingAndRolledForwardPins()
+    {
+        Assert.AreEqual("SDK 11.0.101", CliText.SdkLabel("11.0.101", globalJson: null, pinnedSdkVersion: null));
+        Assert.AreEqual("SDK 11.0.101", CliText.SdkLabel("11.0.101", globalJson: "global.json", pinnedSdkVersion: null));
+        Assert.AreEqual("SDK 11.0.101, pinned by global.json", CliText.SdkLabel("11.0.101", globalJson: "global.json", pinnedSdkVersion: "11.0.101"));
+        Assert.AreEqual("SDK 11.0.101 (global.json pins 11.0.100)", CliText.SdkLabel("11.0.101", globalJson: "global.json", pinnedSdkVersion: "11.0.100"));
     }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+* **`ref outdated`:** falls back to one `dotnet package search --exact-match --prerelease` lookup when `dotnet list package --outdated` returns a non-version answer (such as `"Not found at the sources"`) for a prerelease package without `--prerelease`, and groups remaining unresolvable package answers per package, version, and answer into one `not checked:` line across the projects that hit them.
+* **`ref unused`:** makes all `transitive-bloat` findings (`telemetry`, `fakes`, `os-specific`, `older-tfm`) advisory (`fails: false`) so clean solutions pass without false gate failures (pointing to `ref check --forbid-package` when a team wants to forbid a package), recommends `<PrunePackageReference Include="Microsoft.Testing.Extensions.Telemetry" ... />` only for `Microsoft.Testing.Extensions.Telemetry`, collapses advisory transitive bloat to one summary line in default text (`--json` keeps all rows and `whyPath`), and detects sibling `Debug`/`Release` outputs in both directions and in `<UseArtifactsOutput>true</UseArtifactsOutput>` multi-TFM folders (`debug_<tfm>` / `release_<tfm>`) for `build-required` hints.
+* **`ref warnings --files` and `ref cleanup`:** resolve relative file paths against the current directory first and fall back to the solution folder, and reject directories with `invalid-argument` (`is a directory, not a file`) instead of `file-not-found`.
+* **`ref warnings` and `ref suppressions`:** show SDK roll-forward directly in the `dotnet build` header line as `SDK <selected> (<global.json> pins <pinned>)` instead of contradicting `pinned by <global.json>` with a duplicate note, and include `pinnedSdkVersion` in `ref suppressions --json`.
+
 ## 0.28.0
 
 * **`ref diff` (alias `dif`):** says what changed between two builds of a DLL or EXE, two `.nupkg` packages, two

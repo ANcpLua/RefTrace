@@ -265,7 +265,7 @@ warning  NETSDK1212 (1)  ·  .NET SDK
 FAIL  0 errors, 3 warnings
 ```
 
-- `--files` limits both engines and the report to the files you name, relative to the current folder or absolute.
+- `--files` limits both engines and the report to the files you name, relative to the current folder, the solution's folder, or absolute.
   On a solution of twelve projects one file took about 20 s (the technical reference has the measurements).
 - Rider's solution-wide analysis is off, so a file gets the same findings alone and with the whole solution.
   The inspections that need it, the ones whose name ends in `.Global`, are not in the report.
@@ -537,11 +537,13 @@ one target framework). It checks four classes of dependency waste without loadin
   referencing types and callers (via `layers` metadata/IL reachability) are only reached by 1 of K direct downstream
   projects, reporting the exact library types, leaked transitive packages, and `ref why` path.
 - **`sdk-profile-bloat` and `transitive-bloat`**: separates SDK-injected packages (such as `MSTest.Sdk` and
-  `ANcpLua.NET.Sdk`) from project declarations, flags broad profiles (`<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`)
-  and actionable transitive bloat (`Microsoft.ApplicationInsights*`, `Microsoft.Testing.Extensions.Telemetry`,
-  `Microsoft.QualityTools.Testing.Fakes`, `Microsoft.Testing.Extensions.Fakes`, and OS-specific packages such as `System.Windows.*` or `System.Security.Permissions`
-  in platform-neutral targets) with their `ref why` chains, and lists older-TFM transitive assets (such as `net8.0` in
-  `net11.0`) as advisory without failing `--gate`.
+  `ANcpLua.NET.Sdk`) from project declarations, fails on broad profiles (`<TestingExtensionsProfile>AllMicrosoft</TestingExtensionsProfile>`),
+  and reports all four `transitive-bloat` kinds (`telemetry`, `fakes`, `os-specific`, and `older-tfm` — including
+  `Microsoft.ApplicationInsights*`, `Microsoft.Testing.Extensions.Telemetry`, `Microsoft.QualityTools.Testing.Fakes`,
+  `Microsoft.Testing.Extensions.Fakes`, OS-specific packages such as `System.Windows.*` or `System.Security.Permissions`
+  in platform-neutral targets, and older-TFM transitive assets such as `net8.0` in `net11.0`) as advisory (`fails: false`)
+  with their `ref why` chains (collapsed to one summary line in default text; `--json` keeps every finding; use
+  `ref check --forbid-package` to fail on a specific package).
 
 Non-IL packages (`analyzer`, `build-assets`, `content-files`, `runtime-only`, `transitive-pin`, `packable-dependency`,
 `conditional-attribute`) are classified transparently with their asset evidence and never reported as false-positive

@@ -47,6 +47,7 @@ public sealed record SuppressionsReport(string Solution, string Root, string Ver
     string SdkVersion, string? GlobalJson, string? Configuration, string? RiderTool, IReadOnlyList<string> Notes,
     IReadOnlyList<SuppressionRow> Suppressions)
 {
+    public string? PinnedSdkVersion { get; init; }
     public SuppressionsBase? Base { get; init; }
     public string? BaseProblem { get; init; }
     public required IReadOnlyDictionary<string, int> Counts { get; init; }
@@ -211,7 +212,6 @@ public static partial class SuppressionsInspector
             var uncheckedIssues = rows.Sum(row => row.Triggers?.Count(trigger => trigger.State == "unchecked") ?? 0);
             if (uncheckedIssues != 0)
                 notes.Add($"{Plural(uncheckedIssues, "issue or pull request")} in annotations not checked: --online asks GitHub or YouTrack whether each exists and is closed.");
-            if (pinnedSdk is not null && pinnedSdk != sdkVersion) notes.Add($"{globalJson} pins SDK {pinnedSdk}; dotnet selected {sdkVersion}.");
             if (options.Measure && pin is null)
                 notes.Add($"No tool manifest pins {InspectCodeNotes.ToolPackage}, so Rider's part ran on the global jb, and another machine can measure otherwise.");
 
@@ -221,6 +221,7 @@ public static partial class SuppressionsInspector
             counts["new"] = rows.Count(row => row.New is not null);
             return new(target, root, verdict, options.Gate, options.Measure, options.Online, sdkVersion, globalJson, options.Configuration, riderTool, notes, rows)
             {
+                PinnedSdkVersion = pinnedSdk,
                 Base = compared.Base, BaseProblem = compared.Problem, Counts = counts,
                 Seconds = new(Seconds(clock.GetElapsedTime(started)), Seconds(buildTime), Seconds(copyTime), Seconds(riderTime))
             };

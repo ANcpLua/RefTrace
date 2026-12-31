@@ -514,4 +514,56 @@ public sealed class OutdatedCommandTests(TestContext context)
         Assert.AreEqual(1, result.Exit, result.Output + result.Error);
         Assert.Contains(".NET SDK  11.0 -> 11.0.101 (feature band)", result.Output);
     }
+
+    [TestMethod]
+    public async Task PrereleaseOnlyPackage_NotFoundAtSources_IsCheckedOnceAgainstPrereleasesAndPassesWhenCurrent()
+    {
+        var machine = new Machine(context);
+        machine.Listing = Packages(machine.Root,
+            ("src/A/A.csproj", [("JonSkeet.RoslynAnalyzers", "1.0.0-beta.7", "Not found at the sources")]),
+            ("src/B/B.csproj", [("JonSkeet.RoslynAnalyzers", "1.0.0-beta.7", "Not found at the sources")]));
+        machine.Versions["jonskeet.roslynanalyzers"] = ["1.0.0-beta.6", "1.0.0-beta.7"];
+
+        var result = await RunAsync(machine);
+
+        Assert.AreEqual(0, result.Exit, result.Output + result.Error);
+        Assert.DoesNotContain("not checked:", result.Output);
+        Assert.EndsWith("\nPASS  nothing is outdated\n", result.Output);
+        var search = Assert.ContainsSingle(machine.Requests.Where(request => request.Arguments is ["package", "search", "jonskeet.roslynanalyzers", ..]));
+        Assert.IsTrue(search.Arguments.Contains("--prerelease"));
+    }
+
+    [TestMethod]
+    public async Task PrereleaseOnlyPackage_NotFoundAtSources_ReportsNewerPrereleaseOnceAcrossProjects()
+    {
+        var machine = new Machine(context);
+        machine.Listing = Packages(machine.Root,
+            ("src/A/A.csproj", [("JonSkeet.RoslynAnalyzers", "1.0.0-beta.7", "Not found at the sources")]),
+            ("src/B/B.csproj", [("JonSkeet.RoslynAnalyzers", "1.0.0-beta.7", "Not found at the sources")]));
+        machine.Versions["jonskeet.roslynanalyzers"] = ["1.0.0-beta.7", "1.0.0-beta.8"];
+
+        var result = await RunAsync(machine);
+
+        Assert.AreEqual(1, result.Exit, result.Output + result.Error);
+        Assert.DoesNotContain("not checked:", result.Output);
+        Assert.Contains("  outdated   JonSkeet.RoslynAnalyzers  1.0.0-beta.7 -> 1.0.0-beta.8 (prerelease)  2 projects: A, B\n", result.Output);
+        Assert.EndsWith("\nFAIL  1 outdated version\n", result.Output);
+        Assert.AreEqual(1, machine.Searched.Count(id => id == "jonskeet.roslynanalyzers"));
+    }
+
+    [TestMethod]
+    public async Task UnresolvablePackageAcrossProjects_GroupsIntoOneNotCheckedLine()
+    {
+        var machine = new Machine(context);
+        machine.Listing = Packages(machine.Root,
+            ("src/A/A.csproj", [("Private.Lib", "1.0.0", "Not found at the sources")]),
+            ("src/B/B.csproj", [("Private.Lib", "1.0.0", "Not found at the sources")]));
+
+        var result = await RunAsync(machine);
+
+        Assert.AreEqual(2, result.Exit, result.Output + result.Error);
+        Assert.Contains("  not checked: Private.Lib 1.0.0 (2 projects: A, B) was not compared: the package sources answered \"Not found at the sources\"\n", result.Output);
+        Assert.AreEqual(1, result.Output.Split('\n').Count(line => line.StartsWith("  not checked:", StringComparison.Ordinal)));
+        Assert.EndsWith("\nINCOMPLETE  1 check could not run\n", result.Output);
+    }
 }

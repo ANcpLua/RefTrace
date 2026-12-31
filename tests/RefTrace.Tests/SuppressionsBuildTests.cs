@@ -139,6 +139,7 @@ public sealed class SuppressionsBuildTests(TestContext context)
         // Git as it is, for a sample that is a repository of its own; else Git finds none, or with NoGit is not there.
         public bool RealGit { get; init; }
         public bool NoGit { get; init; }
+        public string? SdkVersionOverride { get; init; }
 
         public void Write(string name, string text)
         {
@@ -162,6 +163,7 @@ public sealed class SuppressionsBuildTests(TestContext context)
         private async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken token)
         {
             var arguments = request.Arguments;
+            if (arguments is ["--version"] && SdkVersionOverride is not null) return new(0, SdkVersionOverride + "\n", "");
             if (arguments is ["tool", "list", ..])
                 return new(0, JsonSerializer.Serialize(new
                 {
@@ -477,5 +479,25 @@ public sealed class SuppressionsBuildTests(TestContext context)
         StringAssert.StartsWith(kept[0], "Lib/Worker.cs:11: kept new unavoidable CS0168:");
         Assert.Contains("new          added or given a new reason since main: review it first", lines);
         StringAssert.EndsWith(lines.Last(line => line.Length != 0), "; 4 new since main");
+    }
+
+    [TestMethod]
+    public async Task SdkRollForward_IsShownInHeaderWithoutContradictionOrDuplicateNote()
+    {
+        var sample = new Sample(context) { SdkVersionOverride = "11.0.199" };
+
+        var (_, output) = await RunAsync(sample);
+
+        Assert.Contains("  dotnet build       SDK 11.0.199 (global.json pins 11.0.101)  (", output);
+        Assert.DoesNotContain("pinned by global.json", output);
+        Assert.DoesNotContain("dotnet selected 11.0.199", output);
+
+        var (_, jsonOutput) = await RunAsync(sample, "--json");
+        using var document = JsonDocument.Parse(jsonOutput);
+        var data = document.RootElement.GetProperty("data");
+        Assert.AreEqual(("11.0.199", "global.json", "11.0.101"),
+            (data.GetProperty("sdkVersion").GetString(), data.GetProperty("globalJson").GetString(), data.GetProperty("pinnedSdkVersion").GetString()));
+        var notes = string.Join('\n', data.GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
+        Assert.DoesNotContain("pins SDK", notes);
     }
 }
