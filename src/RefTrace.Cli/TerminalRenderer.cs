@@ -59,7 +59,8 @@ internal static class TerminalRenderer
             case WhyReport why:
                 foreach (var report in why.Reports?.Where(report => report.Trace.Found) ?? [why])
                 {
-                    Evidence(console, report.SourcePath, CliApplication.WhyHeading(report));
+                    // Of several projects the tree below names the file, so the path of each assets file would only be one more line.
+                    Evidence(console, why.Reports is null ? report.SourcePath : null, CliApplication.WhyHeading(report));
                     if (report.Trace.Found) Path(console, report.Trace.Path);
                     if (CliApplication.AlsoThrough(report.Trace) is { } others) Note(console, others);
                 }
@@ -229,10 +230,11 @@ internal static class TerminalRenderer
 
     private static Text Text(string text) => new(text);
 
-    private static void Evidence(IAnsiConsole console, string source, string target)
+    private static void Evidence(IAnsiConsole console, string? source, string target)
     {
         console.Write(new Text(target, new Style(foreground: Color.Cyan)));
         console.WriteLine();
+        if (source is null) return;
         var width = Math.Max(30, console.Profile.Width - 2);
         var displayed = source.Length <= width ? source : source[..20] + "…" + source[^(width - 21)..];
         console.Write(new Text(displayed, new Style(decoration: Decoration.Dim)));

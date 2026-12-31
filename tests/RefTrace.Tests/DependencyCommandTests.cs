@@ -91,6 +91,7 @@ public sealed class DependencyCommandTests(TestContext context)
 
         Assert.Contains("App (net11.0)", result.Output, result.Error);
         Assert.Contains("└── Alpha/1.0.0", result.Output);
+        Assert.DoesNotContain("project.assets.json", result.Output);
         Assert.Contains("Not in: Lib", result.Output);
         Assert.Contains("Not restored: Tool", result.Output);
     }
