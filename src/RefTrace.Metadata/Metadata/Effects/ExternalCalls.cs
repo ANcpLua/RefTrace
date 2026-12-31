@@ -11,6 +11,7 @@ internal sealed class ExternalCall(EffectMethodReference called, EffectType on)
     public bool OnlyReadsReferences { get; } = ExternalCalls.OnlyReadsReferences(called, on);
     public ExternalCalls.Result Result { get; } = ExternalCalls.ResultOf(called, on);
     public (EffectKind Kind, string Reason)? Effect { get; } = EffectCatalog.Classify(called, on, isStateMachineBody: false);
+    public bool ReadsLocalTimeZone { get; } = EffectCatalog.ReadsLocalTimeZone(on.Name, called.Name);
 }
 
 // What a method outside the scan does to its arguments and what it hands back. Nothing here is read from the
