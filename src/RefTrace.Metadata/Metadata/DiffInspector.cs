@@ -280,7 +280,10 @@ public static class DiffInspector
         {
             using var reader = new ResourceReader(new MemoryStream(content, writable: false));
             var entries = new List<(string, string, string)>();
-            for (var entry = reader.GetEnumerator(); entry.MoveNext();)
+            // foreach would unpack each value on the way, and an image needs a reader of another assembly for that.
+            var entry = reader.GetEnumerator();
+            using var disposable = entry as IDisposable;
+            while (entry.MoveNext())
             {
                 reader.GetResourceData((string)entry.Key, out var type, out var data);
                 entries.Add(("resource", $"{name}/{entry.Key}", type == "ResourceTypeCode.String" && data.Length <= 500 ? Text(data) : Describe(data)));
