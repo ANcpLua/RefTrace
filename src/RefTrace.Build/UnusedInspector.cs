@@ -872,8 +872,8 @@ public static partial class UnusedInspector
             });
         }
 
-        // 4b. Transitive bloat (telemetry, Fakes, OS-specific on platform-neutral TFM, and advisory older-TFM assets).
-        var bloatGroups = new Dictionary<(string BloatKind, bool Fails, string Package, string Version, string? AssetTfm), BloatAccumulator>();
+        // 4b. Transitive bloat (telemetry, Fakes, OS-specific on platform-neutral TFM, and older-TFM assets — all advisory).
+        var bloatGroups = new Dictionary<(string BloatKind, string Package, string Version, string? AssetTfm), BloatAccumulator>();
 
         foreach (var snapshot in snapshots)
         {
@@ -907,7 +907,6 @@ public static partial class UnusedInspector
                 var olderTfm = projMajor >= 10 ? FindOlderAssetTfm(pkgAssets, projMajor) : null;
 
                 string? bloatKind = null;
-                var fails = false;
                 string? reason = null;
 
                 if (!isUserDeclaredDirect
@@ -916,7 +915,6 @@ public static partial class UnusedInspector
                         || node.Id.StartsWith("Microsoft.ApplicationInsights.", StringComparison.OrdinalIgnoreCase)))
                 {
                     bloatKind = "telemetry";
-                    fails = true;
                     reason = "telemetry / Application Insights package in dependency graph";
                 }
                 else if (!isUserDeclaredDirect
@@ -924,54 +922,63 @@ public static partial class UnusedInspector
                         || string.Equals(node.Id, "Microsoft.Testing.Extensions.Fakes", StringComparison.OrdinalIgnoreCase)))
                 {
                     bloatKind = "fakes";
-                    fails = true;
                     reason = "Microsoft Fakes testing extension pulls legacy Windows instrumentation and permissions packages";
                 }
                 else if (!isDirect && isPlatformNeutral && IsOsSpecificTransitive(pkgAssets))
                 {
                     bloatKind = "os-specific";
-                    fails = true;
                     reason = $"Windows/OS-specific transitive package in platform-neutral {graph.Framework} project"
                         + (olderTfm is null ? "" : $" (assets target {olderTfm})");
                 }
                 else if (!isDirect && olderTfm is not null)
                 {
                     bloatKind = "older-tfm";
-                    fails = false;
                     reason = $"transitive package selects older {olderTfm} assets in {graph.Framework} project";
                 }
 
                 if (bloatKind is null) continue;
 
-                var key = (bloatKind, fails, node.Id, node.Version, olderTfm);
+                var key = (bloatKind, node.Id, node.Version, olderTfm);
                 if (!bloatGroups.TryGetValue(key, out var acc))
                 {
                     var trace = GraphQueries.Explain(graph, node.Id);
                     var whyPath = trace.Found ? FormatWhyPath(trace.Path, root) : null;
-                    acc = new(reason!, whyPath, graph.Framework);
+                    acc = new(reason!, whyPath, graph.Framework)
+                    {
+                        MtpTelemetryVersion = bloatKind == "telemetry" ? FindMtpTelemetryVersion(node.Id, node.Version, whyPath) : null
+                    };
                     bloatGroups[key] = acc;
+                }
+                else if (bloatKind == "telemetry" && acc.MtpTelemetryVersion is null)
+                {
+                    var trace = GraphQueries.Explain(graph, node.Id);
+                    if (trace.Found)
+                        acc.MtpTelemetryVersion = FindMtpTelemetryVersion(node.Id, node.Version, FormatWhyPath(trace.Path, root));
                 }
                 acc.Projects.Add(snapshot.ShownProject);
             }
         }
 
-        foreach (var (key, acc) in bloatGroups.OrderBy(pair => pair.Key.Fails ? 0 : 1)
-            .ThenBy(pair => pair.Key.BloatKind, StringComparer.Ordinal)
+        foreach (var (key, acc) in bloatGroups
+            .OrderBy(pair => pair.Key.BloatKind, StringComparer.Ordinal)
             .ThenBy(pair => pair.Key.Package, StringComparer.OrdinalIgnoreCase))
         {
             var affected = acc.Projects.ToArray();
             var suffix = affected.Length == 1 ? affected[0] : $"{affected.Length} projects";
             var tfmTag = key.AssetTfm is null ? "" : $" [{key.AssetTfm}]";
             var summary = $"{key.Package}/{key.Version}{tfmTag} ({key.BloatKind}) in {suffix}";
+            var mtpTelemetryVersion = acc.MtpTelemetryVersion;
             var recommendation = key.BloatKind switch
             {
-                "telemetry" => "Prune Microsoft.Testing.Extensions.Telemetry with <PrunePackageReference> or remove the owning telemetry dependency.",
-                "fakes" => "Remove TestingExtensionsProfile=AllMicrosoft or disable Microsoft.Testing.Extensions.Fakes.",
-                "os-specific" => "Inspect the why chain and remove or replace the owning dependency pulling this OS-specific package.",
+                "telemetry" when mtpTelemetryVersion is not null =>
+                    $"Prune Microsoft.Testing.Extensions.Telemetry with <PrunePackageReference Include=\"Microsoft.Testing.Extensions.Telemetry\" Version=\"{mtpTelemetryVersion}\" />, or forbid it with `ref check --forbid-package`.",
+                "telemetry" => "Remove the owning telemetry dependency, or forbid it with `ref check --forbid-package`.",
+                "fakes" => "Remove TestingExtensionsProfile=AllMicrosoft or disable Microsoft.Testing.Extensions.Fakes, or forbid it with `ref check --forbid-package`.",
+                "os-specific" => "Inspect the why chain to replace the owning dependency, or forbid it with `ref check --forbid-package`.",
                 _ => "Inspect the why chain to see whether updating the owning dependency moves to a newer TFM."
             };
 
-            findings.Add(new(TransitiveBloat, key.Fails ? "fail" : "advisory", key.Fails, key.Package, key.Version,
+            findings.Add(new(TransitiveBloat, "advisory", false, key.Package, key.Version,
                 affected[0], 0, summary)
             {
                 Project = affected.Length == 1 ? affected[0] : null,
@@ -984,6 +991,22 @@ public static partial class UnusedInspector
                 Recommendation = recommendation
             });
         }
+    }
+
+    private static string? FindMtpTelemetryVersion(string package, string version, IReadOnlyList<string>? whyPath)
+    {
+        const string mtpTelemetry = "Microsoft.Testing.Extensions.Telemetry";
+        if (string.Equals(package, mtpTelemetry, StringComparison.OrdinalIgnoreCase))
+            return string.IsNullOrEmpty(version) ? "..." : version;
+        if (whyPath is null) return null;
+        foreach (var step in whyPath)
+        {
+            if (string.Equals(step, mtpTelemetry, StringComparison.OrdinalIgnoreCase))
+                return "...";
+            if (step.StartsWith(mtpTelemetry + "/", StringComparison.OrdinalIgnoreCase))
+                return step[(mtpTelemetry.Length + 1)..];
+        }
+        return null;
     }
 
     private static async Task<List<ProjectEvaluation>> EvaluateAllProjectsAsync(
@@ -1735,20 +1758,52 @@ public static partial class UnusedInspector
         return null;
     }
 
-    private static string BuildRequiredHint(string targetPath, string? configuration)
+    internal static string BuildRequiredHint(string targetPath, string? configuration)
     {
-        if (configuration is not null) return $" (`dotnet build -c {configuration}`)";
         if (!string.IsNullOrWhiteSpace(targetPath))
         {
-            var releaseCandidate = targetPath.Replace("/debug/", "/release/", StringComparison.Ordinal)
-                .Replace("/Debug/", "/Release/", StringComparison.Ordinal)
-                .Replace("\\debug\\", "\\release\\", StringComparison.Ordinal)
-                .Replace("\\Debug\\", "\\Release\\", StringComparison.Ordinal);
-            if (!string.Equals(releaseCandidate, targetPath, StringComparison.Ordinal) && File.Exists(releaseCandidate))
-                return " (or pass `-c Release`, whose output already exists on disk)";
+            var sibling = FindExistingSiblingConfiguration(targetPath, configuration);
+            if (sibling is not null)
+                return configuration is null
+                    ? $" (or pass `-c {sibling}`, whose output already exists on disk)"
+                    : $" (`dotnet build -c {configuration}`, or pass `-c {sibling}`, whose output already exists on disk)";
         }
-        return " (`dotnet build`)";
+        return configuration is null ? " (`dotnet build`)" : $" (`dotnet build -c {configuration}`)";
     }
+
+    private static string? FindExistingSiblingConfiguration(string targetPath, string? configuration)
+    {
+        var end = targetPath.LastIndexOfAny(['/', '\\']);
+        while (end > 0)
+        {
+            var start = targetPath.LastIndexOfAny(['/', '\\'], end - 1) + 1;
+            var segment = targetPath.AsSpan(start, end - start);
+            var isDebug = MatchesConfigSegment(segment, "debug");
+            var isRelease = !isDebug && MatchesConfigSegment(segment, "release");
+            if (isDebug || isRelease)
+            {
+                var (fromLength, toLower, label) = isDebug
+                    ? (5, "release", "Release")
+                    : (7, "debug", "Debug");
+                var allowed = configuration is null
+                    || (isDebug && string.Equals(configuration, "Debug", StringComparison.OrdinalIgnoreCase))
+                    || (isRelease && string.Equals(configuration, "Release", StringComparison.OrdinalIgnoreCase));
+                if (!allowed) return null;
+                var replacement = char.IsUpper(segment[0])
+                    ? string.Concat(char.ToUpperInvariant(toLower[0]).ToString(), toLower[1..])
+                    : toLower;
+                var candidate = string.Concat(targetPath.AsSpan(0, start), replacement, targetPath.AsSpan(start + fromLength));
+                return File.Exists(candidate) ? label : null;
+            }
+            end = start - 1;
+        }
+        return null;
+    }
+
+    private static bool MatchesConfigSegment(ReadOnlySpan<char> segment, string nameLower)
+        => segment.Length >= nameLower.Length
+            && segment[..nameLower.Length].Equals(nameLower, StringComparison.OrdinalIgnoreCase)
+            && (segment.Length == nameLower.Length || segment[nameLower.Length] == '_');
 
     // Only matches umbrella -> sub-package (e.g. ModelContextProtocol -> ModelContextProtocol.Core),
     // never satellite -> root (e.g. an unused Serilog.Sinks.Console depending on used Serilog).
@@ -1912,6 +1967,7 @@ public static partial class UnusedInspector
         public string Reason { get; } = reason;
         public IReadOnlyList<string>? WhyPath { get; } = whyPath;
         public string SampleFramework { get; } = sampleFramework;
+        public string? MtpTelemetryVersion { get; set; }
         public SortedSet<string> Projects { get; } = new(StringComparer.Ordinal);
     }
 

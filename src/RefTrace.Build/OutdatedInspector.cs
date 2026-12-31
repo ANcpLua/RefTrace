@@ -112,16 +112,19 @@ public static partial class OutdatedInspector
 
         List<Row> rows = [];
         Dictionary<string, List<string>> failedSearches = new(StringComparer.Ordinal);
+        HashSet<(string Id, bool Prerelease)> reportedProblems = [];
         foreach (var pin in pins.OrderBy(pin => pin.Source, StringComparer.Ordinal).ThenBy(pin => pin.Id, StringComparer.OrdinalIgnoreCase))
         {
             var prerelease = options.Prerelease || ReleaseCatalog.IsPrerelease(pin.Version);
-            var found = await searching[(pin.Id.ToLowerInvariant(), prerelease)].ConfigureAwait(false);
+            var searchKey = (pin.Id.ToLowerInvariant(), prerelease);
+            var found = await searching[searchKey].ConfigureAwait(false);
             if (!ReleaseCatalog.IsVersion(pin.Version))
                 problems.Add($"{pin.Id} {pin.Version} ({pin.Source}) is not a NuGet version, so it was not compared");
             else
             {
                 if (found.Problem.Length != 0)
                 {
+                    reportedProblems.Add(searchKey);
                     if (failedSearches.TryGetValue(found.Problem, out var names)) names.Add(pin.Id);
                     else failedSearches[found.Problem] = [pin.Id];
                 }
@@ -148,7 +151,7 @@ public static partial class OutdatedInspector
         rows = [.. rows.OrderBy(row => row.Place, StringComparer.Ordinal).ThenBy(row => row.Id, StringComparer.OrdinalIgnoreCase)];
 
         // The pins come first: a few versions that hold for the whole repository.
-        var packages = Packages(await listing.ConfigureAwait(false), root, problems);
+        var packages = await PackagesAsync(await listing.ConfigureAwait(false), root, options.Prerelease, Start, slots, searching, reportedProblems, problems, cancellationToken).ConfigureAwait(false);
         var mstest = pins.FirstOrDefault(pin => string.Equals(pin.Id, "MSTest.Sdk", StringComparison.OrdinalIgnoreCase));
         if (mstest is not null)
         {
@@ -283,26 +286,92 @@ public static partial class OutdatedInspector
         return folders;
     }
 
-    private static List<Row> Packages(ProcessResult listing, string root, List<string> problems)
+    private static async Task<List<Row>> PackagesAsync(ProcessResult listing, string root, bool includePrerelease,
+        Func<IReadOnlyList<string>, TimeSpan, Task<ProcessResult>> start, SemaphoreSlim slots,
+        Dictionary<(string Id, bool Prerelease), Task<Search>> searching, HashSet<(string Id, bool Prerelease)> reportedProblems,
+        List<string> problems, CancellationToken token)
     {
+        (string Id, string Resolved, string Latest, string Project)[] parsed;
         try
         {
             var errors = PackageErrors(listing.Output);
             if (errors.Length != 0)
                 problems.Add($"the package check could not run: {errors[0]}" + (errors.Length > 1 ? $" (and {errors.Length - 1} more)" : ""));
-            List<Row> rows = [];
-            foreach (var (id, resolved, latest, project) in ParsePackages(listing.Output, root))
-            {
-                if (ReleaseCatalog.IsVersion(latest)) rows.Add(new("package", id, resolved, latest, project));
-                else problems.Add($"{id} {resolved} ({project}) was not compared: the package sources answered \"{latest}\"");
-            }
-            return rows;
+            parsed = ParsePackages(listing.Output, root);
         }
         catch (JsonException)
         {
             problems.Add("the package check could not run: " + SolutionFolder.FirstLines(listing));
             return [];
         }
+
+        List<Row> rows = [];
+        List<(string Id, string Resolved, string Latest, string Project)> prereleaseFallback = [];
+        List<(string Id, string Resolved, string Latest, string Project)> unresolved = [];
+        foreach (var item in parsed)
+        {
+            if (ReleaseCatalog.IsVersion(item.Latest))
+                rows.Add(new("package", item.Id, item.Resolved, item.Latest, item.Project));
+            else if (!includePrerelease && ReleaseCatalog.IsPrerelease(item.Resolved))
+                prereleaseFallback.Add(item);
+            else
+                unresolved.Add(item);
+        }
+
+        if (prereleaseFallback.Count != 0)
+        {
+            Dictionary<string, Task<Search>> lookups = new(StringComparer.Ordinal);
+            foreach (var lowerId in prereleaseFallback.Select(item => item.Id.ToLowerInvariant()).Distinct(StringComparer.Ordinal))
+            {
+                var key = (lowerId, true);
+                if (!searching.TryGetValue(key, out var task))
+                    searching[key] = task = SearchAsync(lowerId, true, start, slots, token);
+                lookups[lowerId] = task;
+            }
+            await Task.WhenAll(lookups.Values).ConfigureAwait(false);
+
+            Dictionary<string, List<string>> failedLookups = new(StringComparer.Ordinal);
+            foreach (var item in prereleaseFallback)
+            {
+                var lowerId = item.Id.ToLowerInvariant();
+                var found = await lookups[lowerId].ConfigureAwait(false);
+                if (found.Problem.Length != 0 && !reportedProblems.Contains((lowerId, true)))
+                {
+                    if (failedLookups.TryGetValue(found.Problem, out var names)) names.Add(item.Id);
+                    else failedLookups[found.Problem] = [item.Id];
+                }
+                if (ReleaseCatalog.Newest(found.Versions, item.Resolved, prerelease: true) is { } newest)
+                {
+                    if (ReleaseCatalog.Compare(newest, item.Resolved) > 0)
+                        rows.Add(new("package", item.Id, item.Resolved, newest, item.Project));
+                }
+                else if (found.Problem.Length == 0)
+                {
+                    unresolved.Add(item);
+                }
+            }
+            problems.AddRange(failedLookups.Select(failed =>
+                $"{string.Join(", ", failed.Value.Distinct(StringComparer.OrdinalIgnoreCase))} could not be looked up: {failed.Key}"));
+        }
+
+        foreach (var group in unresolved
+            .GroupBy(item => (Id: item.Id.ToLowerInvariant(), item.Resolved, item.Latest))
+            .OrderBy(group => group.Key.Id, StringComparer.Ordinal)
+            .ThenBy(group => group.Key.Resolved, StringComparer.Ordinal)
+            .ThenBy(group => group.Key.Latest, StringComparer.Ordinal))
+        {
+            var places = FormatPlaces(group.Select(item => item.Project).Distinct(StringComparer.Ordinal).ToArray());
+            problems.Add($"{group.First().Id} {group.Key.Resolved} ({places}) was not compared: the package sources answered \"{group.Key.Latest}\"");
+        }
+        return rows;
+    }
+
+    private static string FormatPlaces(IReadOnlyList<string> places)
+    {
+        if (places.Count == 1) return places[0];
+        return places.All(place => place.EndsWith("proj", StringComparison.OrdinalIgnoreCase))
+            ? $"{places.Count} projects: {string.Join(", ", places.Select(Path.GetFileNameWithoutExtension))}"
+            : $"{places.Count} places: {string.Join(", ", places)}";
     }
 
     // Every version of one package on the sources NuGet uses in the folder, and any problem the search reported.

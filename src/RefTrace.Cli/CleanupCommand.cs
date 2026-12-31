@@ -9,7 +9,7 @@ public static partial class CliApplication
         TextWriter output, TextWriter error, MachineHost? host)
     {
         var command = new Command("cleanup", "Run Rider's cleanup (jb cleanupcode) on the files you name and no others.");
-        var files = new Argument<string[]>("file") { Arity = ArgumentArity.OneOrMore, Description = "Files to clean up, for example the ones you changed; relative to the current directory or absolute." };
+        var files = new Argument<string[]>("file") { Arity = ArgumentArity.OneOrMore, Description = "Files to clean up, for example the ones you changed; relative to the current directory, the solution folder, or absolute." };
         var solution = new Option<string>("--solution", "-s") { DefaultValueFactory = _ => ".", Description = "The .slnx or .sln that contains the files, or a folder with one (default: current directory)." };
         var profile = new Option<string>("--profile") { DefaultValueFactory = _ => CleanupInspector.DefaultProfile, Description = "Cleanup profile. The default formats and applies syntax style, and keeps member order and usings; \"Built-in: Full Cleanup\" also removes unused usings, adds readonly and reorders members." };
         var configuration = new Option<string>("--configuration", "-c") { Description = "Configuration jb builds before it cleans up (default: the projects' own, usually Debug)." };

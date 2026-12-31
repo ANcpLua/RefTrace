@@ -313,8 +313,7 @@ public static partial class WarningsInspector
                     + "the repository's next build compiles again instead of finding them up to date.",
                 buildSucceeded ? "" : "The build failed. A project with an error may stop before every analyzer ran, and the projects that "
                     + "reference it are not compiled, so the build column can be incomplete: fix the errors and run again."
-                    + (files.Length == 0 ? "" : " Its errors outside the named files are listed, because they stop the build."),
-                pinnedSdk is not null && pinnedSdk != sdkVersion ? $"{globalJson} pins SDK {pinnedSdk}; dotnet selected {sdkVersion}." : ""
+                    + (files.Length == 0 ? "" : " Its errors outside the named files are listed, because they stop the build.")
             ];
             // A row seen several times at one place counts that often, as in the engines' own totals.
             int Total(string level) => rows.Where(row => row.Level == level).Sum(row => row.Count);

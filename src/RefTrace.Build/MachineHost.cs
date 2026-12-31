@@ -203,10 +203,21 @@ internal static class SolutionFolder
     internal static string Shown(string path, string root) => Path.GetRelativePath(root, path).Replace('\\', '/');
 
     // The name of a file given on the command line, relative to the solution folder.
+    // A relative path resolves against the current directory first, then falls back to the solution folder.
     internal static string NamedFile(string file, string currentDirectory, string root, string option)
     {
         var path = PathSpelling.RealPath(Path.GetFullPath(file, currentDirectory));
-        if (!File.Exists(path)) throw new InspectionException("file-not-found", $"A file named with {option} does not exist.", path);
+        if (!Path.IsPathRooted(file) && (!File.Exists(path) || !IsWithin(path, root)))
+        {
+            var fromRoot = PathSpelling.RealPath(Path.GetFullPath(file, root));
+            if (IsWithin(fromRoot, root)
+                && (File.Exists(fromRoot) || ((!Directory.Exists(path) || !IsWithin(path, root)) && Directory.Exists(fromRoot))))
+                path = fromRoot;
+        }
+        if (Directory.Exists(path))
+            throw new InspectionException("invalid-argument", $"A path named with {option} is a directory, not a file.", path);
+        if (!File.Exists(path))
+            throw new InspectionException("file-not-found", $"A file named with {option} does not exist.", path);
         var relative = Path.GetRelativePath(root, path);
         if (relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative))
             throw new InspectionException("invalid-argument", $"A file named with {option} lies outside {root}, the solution's folder.", path);

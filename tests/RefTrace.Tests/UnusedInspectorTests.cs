@@ -173,6 +173,9 @@ public sealed class UnusedInspectorTests(TestContext context)
         WriteNupkg(_feedDir, "Modern.WithLegacyDep", "1.0.0",
             [("lib/net11.0/Used.Lib.dll", usedDll)],
             dependencies: [("Legacy.Helper", "1.0.0")]);
+        WriteNupkg(_feedDir, "App.WithTelemetry", "1.0.0",
+            [("lib/net11.0/Used.Lib.dll", usedDll)],
+            dependencies: [("Microsoft.ApplicationInsights", "2.23.0")]);
         WriteNupkg(_feedDir, "MultiTfm.Lib", "1.0.0",
             [("lib/net10.0/MultiTfm.Lib.dll", multiTfmDll)]);
     }
@@ -659,16 +662,67 @@ public sealed class UnusedInspectorTests(TestContext context)
         Assert.AreEqual(4, profile.Line);
         Assert.Contains("Microsoft.Testing.Extensions.Fakes/18.1.1", profile.InjectedPackages!);
 
-        // Actionable transitive bloat: Fakes, Telemetry/ApplicationInsights, System.Security.Permissions, System.Windows.Extensions.
-        var failingTransitive = report.Findings.Where(f => f.Category == UnusedInspector.TransitiveBloat && f.Fails).ToArray();
-        Assert.IsTrue(failingTransitive.Any(f => f.Package == "Microsoft.QualityTools.Testing.Fakes" && f.BloatKind == "fakes" && f.WhyPath!.Count >= 2));
-        Assert.IsTrue(failingTransitive.Any(f => f.Package == "Microsoft.ApplicationInsights" && f.BloatKind == "telemetry" && f.WhyPath!.Count >= 2));
-        Assert.IsTrue(failingTransitive.Any(f => f.Package == "System.Windows.Extensions" && f.BloatKind == "os-specific" && f.AssetFramework == "net8.0" && f.WhyPath!.Count >= 3));
-        Assert.IsTrue(failingTransitive.Any(f => f.Package == "System.Security.Permissions" && f.BloatKind == "os-specific" && f.AssetFramework == "net8.0"));
+        // All transitive bloat kinds (Fakes, Telemetry/ApplicationInsights, OS-specific, older-TFM) are advisory;
+        // AllMicrosoft (sdk-profile-bloat) still fails the verdict.
+        Assert.AreEqual(0, report.Counts.TransitiveBloat);
+        Assert.IsEmpty(report.Findings.Where(f => f.Category == UnusedInspector.TransitiveBloat && f.Fails));
 
-        // Advisory older-TFM transitive: Legacy.Helper [net8.0] does NOT fail.
         var advisory = report.Findings.Where(f => f.Category == UnusedInspector.TransitiveBloat && !f.Fails).ToArray();
+        Assert.IsTrue(advisory.Any(f => f.Package == "Microsoft.QualityTools.Testing.Fakes" && f.BloatKind == "fakes" && f.WhyPath!.Count >= 2));
+        var mtpSelf = Assert.ContainsSingle(advisory.Where(f => f.Package == "Microsoft.Testing.Extensions.Telemetry" && f.BloatKind == "telemetry"));
+        Assert.Contains("<PrunePackageReference Include=\"Microsoft.Testing.Extensions.Telemetry\" Version=\"2.5.3\" />", mtpSelf.Recommendation!);
+        var mtpAppInsights = Assert.ContainsSingle(advisory.Where(f => f.Package == "Microsoft.ApplicationInsights" && f.BloatKind == "telemetry" && f.WhyPath!.Count >= 2));
+        Assert.Contains("<PrunePackageReference Include=\"Microsoft.Testing.Extensions.Telemetry\" Version=\"2.5.3\" />", mtpAppInsights.Recommendation!);
+        Assert.Contains("ref check --forbid-package", mtpAppInsights.Recommendation!);
+        Assert.IsTrue(advisory.Any(f => f.Package == "System.Windows.Extensions" && f.BloatKind == "os-specific" && f.AssetFramework == "net8.0" && f.WhyPath!.Count >= 3));
+        Assert.IsTrue(advisory.Any(f => f.Package == "System.Security.Permissions" && f.BloatKind == "os-specific" && f.AssetFramework == "net8.0"));
         Assert.IsTrue(advisory.Any(f => f.Package == "Legacy.Helper" && f.BloatKind == "older-tfm" && f.AssetFramework == "net8.0" && f.WhyPath!.Count >= 2));
+    }
+
+    [TestMethod]
+    public async Task TransitiveBloatAlone_PassesWithExitZeroAndCompactSummaryWhileJsonKeepsDetails()
+    {
+        var repo = CreateWorkspace("advisory-transitive-only");
+        WriteFile(repo, "Sample.slnx", """<Solution><Project Path="App/App.csproj" /></Solution>""");
+        WriteFile(repo, "App/App.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="App.WithTelemetry" Version="1.0.0" />
+                <PackageReference Include="Modern.WithLegacyDep" Version="1.0.0" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repo, "App/Program.cs", """
+            namespace App;
+            public static class AppMain { public static int Run() => Used.Lib.Helper.Value(); }
+            """);
+
+        await BuildSolutionAsync(repo, "Sample.slnx");
+        var slnx = Path.Combine(repo, "Sample.slnx");
+
+        var textRun = await RunCliIsolatedAsync(repo, "unused", slnx);
+        Assert.AreEqual(0, textRun.Exit, textRun.Error + "\n" + textRun.Output);
+        Assert.Contains("advisory transitive bloat (2): 1 older-tfm, 1 telemetry  (--json lists each package and why chain; does not fail --gate)\n", textRun.Output);
+        Assert.DoesNotContain("    why:", textRun.Output);
+        Assert.EndsWith("\nPASS  no dead, over-scoped, fan-out, or actionable bloated dependencies; 2 advisory transitive bloat findings\n", textRun.Output);
+
+        var jsonRun = await RunCliIsolatedAsync(repo, "unused", slnx, "--json");
+        Assert.AreEqual(0, jsonRun.Exit, jsonRun.Error + "\n" + jsonRun.Output);
+        using var doc = JsonDocument.Parse(jsonRun.Output);
+        var data = doc.RootElement.GetProperty("data");
+        Assert.AreEqual("pass", data.GetProperty("verdict").GetString());
+        Assert.AreEqual(0, data.GetProperty("counts").GetProperty("transitiveBloat").GetInt32());
+        Assert.AreEqual(2, data.GetProperty("counts").GetProperty("advisoryBloat").GetInt32());
+        var findings = data.GetProperty("findings").EnumerateArray().ToArray();
+        Assert.HasCount(2, findings);
+        var nonMtpTelemetry = Assert.ContainsSingle(findings.Where(f => f.GetProperty("package").GetString() == "Microsoft.ApplicationInsights"));
+        Assert.IsFalse(nonMtpTelemetry.GetProperty("fails").GetBoolean());
+        Assert.AreEqual("advisory", nonMtpTelemetry.GetProperty("severity").GetString());
+        Assert.IsGreaterThanOrEqualTo(2, nonMtpTelemetry.GetProperty("whyPath").GetArrayLength());
+        var recommendation = nonMtpTelemetry.GetProperty("recommendation").GetString()!;
+        Assert.DoesNotContain("<PrunePackageReference", recommendation);
+        Assert.Contains("ref check --forbid-package", recommendation);
     }
 
     [TestMethod]
