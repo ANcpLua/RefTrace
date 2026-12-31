@@ -42,17 +42,17 @@ public static partial class AotPublishInspector
                 throw new InspectionException("timeout", $"Publish exceeded the {timeout.TotalSeconds:g} second deadline.", dotnet);
             return left;
         }
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
+        using var timer = new CancellationTokenSource(timeout, clock);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timer.Token);
         string sdkVersion;
         BuildEvaluationReport evaluation;
         var output = Path.Combine(requestedOutput, $"run-{Guid.NewGuid():N}");
         var artifacts = Path.Combine(output, "build-artifacts");
         try
         {
-            sdkVersion = await SdkVersionAsync(dotnet, workingDirectory, Remaining(), cancellationToken).ConfigureAwait(false);
+            sdkVersion = await SdkVersionAsync(dotnet, workingDirectory, Remaining(), clock, cancellationToken).ConfigureAwait(false);
             Directory.CreateDirectory(output);
-            evaluation = await EvaluateAsync(dotnet, project, workingDirectory, rid, artifacts, targetFramework, Remaining(), cancellationToken).ConfigureAwait(false);
+            evaluation = await EvaluateAsync(dotnet, project, workingDirectory, rid, artifacts, targetFramework, Remaining(), clock, cancellationToken).ConfigureAwait(false);
         }
         catch (InspectionException ex) when (ex.Code == "timeout")
         {
@@ -87,18 +87,25 @@ public static partial class AotPublishInspector
         }
         // Bound the actual pipe reads after process exit, not just a proxy wait.
         // A descendant may still have inherited an open stdout/stderr handle.
-        captureDeadline.CancelAfter(TimeSpan.FromSeconds(5));
         string text;
-        try
+        var captureTimer = clock.CreateTimer(static state =>
         {
-            var (stdout, stderr) = await capture.ConfigureAwait(false);
-            text = stdout + Environment.NewLine + stderr;
-        }
-        catch (OperationCanceledException) when (captureDeadline.IsCancellationRequested)
+            try { ((CancellationTokenSource)state!).Cancel(); }
+            catch (ObjectDisposedException) { /* Pipe capture completed concurrently with timer expiry. */ }
+        }, captureDeadline, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+        await using (captureTimer.ConfigureAwait(false))
         {
-            var cancelledByCaller = cancellationToken.IsCancellationRequested;
-            outcome = cancelledByCaller ? "cancelled" : outcome == "timed-out" ? "timed-out" : "incomplete-output";
-            text = cancelledByCaller ? "Output capture was cancelled." : "Output capture did not complete.";
+            try
+            {
+                var (stdout, stderr) = await capture.ConfigureAwait(false);
+                text = stdout + Environment.NewLine + stderr;
+            }
+            catch (OperationCanceledException) when (captureDeadline.IsCancellationRequested)
+            {
+                var cancelledByCaller = cancellationToken.IsCancellationRequested;
+                outcome = cancelledByCaller ? "cancelled" : outcome == "timed-out" ? "timed-out" : "incomplete-output";
+                text = cancelledByCaller ? "Output capture was cancelled." : "Output capture did not complete.";
+            }
         }
         var log = Path.Combine(output, $"aot-publish-{Guid.NewGuid():N}.log");
         await File.WriteAllTextAsync(log, text, CancellationToken.None).ConfigureAwait(false);
@@ -115,23 +122,23 @@ public static partial class AotPublishInspector
             File.Exists(binlog) && new FileInfo(binlog).Length != 0 ? binlog : null, "inherited");
     }
 
-    private static async Task<string> SdkVersionAsync(string dotnet, string directory, TimeSpan timeout, CancellationToken token)
+    private static async Task<string> SdkVersionAsync(string dotnet, string directory, TimeSpan timeout, TimeProvider clock, CancellationToken token)
     {
-        var result = await ProcessCapture.RunAsync(dotnet, ["--version"], directory, timeout, token).ConfigureAwait(false);
+        var result = await ProcessCapture.RunAsync(dotnet, ["--version"], directory, timeout, token, timeProvider: clock).ConfigureAwait(false);
         if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.Output))
             throw new InspectionException("sdk-unavailable", "Cannot determine the selected SDK: " + result.Error.Trim());
         return result.Output.Trim();
     }
 
     private static async Task<BuildEvaluationReport> EvaluateAsync(string dotnet, string project, string directory,
-        string rid, string artifacts, string? targetFramework, TimeSpan timeout, CancellationToken token)
+        string rid, string artifacts, string? targetFramework, TimeSpan timeout, TimeProvider clock, CancellationToken token)
     {
         var arguments = new List<string> { "msbuild", project, "-nologo", "-verbosity:quiet",
              "-getProperty:TargetFramework,TargetFrameworks,RuntimeIdentifier,PublishAot,PublishTrimmed,SelfContained,IsAotCompatible,IsTrimmable,NETCoreSdkVersion,RuntimeFrameworkVersion,ArtifactsPath,NoWarn,WarningsAsErrors,TreatWarningsAsErrors",
              "-p:Configuration=Release", $"-p:RuntimeIdentifier={rid}", "-p:PublishAot=true",
              "-p:TreatWarningsAsErrors=true", $"-p:ArtifactsPath={SolutionFolder.EscapeMsBuildProperty(artifacts)}" };
         if (!string.IsNullOrWhiteSpace(targetFramework)) arguments.Add($"-p:TargetFramework={targetFramework}");
-        var result = await ProcessCapture.RunAsync(dotnet, arguments, directory, timeout, token).ConfigureAwait(false);
+        var result = await ProcessCapture.RunAsync(dotnet, arguments, directory, timeout, token, timeProvider: clock).ConfigureAwait(false);
         return ParseEvaluation(result.Output, result.ExitCode, result.Error);
     }
 

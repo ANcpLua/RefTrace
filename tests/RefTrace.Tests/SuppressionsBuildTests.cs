@@ -175,7 +175,7 @@ public sealed class SuppressionsBuildTests(TestContext context)
             {
                 // Without worker processes that stay behind and keep a folder of the test open.
                 Dictionary<string, string?> environment = new(request.Environment, StringComparer.Ordinal) { ["MSBUILDDISABLENODEREUSE"] = "1" };
-                return await ProcessCapture.RunAsync(request.Executable, request.Arguments, request.Directory, request.Timeout, token, environment);
+                return await ProcessCapture.RunAsync(request.Executable, request.Arguments, request.Directory, request.Timeout, token, environment, timeProvider: Host.Time);
             }
             Inspections.Enqueue(request);
             CopiedWorker = await File.ReadAllTextAsync(Path.Combine(request.Directory, "Lib", "Worker.cs"), token);
@@ -435,7 +435,7 @@ public sealed class SuppressionsBuildTests(TestContext context)
         async Task Git(params string[] arguments)
         {
             var result = await ProcessCapture.RunAsync("git", ["-c", "user.name=RefTrace", "-c", "user.email=reftrace@example.invalid", "-c", "commit.gpgsign=false", .. arguments],
-                sample.Root, TimeSpan.FromMinutes(1), context.CancellationToken);
+                sample.Root, TimeSpan.FromMinutes(1), context.CancellationToken, timeProvider: sample.Host.Time);
             Assert.AreEqual(0, result.ExitCode, result.Error);
         }
         await Git("init", "-q", "-b", "main");

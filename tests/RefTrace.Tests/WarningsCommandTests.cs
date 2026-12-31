@@ -69,6 +69,7 @@ public sealed class WarningsCommandTests(TestContext context)
         public Dictionary<string, string> Evaluations { get; } = new(StringComparer.Ordinal);
         // The clock stands still unless an engine takes its seconds, so every run prints the same times.
         private StoppedClock Clock { get; } = new();
+        public TimeProvider? Time { get; init; }
         public double RestoreSeconds { get; set; }
         public double BuildInPlaceSeconds { get; set; }
         public double BuildSeconds { get; set; }
@@ -89,7 +90,7 @@ public sealed class WarningsCommandTests(TestContext context)
             return path;
         }
 
-        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root, Time = Clock, CacheLockTimeout = CacheLockTimeout, Progress = Progress };
+        public MachineHost Host => new() { Run = RunAsync, CacheDirectory = Cache, RiderApps = [], CurrentDirectory = Root, Time = Time ?? Clock, CacheLockTimeout = CacheLockTimeout, Progress = Progress };
 
         // The command's own rebuild, which goes to a folder of its own; a build in place has no such folder.
         public static bool IsRebuild(ProcessRequest request) => request.Arguments[0] == "build" && request.Arguments.Contains("--no-incremental");
@@ -1346,7 +1347,7 @@ public sealed class WarningsCommandTests(TestContext context)
             BuildConsole = "MSBUILD : error MSB1009: Project file does not exist.\n"
         };
         var target = Path.Combine(failing.Root, "App.slnx");
-        using (var holder = await RuleInputs.AcquireCacheFolderAsync(failing.Cache, "2026.3.2", target, "other", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken))
+        using (var holder = await RuleInputs.AcquireCacheFolderAsync(failing.Cache, "2026.3.2", target, "other", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken, timeProvider: failing.Host.Time))
         {
             var started = System.Diagnostics.Stopwatch.StartNew();
             var result = await RunAsync(failing);
@@ -1359,9 +1360,9 @@ public sealed class WarningsCommandTests(TestContext context)
             _ = holder.Folder;
         }
 
-        var timedOut = new Engines(context) { CacheLockTimeout = TimeSpan.FromMilliseconds(150) };
+        var timedOut = new Engines(context) { CacheLockTimeout = TimeSpan.FromMilliseconds(150), Time = TimeProvider.System };
         var target2 = Path.Combine(timedOut.Root, "App.slnx");
-        using (var holder = await RuleInputs.AcquireCacheFolderAsync(timedOut.Cache, "2026.3.2", target2, "other", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken))
+        using (var holder = await RuleInputs.AcquireCacheFolderAsync(timedOut.Cache, "2026.3.2", target2, "other", TimeSpan.FromSeconds(5), cancellationToken: context.CancellationToken, timeProvider: timedOut.Host.Time))
         {
             var result = await RunAsync(timedOut);
             Assert.AreEqual(2, result.Exit);

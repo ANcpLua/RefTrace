@@ -278,7 +278,8 @@ public static partial class WarningsInspector
                     host.CacheDirectory, pin?.Version ?? "global", target, state.Key,
                     lockTimeout: host.CacheLockTimeout ?? RuleInputs.DefaultCacheLockTimeout,
                     progress: host.Progress ?? Console.Error,
-                    cancellationToken: stopped).ConfigureAwait(false);
+                    cancellationToken: stopped,
+                    timeProvider: clock).ConfigureAwait(false);
                 var inspected = await InspectAsync(InspectArguments(cache.Folder)).ConfigureAwait(false);
                 if (inspected.ExitCode != 0 || !File.Exists(sarif))
                 {
