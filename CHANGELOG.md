@@ -23,6 +23,9 @@
 * **`ref runtime`:** didn't say where a DLL came from, so two `Newtonsoft.Json` looked the same. Now each assembly
   stands under its directory, the app's directories first and the shared frameworks last, and the terminal and `--plain`
   show the same text. `--modules` is still accepted and changes nothing.
+* **`ref processes`:** showed several rows that said only `dotnet`. Now it names the app, as in `dotnet Shop`
+  (`entryAssembly` in `--json`), and leaves out a program that only has the number of a killed .NET process. The column
+  that said the same in every row is gone.
 
 ## 0.28.0
 

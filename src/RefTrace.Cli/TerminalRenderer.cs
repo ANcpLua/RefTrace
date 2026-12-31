@@ -115,9 +115,9 @@ internal static class TerminalRenderer
                 }
                 break;
             case ProcessReport processes:
-                var processTable = Table("PID", "Process", "Discovery");
+                var processTable = Table("PID", "Process");
                 foreach (var process in processes.Processes)
-                    processTable.AddRow(Text(process.ProcessId.ToString(CultureInfo.InvariantCulture)), Text(process.Name), Text(".NET diagnostic port"));
+                    processTable.AddRow(Text(process.ProcessId.ToString(CultureInfo.InvariantCulture)), Text(CliApplication.DescribeProcess(process)));
                 console.Write(processTable);
                 Note(console, "Choose a PID with: ref runtime --pid <PID>");
                 break;

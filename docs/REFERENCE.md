@@ -1107,7 +1107,10 @@ does not establish AOT compatibility.
     does not print it.
   * A method that is virtual and final in metadata, such as an implicit interface
     implementation, is not printed as `virtual`.
-* **Runtime observation:** `processes` lists processes advertising .NET diagnostics.
+* **Runtime observation:** `processes` lists processes advertising .NET diagnostics. It asks each one for its
+  entry assembly (`entryAssembly` in `--json`) and shows it where it differs from the process name, as in
+  `dotnet Shop`. A process that doesn't answer within 500 ms keeps its plain name. One whose port refuses the
+  connection is left out: a killed process leaves its socket behind, and another program can have its number.
   `runtime` attaches to an explicitly chosen PID, observes loader events for `--seconds`,
   then requests CLR rundown so previously loaded assemblies can also be reported.
   The report includes target and observer PIDs, UTC interval, assembly identities,

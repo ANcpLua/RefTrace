@@ -438,6 +438,19 @@ public sealed class CliTests(TestContext context)
     }
 
     [TestMethod]
+    [DataRow("dotnet", "Shop", "dotnet Shop")]
+    [DataRow("Shop", "Shop", "Shop")]
+    [DataRow("dotnet", null, "dotnet")]
+    public void Processes_TellOneDotnetFromTheNext(string name, string? entryAssembly, string shown)
+    {
+        using var writer = new StringWriter();
+
+        TerminalRenderer.Render("processes", new ProcessReport([new(4711, name, entryAssembly)]), writer);
+
+        Assert.Contains($"│ 4711 │ {shown,-7} │", writer.ToString().ReplaceLineEndings("\n").Split('\n'));
+    }
+
+    [TestMethod]
     public async Task Runtime_AcceptsModulesOfOlderSkills_AndDoesNotOfferIt()
     {
         var help = await RunAsync("help", "runtime");

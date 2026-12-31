@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.Sockets;
+using System.Reflection;
 using RefTrace.Cli;
 using RefTrace.Runtime;
 using Spectre.Console;
@@ -119,6 +121,29 @@ public sealed class RuntimeInspectorTests(TestContext context)
         Assert.AreEqual(42L, observed.AppDomainId);
         Assert.IsTrue(observed.LoadObserved);
         Assert.IsTrue(observed.UnloadObserved);
+    }
+
+    // The library keeps the entry assembly to itself: an update that renames the member turns this red.
+    [TestMethod]
+    public async Task Ask_ThisProcess_NamesItsEntryAssembly()
+    {
+        var process = await RuntimeInspector.AskAsync(Environment.ProcessId, TimeSpan.FromSeconds(30));
+
+        Assert.AreEqual(Assembly.GetEntryAssembly()!.GetName().Name, process?.EntryAssembly);
+    }
+
+    // A killed process leaves its socket behind, and its number goes to another program, here PID 1. A socket that nobody
+    // listens on refuses the connection as such a leftover does.
+    [TestMethod]
+    [OSCondition(ConditionMode.Exclude, OperatingSystems.Windows)]
+    public async Task Processes_LeavesOutAProgramThatOnlyHasTheNumberOfAKilledOne()
+    {
+        using var leftover = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        leftover.Bind(new UnixDomainSocketEndPoint(Path.Combine(Path.GetTempPath(), $"dotnet-diagnostic-1-{Environment.ProcessId}-socket")));
+
+        var processes = await RuntimeInspector.ProcessesAsync();
+
+        Assert.DoesNotContain(process => process.ProcessId == 1, processes);
     }
 
     [TestMethod]

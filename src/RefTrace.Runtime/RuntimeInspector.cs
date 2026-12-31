@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Diagnostics.Tracing;
+using System.Runtime.CompilerServices;
 using Microsoft.Diagnostics.NETCore.Client;
 using Microsoft.Diagnostics.Tracing;
 using Microsoft.Diagnostics.Tracing.Parsers;
@@ -11,22 +12,35 @@ namespace RefTrace.Runtime;
 
 public static class RuntimeInspector
 {
-    public static IReadOnlyList<DiagnosticProcess> Processes()
+    public static async Task<IReadOnlyList<DiagnosticProcess>> ProcessesAsync()
     {
-        var result = new List<DiagnosticProcess>();
-        foreach (var pid in DiagnosticsClient.GetPublishedProcesses().Order())
-        {
-            try
-            {
-                using var process = Process.GetProcessById(pid);
-                result.Add(new(pid, process.ProcessName));
-            }
-            catch (ArgumentException) { /* Process exited after discovery. */ }
-            catch (InvalidOperationException) { /* Process exited after discovery. */ }
-            catch (Win32Exception) { /* Process is not accessible to this user. */ }
-        }
-        return result;
+        var asked = await Task.WhenAll(DiagnosticsClient.GetPublishedProcesses().Order()
+            .Select(static pid => AskAsync(pid, TimeSpan.FromMilliseconds(500)))).ConfigureAwait(false);
+        return [.. asked.OfType<DiagnosticProcess>()];
     }
+
+    internal static async Task<DiagnosticProcess?> AskAsync(int pid, TimeSpan patience)
+    {
+        var name = "";
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            name = process.ProcessName;
+            return new(pid, name, await Task.Run(() => EntryAssembly(ProcessInfo(new DiagnosticsClient(pid)))).WaitAsync(patience).ConfigureAwait(false));
+        }
+        // The process ended, or a killed one left its port behind and its number belongs to another program now.
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or Win32Exception or ServerNotAvailableException) { return null; }
+        // It is there and gives no answer.
+        catch (Exception exception) when (exception is TimeoutException or DiagnosticsClientException or IOException or UnauthorizedAccessException) { return new(pid, name); }
+    }
+
+    // A process started as `dotnet App.dll` is only called "dotnet". Its port knows the app, and the library keeps that internal.
+    private const string Info = "Microsoft.Diagnostics.NETCore.Client.ProcessInfo, Microsoft.Diagnostics.NETCore.Client";
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "GetProcessInfo")]
+    [return: UnsafeAccessorType(Info)]
+    private static extern object ProcessInfo(DiagnosticsClient client);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_ManagedEntrypointAssemblyName")]
+    private static extern string? EntryAssembly([UnsafeAccessorType(Info)] object info);
 
     public static async Task<RuntimeReport> CaptureAsync(int processId, TimeSpan duration,
         TimeSpan timeout, CancellationToken cancellationToken = default)

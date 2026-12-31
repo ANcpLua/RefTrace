@@ -210,11 +210,11 @@ public static partial class CliApplication
         root.Subcommands.Add(sdk);
 
         var processes = new Command("processes", "List .NET processes.");
-        processes.SetAction(parse => Execute(parse.GetValue(json), "processes", () =>
+        processes.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "processes", async () =>
         {
-            var report = new ProcessReport(RuntimeInspector.Processes());
-            return (report, 0, string.Join(Environment.NewLine, report.Processes.Select(p => $"{p.ProcessId}\t{p.Name}")));
-        }, output, error, parse.GetValue(plain)));
+            var report = new ProcessReport(await RuntimeInspector.ProcessesAsync().ConfigureAwait(false));
+            return (report, 0, string.Join(Environment.NewLine, report.Processes.Select(p => $"{p.ProcessId}\t{DescribeProcess(p)}")));
+        }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(processes);
 
         var runtime = new Command("runtime", "List the assemblies a process has loaded, and from where.");
@@ -481,6 +481,9 @@ public static partial class CliApplication
 
     private static string RenderPath(Ward.EquatableArray<DependencyNode> path)
         => string.Join(" -> ", path.Select(n => n.Kind == "root" ? n.ProjectPath ?? n.Id : $"{n.Id}/{n.Version}"));
+
+    internal static string DescribeProcess(DiagnosticProcess process)
+        => string.IsNullOrEmpty(process.EntryAssembly) || process.EntryAssembly == process.Name ? process.Name : $"{process.Name} {process.EntryAssembly}";
 
     // The directory tells two copies of one DLL apart. Those of the shared frameworks come last: nearly every process has them.
     internal static string RenderRuntime(RuntimeReport report)
