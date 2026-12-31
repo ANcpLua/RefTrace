@@ -10,6 +10,7 @@
     <Features>$(Features);runtime-async=off</Features>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Embedded.txt" LogicalName="Embedded.txt" />
     <!-- SameBytes.cs says why it comes first. -->
     <Compile Include="../SameBytes.cs" />
     <Compile Include="../*.cs" Exclude="../SameBytes.cs" />

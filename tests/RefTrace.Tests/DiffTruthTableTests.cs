@@ -1,4 +1,6 @@
+using RefTrace.Cli;
 using RefTrace.Core;
+using RefTrace.Metadata;
 
 namespace RefTrace.Tests;
 
@@ -6,9 +8,9 @@ namespace RefTrace.Tests;
 // means and were written before the command ran for the first time. When a row is red, the comment in the type's source
 // file says what differs and what makes it hard to see.
 //
-// A row names a method by what follows the type's name in the report. The spelling is that of `ref effects --since`:
-// names from metadata, and parameter types without their type arguments. A lambda, a local function, an iterator and an
-// async method count for the method a person wrote.
+// A row names a method by what follows the type's name in the report. The spelling is that of `ref shapes`: names from
+// metadata, <1>: in front of the parameters of a method with one type parameter, and !!0 for that parameter. A lambda, a
+// local function, an iterator and an async method count for the method a person wrote.
 [TestClass]
 public sealed class DiffTruthTableTests
 {
@@ -17,12 +19,16 @@ public sealed class DiffTruthTableTests
     public static IEnumerable<TestDataRow<(string Type, string[] Changed, string[] Added, string[] Removed)>> Table { get; } =
     [
         // --- Nothing changed ---
+        Row("Attributes"),
+        Row("BaseTypes"),
         Row("CallerPath"),
         Row("FileLocal"),
         Row("FileLocalTwin"),
+        Row("FromAGenerator"),
+        Row("HiddenConstants"),
         Row("MovedMembers"),
-        Row("RangeVariable"),
         Row("RenamedLocals"),
+        Row("StructFields"),
 
         // --- Something came or went, and the code beside it only has other tokens and other compiler names ---
         Row("AddedMethod", added: [".Newcomer(String)"]),
@@ -35,8 +41,8 @@ public sealed class DiffTruthTableTests
         Row("ShiftedLambdas", changed: [".Filtered(Int32[])"], added: [".CountEven(Int32[])", ".Negative(Int32)", ".Negatives(Int32[])"]),
         Row("ShiftedLocalFunctions", added: [".Successor(Int32)"]),
         Row("ShiftedOverloads", changed: [".Twice(String[])"], added: [".Twice(Int64[])"]),
-        Row("ShiftedStateMachines", changed: [".WaitAsync(System.Threading.Tasks.Task`1)"],
-            added: [".AddedAsync(System.Threading.Tasks.Task`1)", ".AddedItems(Int32)"]),
+        Row("ShiftedStateMachines", changed: [".WaitAsync(System.Threading.Tasks.Task`1<Int32>)"],
+            added: [".AddedAsync(System.Threading.Tasks.Task`1<Int32>)", ".AddedItems(Int32)"]),
 
         // --- One thing differs in each of these methods, and it counts ---
         Row("Accessors", changed:
@@ -73,91 +79,129 @@ public sealed class DiffTruthTableTests
         [
             ".Combine(Int32,Int32)", ".Convert(Int64)", ".IsStopped()", ".Overflow(Int32,Int32)", ".Shift(Int32)", ".Stop()", "+Square.Label()"
         ]),
-        Row("Overloads", changed: [".Count(System.Collections.Generic.List`1)", ".Half(Int64)", ".Make()"]),
+        Row("Overloads", changed: [".Count(System.Collections.Generic.List`1<String>)", ".Half(Int64)", ".Make()"]),
         Row("SameBytes", changed:
         [
             ".CaughtType(String)", ".Field()", ".OtherMethod(Int32,Int32)", ".OwnMethod(Int32)", ".Text()", ".Type(Object)", ".TypeArgument()"
         ]),
         Row("StringSwitch", changed: [".Country(String)"]),
         Row("Texts", changed: [".Greeting(String)", ".Status()"]),
-        Row("TypeArguments", changed: [".OfAMethod()", ".OfAParameter()", ".OfARank()", ".OfAType()", ".OfAnArgument()", ".OfAnArray()"]),
+        Row("TypeArguments", changed: [".OfAMethod()", ".OfAParameter(<2>:)", ".OfARank()", ".OfAType()", ".OfAnArgument()", ".OfAnArray()"]),
 
         // --- The change stands in code that the compiler put somewhere else ---
         Row("ExtensionMembers", changed: [".Tripled(String)"], added: [".Added(String)"]),
         Row("FirstLambda", changed: [".CountPositive(Int32[])"]),
         Row("InsideAsync", changed:
         [
-            ".BecameAsync(System.Threading.Tasks.Task`1)", ".BodyAsync(System.Threading.Tasks.Task`1)",
-            ".DeepAsync(System.Threading.Tasks.Task`1,Int32)", ".GenericAsync(System.Threading.Tasks.Task`1)",
-            ".LambdaAsync(System.Threading.Tasks.Task`1)"
+            ".BecameAsync(System.Threading.Tasks.Task`1<Int32>)", ".BodyAsync(System.Threading.Tasks.Task`1<Int32>)",
+            ".DeepAsync(System.Threading.Tasks.Task`1<Int32[]>,Int32)", ".GenericAsync(<1>:System.Threading.Tasks.Task`1<!!0[]>)",
+            ".LambdaAsync(System.Threading.Tasks.Task`1<Int32[]>)"
         ]),
         Row("InsideIterator", changed:
         [
-            ".Async(System.Threading.Tasks.Task`1[])", ".Body(Int32)", ".Finally(Int32[])", ".Generic(!!0[])",
+            ".Async(System.Threading.Tasks.Task`1<Int32>[])", ".Body(Int32)", ".Finally(Int32[])", ".Generic(<1>:!!0[])",
             "+Bag`1.System.Collections.Generic.IEnumerable<T>.GetEnumerator()"
         ]),
         Row("InsideLambda", changed:
         [
-            ".Async()", ".Capturing(Int32[],Int32)", ".Generic(!!0[])", ".Nested(Int32[][])", ".Plain(Int32[])", "+Box`1.Count()"
+            ".Async()", ".Capturing(Int32[],Int32)", ".Generic(<1>:!!0[])", ".Nested(Int32[][])", ".Plain(Int32[])", "+Box`1.Count()"
         ]),
         Row("InsideLocalFunction", changed:
         [
-            ".AsDelegate()", ".Capturing(Int32)", ".Generic(!!0[])", ".Iterator(Int32)", ".Plain(Int32)", ".Recursive(Int32)"
+            ".AsDelegate()", ".Capturing(Int32)", ".Generic(<1>:!!0[])", ".Iterator(Int32)", ".Plain(Int32)", ".Recursive(Int32)"
         ]),
         Row("OtherCapture", changed: [".InIterator(Int32[])", ".InLambda(Int32[])"]),
-        Row("SwappedLambdas", changed: [".Chain(Int32[])"])
+        Row("SwappedLambdas", changed: [".Chain(Int32[])"]),
+
+        // --- Named although nothing changed ---
+        // The compiler keeps a range variable of a query as a property of an anonymous type, and there it looks like the
+        // property in AnonymousTypes, whose name counts. docs/REFERENCE.md says so.
+        Row("RangeVariable", changed: [".Rest(Int32[],Int32)"])
     ];
 
     private static TestDataRow<(string, string[], string[], string[])> Row(string type,
         string[]? changed = null, string[]? added = null, string[]? removed = null)
         => new((type, changed ?? [], added ?? [], removed ?? [])) { ArgumentsDisplayName = type };
 
+    private static readonly DiffReport s_there = DiffInspector.CompareAssemblies(Build("Old"), Build("New"));
+
+    private static DiffAssemblyResult There => s_there.Assemblies.Single();
+
     [TestMethod]
     [DynamicData(nameof(Table))]
     public void Diff_NamesTheMethodsThatReallyChanged(string type, string[] changed, string[] added, string[] removed)
-    {
-        var report = Diff(Build("Old"), Build("New"));
-        Assert.AreEqual(Text(changed, added, removed), Text(Of(type, report.Changed), Of(type, report.Added), Of(type, report.Removed)));
-    }
+        => Assert.AreEqual(Text(changed, added, removed),
+            Text(Of(type, There.ChangedMethods), Of(type, There.AddedMethods), Of(type, There.RemovedMethods)));
 
     // No row looks at a method of <PrivateImplementationDetails>, of an anonymous type or of a file-local type.
     [TestMethod]
     public void Diff_NamesNothingOutsideTheTable()
     {
-        var report = Diff(Build("Old"), Build("New"));
-        string[] named = [.. report.Changed, .. report.Added, .. report.Removed];
+        string[] named = [.. There.ChangedMethods, .. There.AddedMethods, .. There.RemovedMethods];
         var seen = Table.SelectMany(row => Of(row.Value.Type, named).Select(rest => Namespace + row.Value.Type + rest));
         Assert.AreEqual("", List(named.Except(seen)));
+    }
+
+    // What an attribute says changes no method, so the rows above have nothing of it. The type Attributes says what differs.
+    [TestMethod]
+    public void Diff_NamesTheAttributesThatSaySomethingElse()
+        => Assert.AreSequenceEqual(
+        [
+            "added method RefTrace.Diff.BesideTheInstructions.Uncleared(Int32): none, now [System.Runtime.CompilerServices.SkipLocalsInit]",
+            "changed method RefTrace.Diff.Attributes.OtherValue(): [System.ComponentModel.Description(\"one\")], now [System.ComponentModel.Description(\"two\")]",
+            "removed assembly RefTrace.Diff: [System.Runtime.CompilerServices.InternalsVisibleTo(\"RefTrace.Diff.Friend\")], now none",
+            "removed method RefTrace.Diff.Attributes.Gone(): [System.ComponentModel.Description(\"gone\")], now none"
+        ], There.AttributeChanges.Select(c => $"{c.Change} {c.Kind} {c.Name}: {c.Before ?? "none"}, now {c.After ?? "none"}").Order(StringComparer.Ordinal));
+
+    // What no method and no line of the API says.
+    [TestMethod]
+    public void Diff_NamesHiddenBaseTypesConstantsAndFieldOrder()
+        => Assert.AreSequenceEqual(
+        [
+            "added constant RefTrace.Diff.HiddenConstants+Step.Third: 3",
+            "changed constant RefTrace.Diff.HiddenConstants+Step.Second: 1, now 2",
+            "changed constant RefTrace.Diff.Initializers.Factor: 2, now 3",
+            "changed constant RefTrace.Diff.InsideAsync.Factor: 2, now 3",
+            "changed constant RefTrace.Diff.InsideIterator.Factor: 2, now 3",
+            "changed constant RefTrace.Diff.InsideLambda.Factor: 2, now 3",
+            "changed constant RefTrace.Diff.InsideLocalFunction.Factor: 2, now 3",
+            "changed struct RefTrace.Diff.StructFields+Pair: Int32 First, Int32 Second, now Int32 Second, Int32 First",
+            "changed type RefTrace.Diff.BaseTypes+Visitor: System.Object, RefTrace.Diff.BaseTypes+IGuest, now System.Object",
+            "changed type RefTrace.Diff.BaseTypes+Voice: RefTrace.Diff.BaseTypes+Quiet, now RefTrace.Diff.BaseTypes+Loud"
+        ], There.TypeChanges.Select(c => $"{c.Change} {c.Kind} {c.Name}: {string.Join(", now ", new[] { c.Before, c.After }.OfType<string>())}").Order(StringComparer.Ordinal));
+
+    // It has as many bytes as before.
+    [TestMethod]
+    public void Diff_NamesAnotherEmbeddedFile()
+        => Assert.AreSequenceEqual(["changed Embedded.txt"], There.ResourceChanges.Select(c => $"{c.Change} {c.Name}"));
+
+    [TestMethod]
+    public void Diff_CountsWhatAGeneratorWroteInANote()
+    {
+        Assert.Contains("Not listed: 1 changed method(s) in types that a source generator wrote.", s_there.Notes);
+        Assert.DoesNotContain(Namespace + "FromAGenerator", There.EffectChanges.Select(change => change.Type));
     }
 
     // The way back takes out what the table adds: the first lambda, a helper of the compiler, a state machine.
     [TestMethod]
     public void Diff_ReadBackwards_SwapsAddedAndRemoved()
     {
-        var there = Diff(Build("Old"), Build("New"));
-        var back = Diff(Build("New"), Build("Old"));
-        Assert.AreEqual(Text(there.Changed, there.Removed, there.Added), Text(back.Changed, back.Added, back.Removed));
+        var back = DiffInspector.CompareAssemblies(Build("New"), Build("Old")).Assemblies.Single();
+        Assert.AreEqual(Text(There.ChangedMethods, There.RemovedMethods, There.AddedMethods), Text(back.ChangedMethods, back.AddedMethods, back.RemovedMethods));
     }
 
     [TestMethod]
     public void Diff_FindsNothingInARebuild()
     {
-        Assert.AreNotEqual(AssemblyInspector.Read(Build("Old")).ModuleVersionId, AssemblyInspector.Read(Build("OldAgain")).ModuleVersionId);
-        var report = Diff(Build("Old"), Build("OldAgain"));
-        Assert.AreEqual(Text([], [], []), Text(report.Changed, report.Added, report.Removed));
+        var report = DiffInspector.CompareAssemblies(Build("Old"), Build("OldAgain"));
+        Assert.AreNotEqual(report.Before.Mvid, report.After.Mvid);
+        Assert.IsTrue(report.IsEmpty, DiffText.Render(report));
     }
 
     // A row with a misspelled type would find nothing, and pass where nothing is expected.
     [TestMethod]
     public void Table_HasOneRowForEachTypeOfTheFixture()
         => Assert.AreEqual(List(TypesOf("Old").Union(TypesOf("New"))), List(Table.Select(row => row.Value.Type)));
-
-    // The one way to the command. Its report has changedMethods, addedMethods and removedMethods for each assembly.
-    private static (string[] Changed, string[] Added, string[] Removed) Diff(string oldPath, string newPath)
-    {
-        Assert.Inconclusive($"Connect `ref diff {oldPath} {newPath}` here: return changedMethods, addedMethods and removedMethods of its report.");
-        return ([], [], []);
-    }
 
     private static string Build(string version)
     {
@@ -171,7 +215,7 @@ public sealed class DiffTruthTableTests
             .Where(name => !name.Contains('+', StringComparison.Ordinal));
 
     // The methods of a type and of the types inside it, without the type's name.
-    private static IEnumerable<string> Of(string type, string[] names)
+    private static IEnumerable<string> Of(string type, IEnumerable<string> names)
         => names.Where(name => name.StartsWith(Namespace + type, StringComparison.Ordinal))
             .Select(name => name[(Namespace + type).Length..]).Where(rest => rest is ['.' or '+', ..]);
 
