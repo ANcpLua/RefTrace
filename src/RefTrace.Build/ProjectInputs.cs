@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using RefTrace.Core;
@@ -7,15 +8,15 @@ namespace RefTrace.Build;
 
 public sealed record ProjectInput(string? ProjectPath, string AssetsPath, string? SdkVersion = null);
 
-public static class ProjectInputs
+public static partial class ProjectInputs
 {
     public static IReadOnlyList<string> FindProjects(string input)
     {
         var path = Path.GetFullPath(input);
         if (File.Exists(path))
         {
-            if (IsSolution(path)) return ReadSolution(path);
-            if (!IsProject(path)) throw new InspectionException("invalid-argument", "Expected a .csproj, .fsproj, .vbproj, .slnx solution or project directory.", path);
+            if (SolutionFolder.IsSolution(path)) return ReadSolution(path);
+            if (!SolutionFolder.IsProject(path)) throw new InspectionException("invalid-argument", "Expected a .csproj, .fsproj, .vbproj, .slnx or .sln solution or project directory.", path);
             return [path];
         }
         if (!Directory.Exists(path)) throw new InspectionException("path-not-found", "The project input does not exist.", path);
@@ -24,7 +25,7 @@ public static class ProjectInputs
         pending.Push(path);
         while (pending.TryPop(out var directory))
         {
-            files.AddRange(Directory.EnumerateFiles(directory).Where(IsProject));
+            files.AddRange(Directory.EnumerateFiles(directory).Where(SolutionFolder.IsProject));
             foreach (var child in Directory.EnumerateDirectories(directory))
                 if (!SolutionFolder.SkippedDirectories.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0)
                     pending.Push(child);
@@ -32,19 +33,24 @@ public static class ProjectInputs
         return files.Order(StringComparer.Ordinal).ToArray();
     }
 
-    public static async Task<ProjectInput> ResolveAsync(string input, CancellationToken cancellationToken = default)
+    // Every project of a solution or directory; a project or a restored assets file stands for itself.
+    public static IReadOnlyList<string> FindInputs(string input)
     {
         var path = Path.GetFullPath(input);
-        if (!IsProject(path) && !IsSolution(path) && !Directory.Exists(path))
-        {
-            if (!File.Exists(path)) throw new InspectionException("file-not-found", "The input file does not exist.", path);
-            return new(null, path);
-        }
+        var isAssets = !SolutionFolder.IsProject(path) && !SolutionFolder.IsSolution(path) && !Directory.Exists(path);
+        if (!Path.Exists(path)) throw new InspectionException(isAssets ? "file-not-found" : "path-not-found",
+            "No project, folder or assets file has this path. To ask for a package: ref why <package> [<project>].", path);
+        if (isAssets) return [path];
         var projects = FindProjects(path);
-        if (projects.Count == 0) throw new InspectionException("project-not-found", IsSolution(path)
+        return projects.Count != 0 ? projects : throw new InspectionException("project-not-found", SolutionFolder.IsSolution(path)
             ? "No .NET project was found in this solution." : "No .NET project was found in this directory.", path);
-        if (projects.Count != 1) throw new InspectionException("ambiguous-project", "Choose one project, or use ref review to inspect all selected projects.", path, projects);
-        return await EvaluateAsync(projects[0], cancellationToken).ConfigureAwait(false);
+    }
+
+    public static async Task<ProjectInput> ResolveAsync(string input, CancellationToken cancellationToken = default)
+    {
+        var inputs = FindInputs(input);
+        if (inputs.Count != 1) throw new InspectionException("ambiguous-project", "Choose one project.", Path.GetFullPath(input), inputs);
+        return SolutionFolder.IsProject(inputs[0]) ? await EvaluateAsync(inputs[0], cancellationToken).ConfigureAwait(false) : new(null, inputs[0]);
     }
 
     public static async Task<ProjectInput> EvaluateAsync(string project, CancellationToken cancellationToken = default)
@@ -70,7 +76,8 @@ public static class ProjectInputs
             recordedAssets = Path.Combine(extensions, "project.assets.json");
         }
         var assets = Path.GetFullPath(recordedAssets, directory);
-        if (!File.Exists(assets)) throw new InspectionException("restore-required", "Restore this project before inspecting its dependencies.", assets);
+        if (!File.Exists(assets)) throw new InspectionException("restore-required", "Restore this project before inspecting its dependencies. "
+            + "If dotnet restore has nothing to do, the project uses packages.config, which ref does not read.", assets);
         var stream = File.OpenRead(assets);
         await using var streamLifetime = stream.ConfigureAwait(false);
         using var restored = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -110,7 +117,11 @@ public static class ProjectInputs
         XDocument document;
         try
         {
-            document = SolutionFolder.LoadXml(path, LoadOptions.SetLineInfo);
+            // A classic .sln lists its projects as text. In the shape of a .slnx, the rules below hold for both.
+            document = Path.GetExtension(path).Equals(".sln", StringComparison.OrdinalIgnoreCase)
+                ? new(new XElement("Solution", SolutionProject().Matches(File.ReadAllText(path))
+                    .Select(match => new XElement("Project", new XAttribute("Path", match.Groups[1].Value)))))
+                : SolutionFolder.LoadXml(path, LoadOptions.SetLineInfo);
         }
         catch (XmlException error)
         {
@@ -129,7 +140,7 @@ public static class ProjectInputs
             var line = ((IXmlLineInfo)entry).LineNumber;
             if (string.IsNullOrWhiteSpace(relativePath))
                 throw new InspectionException("invalid-solution", $"Project at line {line} must have a non-empty Path attribute.", path);
-            if (!IsProject(relativePath)) continue;
+            if (!SolutionFolder.IsProject(relativePath)) continue;
             string project;
             try
             {
@@ -150,9 +161,10 @@ public static class ProjectInputs
     private static string CombineOutput(ProcessResult result)
         => string.Join('\n', new[] { result.Error.Trim(), result.Output.Trim() }.Where(text => text.Length != 0));
 
-    private static bool IsSolution(string path) => string.Equals(Path.GetExtension(path), ".slnx", StringComparison.OrdinalIgnoreCase);
-    private static bool IsProject(string path) => Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
     private static bool SamePath(string first, string second) => string.Equals(
         PathSpelling.RealPath(first), PathSpelling.RealPath(second),
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    [GeneratedRegex("""^Project\("\{[^"]+\}"\)\s*=\s*"[^"]*",\s*"([^"]+)",""", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex SolutionProject();
 }

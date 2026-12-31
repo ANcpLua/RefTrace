@@ -71,28 +71,34 @@ public static partial class CliApplication
                         assetPaths ? n.CompileAssets : null, assetPaths ? n.RuntimeAssets : null,
                         assetPaths ? n.AnalyzerAssets : null)).ToArray(),
                 graph.Nodes.Where(n => n.Kind == "unresolved").Select(n => n.Id).ToArray(), graph.AnalyzerAssetsRecorded);
+            if (report.Packages.Count == 0 && parse.GetValue(packagePattern) is { } name)
+                report = report with { Hint = Similar(graph.Nodes.Where(n => n.Kind == "package"), name) };
             IEnumerable<string> lines = report.Packages.SelectMany(p =>
                 new[] { $"{p.Id}/{p.Version} ({(p.Direct ? "direct" : "transitive")})" }
                     .Concat((p.CompileAssets ?? []).Select(a => "  compile: " + a))
                     .Concat((p.AnalyzerAssets ?? []).Select(a => "  analyzer: " + a))
                     .Concat((p.RuntimeAssets ?? []).Select(a => "  runtime: " + a)));
+            if (report.Hint is not null) lines = lines.Append(report.Hint);
             if (assetPaths && !report.AnalyzerAssetsRecorded) lines = lines.Append(AnalyzerAssetsNotRecorded);
             return (report, 0, string.Join(Environment.NewLine, lines));
         }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(packagesCommand);
 
         var dependency = new Argument<string>("dependency") { Description = "Exact package or project library ID (case-insensitive)." };
-        var (why, whyFile, whyTarget) = GraphCommand("why", "Explain a dependency.", dependency);
+        var (why, whyProject, whyTarget) = GraphCommand("why", "Explain a dependency.", dependency, everyProject: true);
         why.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "why", async () =>
         {
-            var graph = await ReadGraphAsync(parse.GetValue(whyFile)!, parse.GetValue(whyTarget), token).ConfigureAwait(false);
-            var trace = GraphQueries.Explain(graph, parse.GetValue(dependency)!);
-            return (new WhyReport(graph.SourcePath, graph.Target, trace), trace.Found ? 0 : 1,
-                trace.Found ? RenderPath(trace.Path) : $"No dependency path to '{trace.Dependency}' in {graph.Target}.");
+            var name = parse.GetValue(dependency)!;
+            var (graphs, unread) = await ReadGraphsAsync(parse.GetValue(whyProject)!, parse.GetValue(whyTarget), needsAll: false, token).ConfigureAwait(false);
+            var reports = graphs.Select(graph => new WhyReport(graph.SourcePath, graph.Target, GraphQueries.Explain(graph, name), graph.ProjectPath)).ToArray();
+            var report = (reports.FirstOrDefault(answer => answer.Trace.Found) ?? reports[0]) with { Project = null };
+            if (reports.Length + unread.Count > 1) report = report with { Reports = reports, UnreadProjects = unread };
+            if (!report.Trace.Found) report = report with { Hint = Similar(graphs.SelectMany(graph => graph.Nodes), name) };
+            return (report, report.Trace.Found ? 0 : unread.Count == 0 ? 1 : 2, RenderWhy(report));
         }, output, error, parse.GetValue(plain), token));
         root.Subcommands.Add(why);
 
-        var (check, checkFile, checkTarget) = GraphCommand("check", "Check forbidden dependencies.");
+        var (check, checkProject, checkTarget) = GraphCommand("check", "Check forbidden dependencies.", everyProject: true);
         var packages = new Option<string[]>("--forbid-package")
         {
             Description = "Forbidden package ID glob; repeat for multiple patterns. Supports * and ?.",
@@ -107,14 +113,30 @@ public static partial class CliApplication
         check.Options.Add(projects);
         check.SetAction((parse, token) => ExecuteAsync(parse.GetValue(json), "check", async () =>
         {
-            var graph = await ReadGraphAsync(parse.GetValue(checkFile)!, parse.GetValue(checkTarget), token).ConfigureAwait(false);
-            var report = GraphQueries.Check(graph, [.. parse.GetValue(packages) ?? []], [.. parse.GetValue(projects) ?? []], OperatingSystem.IsWindows()) switch
+            var (input, packageRules, projectRules) = (parse.GetValue(checkProject)!, parse.GetValue(packages) ?? [], parse.GetValue(projects) ?? []);
+            // No package ID holds any of these, so a check with such a rule passes whatever it reads.
+            if (packageRules.FirstOrDefault(rule => rule.IndexOfAny([',', ';', '/', ' ']) >= 0) is { } list)
+                throw new InspectionException("invalid-argument", $"'{list}' can match no package ID. Repeat --forbid-package for each pattern.");
+            var (graphs, _) = await ReadGraphsAsync(input, parse.GetValue(checkTarget), needsAll: true, token).ConfigureAwait(false);
+            var reports = graphs.Select(graph => GraphQueries.Check(graph, [.. packageRules], [.. projectRules], OperatingSystem.IsWindows()) switch
             {
                 Ward.Ok<PolicyReport> ok => ok.Value,
-                Ward.Error<PolicyFailure> failure => throw new InspectionException(failure.Reason.Code, failure.Reason.Message),
-            };
+                Ward.Error<PolicyFailure> failure => throw new InspectionException(failure.Reason.Code, failure.Reason.Message, graph.ProjectPath),
+            }).ToArray();
+            // Frameworks of one project mostly share a violation, which is listed once.
+            var report = reports is [var one] ? one : new PolicyReport(Path.GetFullPath(input), string.Join(", ", reports.Select(r => r.Target).Distinct(StringComparer.Ordinal)),
+                reports.All(r => r.Passed), [.. reports.SelectMany(r => r.Violations).DistinctBy(v => (v.Pattern, v.Dependency.Id, RenderPath(v.Path)))],
+                [.. reports.SelectMany(r => r.UnresolvedDependencies).Distinct(StringComparer.OrdinalIgnoreCase)]);
+            if (report.Passed)
+            {
+                string Count(string kind, string noun) => CliText.Plural(graphs.SelectMany(graph => graph.Nodes).Where(node => node.Kind == kind)
+                    .Select(node => node.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count(), noun);
+                string?[] looked = [packageRules.Length == 0 ? null : Count("package", "package"), projectRules.Length == 0 ? null : Count("project", "project reference")];
+                report = report with { Summary = $"none of {string.Join(" and ", looked.OfType<string>())} in {CliText.Plural(graphs.Select(graph => graph.ProjectPath).Distinct(StringComparer.Ordinal).Count(), "project")}"
+                    + $" matches {string.Join(" or ", [.. packageRules, .. projectRules])}" };
+            }
             return (report, report.Passed ? 0 : 1, report.Passed
-                ? $"PASS: no forbidden dependencies in {report.Target}."
+                ? $"PASS: {report.Summary}."
                 : string.Join(Environment.NewLine, report.Violations.Select(v =>
                     $"FAIL: {v.Dependency.Kind} {v.Dependency.Id}/{v.Dependency.Version} matches '{v.Pattern}'.{Environment.NewLine}  {RenderPath(v.Path)}")));
         }, output, error, parse.GetValue(plain), token));
@@ -365,21 +387,62 @@ public static partial class CliApplication
         }
     };
 
-    private static (Command Command, Argument<string> File, Option<string> Target) GraphCommand(string name, string description, Argument? leading = null)
+    private static (Command Command, Argument<string> Project, Option<string> Target) GraphCommand(string name, string description, Argument? leading = null, bool everyProject = false)
     {
         var command = new Command(name, description);
-        var file = new Argument<string>("input") { Description = "Project, single-project .slnx solution, directory, or restored assets file (default: current directory).", Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => "." };
-        var target = new Option<string>("--framework", "-f") { Description = "Exact target key or TFM[/RID]. Required when the file has multiple targets." };
+        var project = new Argument<string>("project") { Description = $"Project, .slnx or .sln solution or directory {(everyProject ? "with any number of projects" : "with one project")}, or restored assets file (default: current directory).", Arity = ArgumentArity.ZeroOrOne, DefaultValueFactory = _ => "." };
+        var target = new Option<string>("--framework", "-f") { Description = "Exact target key or TFM[/RID]. " + (everyProject ? "Default: every framework, without its runtime identifiers." : "Required when the project has several frameworks.") };
         if (leading is not null) command.Arguments.Add(leading);
-        command.Arguments.Add(file);
+        command.Arguments.Add(project);
         command.Options.Add(target);
-        return (command, file, target);
+        return (command, project, target);
     }
 
     private static async Task<DependencyGraph> ReadGraphAsync(string input, string? target, CancellationToken token)
     {
         var resolved = await ProjectInputs.ResolveAsync(input, token).ConfigureAwait(false);
         return AssetsInspector.Read(resolved.AssetsPath, target);
+    }
+
+    // The graphs of every project of a solution or directory, and the projects that could not be read. Four are read
+    // at a time, because each one costs a `dotnet msbuild` call.
+    private static async Task<(IReadOnlyList<DependencyGraph> Graphs, IReadOnlyList<ErrorReport> Unread)> ReadGraphsAsync(
+        string input, string? target, bool needsAll, CancellationToken token)
+    {
+        var projects = ProjectInputs.FindInputs(input);
+        var graphs = new IReadOnlyList<DependencyGraph>[projects.Count];
+        var errors = new ErrorReport?[projects.Count];
+        await Parallel.ForAsync(0, projects.Count, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = token }, async (index, stop) =>
+        {
+            try
+            {
+                var resolved = await ProjectInputs.ResolveAsync(projects[index], stop).ConfigureAwait(false);
+                graphs[index] = AssetsInspector.ReadGraphs(resolved.AssetsPath, target);
+            }
+            catch (Exception error) when (projects.Count > 1 && IsInputError(error))
+            {
+                graphs[index] = [];
+                errors[index] = Describe(error) with { Input = projects[index] };
+            }
+        }).ConfigureAwait(false);
+        var read = graphs.SelectMany(graph => graph).ToArray();
+        // --framework leaves out the projects that are not for it, unless that would be all of them.
+        var unread = errors.OfType<ErrorReport>().Where(error => read.Length == 0 || error.Code != "target-not-found").ToArray();
+        if (read.Length == 0 || (needsAll && unread.Length != 0))
+            throw new InspectionException(unread[0].Code, string.Join(Environment.NewLine, UnreadLines(unread))
+                + (unread[0].Code == "restore-required" ? Environment.NewLine + "Restore each by its path. If dotnet restore has nothing to do there, the project uses packages.config, "
+                    + "which ref does not read. To leave one out, name a solution or project without it." : ""),
+                Path.GetFullPath(input), unread.SelectMany(error => error.Candidates ?? []).Distinct(StringComparer.Ordinal).ToArray() is { Length: > 0 } targets ? targets : null);
+        return (read, unread);
+    }
+
+    // Part of a name, such as Swashbuckle for Swashbuckle.AspNetCore, finds nothing, which reads like "we don't use it".
+    private static string? Similar(IEnumerable<DependencyNode> nodes, string name)
+    {
+        var similar = nodes.Where(node => node.Kind != "root" && node.Id.Contains(name, StringComparison.OrdinalIgnoreCase)).Select(node => node.Id)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        return similar.Length == 0 || similar.Contains(name, StringComparer.OrdinalIgnoreCase) ? null
+            : $"Nothing is called {name}. Similar: {string.Join(", ", similar.Take(5))}";
     }
 
     private static async Task<int> ExecuteAsync<T>(bool json, string kind, Func<Task<(T Data, int ExitCode, string Text)>> operation,
@@ -414,7 +477,11 @@ public static partial class CliApplication
 
     private static int Error(Exception exception, bool json, TextWriter output, TextWriter error, bool plain = false)
     {
-        var code = exception switch
+        var report = Describe(exception);
+        return Error(report.Message, json, output, error, plain, report.Code, report.Input, report.Candidates);
+    }
+
+    private static ErrorReport Describe(Exception exception) => new(exception switch
         {
             InspectionException inspection => inspection.Code,
             OperationCanceledException => "cancelled",
@@ -425,11 +492,9 @@ public static partial class CliApplication
             ArgumentException => "invalid-argument",
             System.ComponentModel.Win32Exception => "tool-unavailable",
             _ => "io-error"
-        };
-        return Error(exception.Message, json, output, error, plain, code,
-            exception is InspectionException specific ? specific.Input : (exception as FileNotFoundException)?.FileName,
-            (exception as InspectionException)?.Candidates);
-    }
+        }, exception.Message,
+        exception is InspectionException specific ? specific.Input : (exception as FileNotFoundException)?.FileName,
+        (exception as InspectionException)?.Candidates);
 
     private static int Execute<T>(bool json, string kind, Func<(T Data, int ExitCode, string Text)> operation,
         TextWriter output, TextWriter error, bool plain = false) where T : notnull
@@ -486,6 +551,31 @@ public static partial class CliApplication
 
     private static string RenderPath(Ward.EquatableArray<DependencyNode> path)
         => string.Join(" -> ", path.Select(n => n.Kind == "root" ? n.ProjectPath ?? n.Id : $"{n.Id}/{n.Version}"));
+
+    private static string RenderWhy(WhyReport why) => string.Join(Environment.NewLine, (why.Reports ?? [why]).Where(report => report.Trace.Found)
+        .SelectMany(report => new[] { report.Project is null ? null : WhyHeading(report), RenderPath(report.Trace.Path), AlsoThrough(report.Trace) })
+        .Concat(WhyNotes(why)).Where(line => line is not null));
+
+    internal static string WhyHeading(WhyReport report)
+        => report.Project is null ? report.Target : $"{Path.GetFileNameWithoutExtension(report.Project)} ({report.Target})";
+
+    internal static string? AlsoThrough(DependencyTrace trace)
+        => trace.AlsoThrough.IsEmpty ? null : "Also through: " + string.Join(", ", trace.AlsoThrough);
+
+    // What stands below the paths. A project is named with a framework only when another one of it has the dependency.
+    internal static IEnumerable<string> WhyNotes(WhyReport why)
+    {
+        var missing = (why.Reports ?? []).GroupBy(report => report.Project, StringComparer.Ordinal).SelectMany(project => project.Any(report => report.Trace.Found)
+            ? project.Where(report => !report.Trace.Found).Select(WhyHeading) : [Path.GetFileNameWithoutExtension(project.Key!)]).ToArray();
+        if (why.Hint is not null) yield return why.Hint;
+        else if (missing.Length != 0) yield return "Not in: " + string.Join(", ", missing);
+        else if (!why.Trace.Found) yield return $"No dependency path to '{why.Trace.Dependency}' in {why.Target}.";
+        foreach (var line in UnreadLines(why.UnreadProjects ?? [])) yield return line;
+    }
+
+    private static IEnumerable<string> UnreadLines(IReadOnlyList<ErrorReport> unread)
+        => unread.GroupBy(error => error.Code == "restore-required" ? "" : $" ({CliText.OneLine(error.Message)})", StringComparer.Ordinal)
+            .Select(group => $"Not {(group.Key.Length == 0 ? "restored" : "read")}: {string.Join(", ", group.Select(error => Path.GetFileNameWithoutExtension(error.Input)))}{group.Key}");
 
     internal static string DescribeProcess(DiagnosticProcess process)
         => string.IsNullOrEmpty(process.EntryAssembly) || process.EntryAssembly == process.Name ? process.Name : $"{process.Name} {process.EntryAssembly}";

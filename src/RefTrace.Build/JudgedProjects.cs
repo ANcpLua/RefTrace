@@ -23,7 +23,7 @@ public sealed record JudgedProjects(IReadOnlyList<string> Skipped, IReadOnlyList
         var built = started.Where(File.Exists).Select(PathSpelling.RealPath).ToHashSet(SolutionFolder.PathComparer);
         if (built.Count == 0) return All;
         var realRoot = PathSpelling.RealPath(root);
-        var listed = RuleInputs.Projects(target).Select(project => (Listed: project, Real: PathSpelling.RealPath(project))).ToArray();
+        var listed = ProjectInputs.FindProjects(target).Select(project => (Listed: project, Real: PathSpelling.RealPath(project))).ToArray();
         var known = listed.Select(project => project.Real).ToHashSet(SolutionFolder.PathComparer);
         var unlisted = built.Where(project => !known.Contains(project)).Order(StringComparer.Ordinal).ToArray();
         if (!SolutionFolder.IsSolution(target) || !solutionBuilt) return new([], [], unlisted);

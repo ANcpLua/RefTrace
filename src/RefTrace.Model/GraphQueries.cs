@@ -21,7 +21,13 @@ public static class GraphQueries
         var outgoing = IndexOutgoing(graph.Edges);
         var (visited, previous) = BuildParents(graph.RootId, outgoing);
         var path = TraceBack(dependency, nodes, visited, previous);
-        return new(dependency, !path.IsEmpty, path);
+        // Along the reversed edges the dependency reaches everything that leads to it.
+        var (leading, _) = BuildParents(dependency, IndexOutgoing([.. graph.Edges.Select(static edge => edge with { From = edge.To, To = edge.From })]));
+        return new(dependency, !path.IsEmpty, path)
+        {
+            AlsoThrough = [.. outgoing.GetValueOrDefault(graph.RootId, []).Where(id => leading.Contains(id)
+                && !path.Any(node => string.Equals(node.Id, id, StringComparison.OrdinalIgnoreCase)))]
+        };
     }
 
     public static Result<PolicyReport, PolicyFailure> Check(

@@ -25,13 +25,32 @@ public static class AssetsInspector
 
     public static TargetAssetsSnapshot ReadTargetAssets(Stream stream, string sourcePath, string? target = null, string? runtimeIdentifier = null)
     {
+        var file = ReadLockFile(stream, sourcePath);
+        return ReadTarget(file, sourcePath, SelectTarget(file, sourcePath, target, runtimeIdentifier));
+    }
+
+    // The graph of the target that is named, or one for each framework of the project.
+    public static IReadOnlyList<DependencyGraph> ReadGraphs(string path, string? target)
+    {
+        var fullPath = Path.GetFullPath(path);
+        using var stream = File.OpenRead(fullPath);
+        var file = ReadLockFile(stream, fullPath);
+        var selected = string.IsNullOrWhiteSpace(target) ? Frameworks(file) : [SelectTarget(file, fullPath, target, null)];
+        return [.. selected.Select(framework => ReadTarget(file, fullPath, framework).Graph)];
+    }
+
+    private static LockFile ReadLockFile(Stream stream, string sourcePath)
+    {
         var file = new LockFileFormat().Read(stream, sourcePath);
         if (file.Version is not (3 or 4) || file.Targets.Count == 0)
             throw new InspectionException("invalid-artifact", "Expected a restored project.assets.json in supported format 3 or 4 with at least one target.");
         if (file.LogMessages.Any(m => m.Level == NuGet.Common.LogLevel.Error))
             throw new InspectionException("restore-failed", "The assets file records a failed restore. Complete a successful restore before inspection.");
+        return file;
+    }
 
-        var selected = SelectTarget(file, sourcePath, target, runtimeIdentifier);
+    private static TargetAssetsSnapshot ReadTarget(LockFile file, string sourcePath, LockFileTarget selected)
+    {
         var framework = selected.TargetFramework.GetShortFolderName();
         var projectPath = file.PackageSpec?.RestoreMetadata?.ProjectPath
             ?? file.PackageSpec?.FilePath ?? sourcePath;
@@ -142,7 +161,7 @@ public static class AssetsInspector
         LockFileTarget[] matches;
         if (string.IsNullOrWhiteSpace(target))
         {
-            matches = file.Targets.ToArray();
+            matches = Frameworks(file);
         }
         else
         {
@@ -161,6 +180,13 @@ public static class AssetsInspector
         var choices = file.Targets.Select(t => t.Name).Order(StringComparer.Ordinal).ToArray();
         throw new InspectionException(matches.Length == 0 ? "target-not-found" : "ambiguous-target",
             "Select exactly one recorded target with --framework.", sourcePath, choices);
+    }
+
+    // A restore for a runtime identifier records net11.0/osx-arm64 beside net11.0, which is no second framework.
+    private static LockFileTarget[] Frameworks(LockFile file)
+    {
+        var frameworks = file.Targets.Where(t => string.IsNullOrEmpty(t.RuntimeIdentifier)).ToArray();
+        return frameworks.Length != 0 ? frameworks : [.. file.Targets];
     }
 
     private static bool MatchesFrameworkOnly(LockFileTarget target, string selection)

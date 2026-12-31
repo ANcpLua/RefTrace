@@ -50,19 +50,24 @@ internal static class TerminalRenderer
                     console.Write(assets);
                 }
                 console.MarkupLine($"[dim]{packages.Packages.Count} resolved packages · exact selected target[/]");
+                if (packages.Hint is not null) Note(console, packages.Hint);
                 if (packages.Packages.Any(p => p.CompileAssets is not null) && !packages.AnalyzerAssetsRecorded)
                     Note(console, CliApplication.AnalyzerAssetsNotRecorded);
                 if (packages.UnresolvedDependencies.Count != 0)
                     Note(console, "Unresolved constraints: " + string.Join(", ", packages.UnresolvedDependencies));
                 break;
             case WhyReport why:
-                Evidence(console, why.SourcePath, why.Target);
-                if (why.Trace.Found) Path(console, why.Trace.Path);
-                else Note(console, $"No path to {why.Trace.Dependency} in the selected target.");
+                foreach (var report in why.Reports?.Where(report => report.Trace.Found) ?? [why])
+                {
+                    Evidence(console, report.SourcePath, CliApplication.WhyHeading(report));
+                    if (report.Trace.Found) Path(console, report.Trace.Path);
+                    if (CliApplication.AlsoThrough(report.Trace) is { } others) Note(console, others);
+                }
+                foreach (var note in CliApplication.WhyNotes(why)) Note(console, note);
                 break;
             case PolicyReport policy:
                 Evidence(console, policy.SourcePath, policy.Target);
-                console.Write(new Panel(Text(policy.Passed ? "PASS · no forbidden dependencies" : $"FAIL · {policy.Violations.Length} forbidden dependencies"))
+                console.Write(new Panel(Text(policy.Passed ? "PASS · " + policy.Summary : $"FAIL · {policy.Violations.Length} forbidden dependencies"))
                     .BorderColor(policy.Passed ? Color.Green : Color.Red));
                 foreach (var violation in policy.Violations)
                 {

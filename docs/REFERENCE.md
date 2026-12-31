@@ -97,25 +97,39 @@ after the shim exits and the SDK finishes. It contains the final outcome, exit c
 Read it, check `ref version`, and discard it when done.
 
 `--framework` accepts an exact recorded target name, a TFM, or a TFM/RID such as
-`net10.0/linux-x64`. If an artifact has more than one matching target, selection is required.
-The `why` command takes the dependency first and shows one deterministic shortest path,
-including the root project. `assets`, `packages`, `why` and `check` accept an optional input:
-project file, `.slnx` solution containing one .NET project, directory containing one
-project, or explicit assets JSON. Omission means `.`. Directory discovery excludes
-build outputs, version-control folders and symlinked
-subdirectories. Multiple projects produce `ambiguous-project` with candidate paths;
-`review` intentionally includes all discovered projects. MSBuild's evaluated
-`ProjectAssetsFile` is honored, and its recorded project identity must match the input.
-Missing or mismatched restore evidence requires the caller to restore the project. A
+`net10.0/linux-x64`. Without it, `why` and `check` read every framework of a project, while
+`assets` and `packages` return `ambiguous-target` when there are several. A restore for a
+runtime identifier records `net10.0/linux-x64` beside `net10.0`. That target is read only when
+`--framework` names it, so a package that is in no other, such as
+`runtime.linux-x64.Microsoft.DotNet.ILCompiler`, is neither found nor forbidden without it.
+In a solution or directory, `--framework` leaves out the projects that are not for it.
+
+`assets`, `packages`, `why` and `check` accept an optional project: project file, `.slnx` or
+`.sln` solution, directory, or explicit assets JSON. Omission means `.`. Directory discovery
+excludes build outputs, version-control folders and symlinked subdirectories. `assets` and
+`packages` need a single project; several produce `ambiguous-project` with candidate paths.
+`why` and `check` read all of them, four at a time, and `review` includes all of them too.
+MSBuild's evaluated `ProjectAssetsFile` is honored, and its recorded project identity must match
+the project. Missing or mismatched restore evidence requires the caller to restore the project. A
 multi-targeted project gets `ProjectAssetsFile` only from the props file that restore writes;
 before its first restore RefTrace names `project.assets.json` in `MSBuildProjectExtensionsPath`
-and returns `restore-required`.
+and returns `restore-required`. A project that uses `packages.config` never gets this file, and
+`dotnet restore` has nothing to do for it.
 
-Explicit `.slnx` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
-it does not scan the solution's directory. `review` evaluates all selected projects,
-while graph commands require exactly one and report the listed candidate paths
-otherwise. Paths resolve relative to the solution file, including entries in logical
-solution folders. Both slash styles are accepted, repeated normalized paths are
+The `why` command takes the dependency first and shows one deterministic shortest path for each
+project that has it, including the root project. The other direct dependencies that lead to it
+stand below the path (`Also through:`), because removing the one shown would not remove the
+package. The last lines name the projects without it (`Not in:`) and those that gave no answer
+(`Not restored:`, or `Not read:` with the reason). It ends with exit 0 when a project has it, 1 when
+none has it and all were read, and 2 when none has it and one could not be read. When nothing has
+the name but some IDs contain it, `why` and `packages --package` name up to five of them.
+`check` puts the violations of all projects into one report, a violation that several frameworks
+share once. A project that cannot be read ends it with exit 2 and is named, and a pass says what it
+looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.`
+
+Explicit `.slnx` or `.sln` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
+it does not scan the solution's directory. Paths resolve relative to the solution file,
+including entries in logical solution folders. Both slash styles are accepted, repeated normalized paths are
 selected once, and non-.NET projects and solution items are ignored. Malformed XML,
 an invalid root, or a project without a Path returns `invalid-solution`; a missing
 listed .NET project returns `file-not-found` with its resolved path. An empty solution
@@ -949,7 +963,7 @@ Exit codes:
 | --- | --- |
 | 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, no suppression that fails, or no failing dependency finding from `unused` |
 | 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` that `--pure` or `--forbid` forbids (with `--since`, gained ones), `shapes` hazards matching `--fail-on`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, a suppression that fails, or a failing dependency finding from `unused` |
-| 2 | Invalid input, unsupported artifact, failed restore, missing build output (`build-required`), ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup`, `suppressions` or `unused` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
+| 2 | Invalid input, unsupported artifact, failed restore, missing build output (`build-required`), ambiguous target, inconclusive policy, a project that `check` could not read, or that `why` could not read when no other has the dependency, an engine of `warnings`, `cleanup`, `suppressions` or `unused` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
 events and at least one assembly identity. Partial observations are returned with exit 2.
@@ -1187,6 +1201,13 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`, `cache-lock-timeout`,
 `invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
 `access-denied`, `io-error`, `timeout` and `cancelled`. Absolute paths are machine-specific.
+
+Asked of several projects or frameworks, `why` returns the report of the first one that has the
+dependency, or of the first one, and adds `reports`, the report of each with its `project`, and
+`unreadProjects`, an error for each project that could not be read. `trace.alsoThrough` holds the other
+direct dependencies that lead to it. The one report of `check` then has the solution or directory as
+`sourcePath` and all frameworks in `target`. `summary` says what a passed `check` looked at, and
+`hint`, in `why` and `packages`, names the IDs that contain a name nothing has.
 
 Schema 2 removes the old compact member-name records, omits unrequested package asset
 arrays, and replaces the generic `invalid-input` code with specific errors. JSON is
