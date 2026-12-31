@@ -20,6 +20,7 @@ public sealed class DiffTruthTableTests
     [
         // --- Nothing changed ---
         Row("Attributes"),
+        Row("AttributesInTables"),
         Row("BaseTypes"),
         Row("CallerPath"),
         Row("FileLocal"),
@@ -80,6 +81,7 @@ public sealed class DiffTruthTableTests
             ".Combine(Int32,Int32)", ".Convert(Int64)", ".IsStopped()", ".Overflow(Int32,Int32)", ".Shift(Int32)", ".Stop()", "+Square.Label()"
         ]),
         Row("Overloads", changed: [".Count(System.Collections.Generic.List`1<String>)", ".Half(Int64)", ".Make()"]),
+        Row("Overrides", changed: ["+Circle.Name()"]),
         Row("SameBytes", changed:
         [
             ".CaughtType(String)", ".Field()", ".OtherMethod(Int32,Int32)", ".OwnMethod(Int32)", ".Text()", ".Type(Object)", ".TypeArgument()"
@@ -142,15 +144,21 @@ public sealed class DiffTruthTableTests
         Assert.AreEqual("", List(named.Except(seen)));
     }
 
-    // What an attribute says changes no method, so the rows above have nothing of it. The type Attributes says what differs.
+    // What an attribute says changes no instruction. The types Attributes and AttributesInTables say what differs.
     [TestMethod]
     public void Diff_NamesTheAttributesThatSaySomethingElse()
         => Assert.AreSequenceEqual(
         [
+            "added method RefTrace.Diff.BesideTheInstructions.Locked(): none, now [MethodImpl(Synchronized)]",
             "added method RefTrace.Diff.BesideTheInstructions.Uncleared(Int32): none, now [System.Runtime.CompilerServices.SkipLocalsInit]",
+            "changed field RefTrace.Diff.AttributesInTables+Placed.Value: [FieldOffset(4)], now [FieldOffset(8)]",
             "changed method RefTrace.Diff.Attributes.OtherValue(): [System.ComponentModel.Description(\"one\")], now [System.ComponentModel.Description(\"two\")]",
+            "changed parameter RefTrace.Diff.AttributesInTables.Absolute(Boolean) value: [MarshalAs(Bool)], now [MarshalAs(I1)]",
+            "changed type RefTrace.Diff.AttributesInTables+Packed: [StructLayout(Sequential, Pack = 1)], now [StructLayout(Sequential, Pack = 4)]",
             "removed assembly RefTrace.Diff: [System.Runtime.CompilerServices.InternalsVisibleTo(\"RefTrace.Diff.Friend\")], now none",
-            "removed method RefTrace.Diff.Attributes.Gone(): [System.ComponentModel.Description(\"gone\")], now none"
+            "removed method RefTrace.Diff.Attributes.Gone(): [System.ComponentModel.Description(\"gone\")], now none",
+            "removed type RefTrace.Diff.AttributesInTables+Stored: [Serializable], now none",
+            "removed type parameter RefTrace.Diff.AttributesInTables.NameOf(<1>:) T: [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(1)], now none"
         ], There.AttributeChanges.Select(c => $"{c.Change} {c.Kind} {c.Name}: {c.Before ?? "none"}, now {c.After ?? "none"}").Order(StringComparer.Ordinal));
 
     // What no method and no line of the API says.
