@@ -189,8 +189,14 @@ public static partial class OutdatedInspector
                 packages = [.. packages.Where(row => !folded.Contains(row.Id, StringComparer.Ordinal))];
                 var names = string.Join(", ", folded.Take(4)) + (folded.Length > 4 ? $" and {folded.Length - 4} more" : "");
                 var raise = rows.Any(row => row.Kind == "msbuild-sdk" && string.Equals(row.Id, mstest.Id, StringComparison.OrdinalIgnoreCase));
+                var mstestPrerelease = options.Prerelease || ReleaseCatalog.IsPrerelease(mstest.Version);
+                var mstestFound = await searching[(mstest.Id.ToLowerInvariant(), mstestPrerelease)].ConfigureAwait(false);
+                var mstestChecked = ReleaseCatalog.IsVersion(mstest.Version)
+                    && mstestFound.Problem.Length == 0
+                    && ReleaseCatalog.Newest(mstestFound.Versions, mstest.Version, mstestPrerelease) is not null;
                 notes.Add($"{folded.Length} package{(folded.Length == 1 ? "" : "s")} that MSTest.Sdk adds {(folded.Length == 1 ? "has a newer version" : "have newer versions")} ({names}). "
                     + (raise ? $"MSTest.Sdk {mstest.Version} sets their versions, so raise MSTest.Sdk ({mstest.Source}), not each package."
+                        : !mstestChecked ? $"MSTest.Sdk {mstest.Version} ({mstest.Source}) sets their versions, but could not be checked for a newer release."
                         : $"MSTest.Sdk {mstest.Version} ({mstest.Source}) sets their versions and has no newer release, so there is nothing to raise."));
             }
         }

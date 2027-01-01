@@ -342,6 +342,21 @@ public sealed class OutdatedCommandTests(TestContext context)
         Assert.Contains("  1 package that MSTest.Sdk adds has a newer version (MSTest.TestAdapter). MSTest.Sdk 4.5.3 (global.json msbuild-sdks) sets their versions and has no newer release, so there is nothing to raise.\n", current.Output);
     }
 
+    [TestMethod]
+    public async Task PackagesThatMSTestSdkAdds_DoesNotClaimNoNewerReleaseWhenLookupFails()
+    {
+        var machine = new Machine(context);
+        machine.Write("global.json", """{"msbuild-sdks": {"MSTest.Sdk": "4.5.2"}}""");
+        machine.SearchProblems["mstest.sdk"] = ["Unable to load the service index for source https://api.nuget.org/v3/index.json."];
+        machine.Listing = Packages(machine.Root, ("tests/Unit/Unit.csproj", [("MSTest.TestAdapter", "4.5.2", "4.5.3")]));
+
+        var result = await RunAsync(machine);
+
+        Assert.AreEqual(2, result.Exit, result.Output);
+        Assert.DoesNotContain("has no newer release", result.Output);
+        Assert.Contains("could not be checked", result.Output);
+    }
+
     // What `dotnet list package`, `dotnet tool list` and `dotnet package search` printed on 2026-12-10 (SDK 11.0.101)
     // for the solution that Recorded/outdated/README.md describes, and Microsoft's release index of that day.
     [TestMethod]
