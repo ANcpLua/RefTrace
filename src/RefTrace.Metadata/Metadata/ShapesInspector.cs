@@ -148,6 +148,7 @@ public static class ShapesInspector
         var attributeConstructors = new HashSet<MethodId>();
         var generatedTypes = new HashSet<(string Assembly, string Type)>();
         var generatedAccessors = new HashSet<MethodId>();
+        var serializerAccessors = new HashSet<MethodId>();
         var registrationEntries = new List<DiRegistrationEntry>();
         var createdByFramework = new HashSet<(string Assembly, string Type)>();
         var implicitConstructors = new HashSet<MethodId>();
@@ -193,7 +194,7 @@ public static class ShapesInspector
                 if (HasGeneratedCodeInTypeChain(reader, names, typeHandle))
                     generatedTypes.Add((names.AssemblyName, rawName));
 
-                CollectGeneratedAccessors(reader, names, callGraphSig, typeDef, generatedAccessors);
+                CollectGeneratedAccessors(reader, names, callGraphSig, typeDef, generatedAccessors, serializerAccessors);
 
                 if (isDeclared)
                 {
@@ -301,7 +302,7 @@ public static class ShapesInspector
 
         // 1. Reachability & Unreachable private/internal methods.
         var unreachable = ComputeUnreachable(graph, typeInfosByKey, explicitOverrides,
-            attributeConstructors, generatedTypes, generatedAccessors, implicitConstructors, registrationEntries, createdByFramework, entryPatterns, typeFilter,
+            attributeConstructors, generatedTypes, generatedAccessors, serializerAccessors, implicitConstructors, registrationEntries, createdByFramework, entryPatterns, typeFilter,
             id => bodies.TryGetValue(id, out var at) ? locations.Find(at.AssemblyPath, at.Body, 0) : null);
 
         // 2. DI Captive Dependencies & Constructor Cycles.
@@ -941,6 +942,7 @@ public static class ShapesInspector
         HashSet<MethodId> attributeConstructors,
         HashSet<(string Assembly, string Type)> generatedTypes,
         HashSet<MethodId> generatedAccessors,
+        HashSet<MethodId> serializerAccessors,
         HashSet<MethodId> implicitConstructors,
         IReadOnlyList<DiRegistrationEntry> registrations,
         HashSet<(string Assembly, string Type)> createdByFramework,
@@ -968,7 +970,10 @@ public static class ShapesInspector
                 foreach (var sibling in typeMethods)
                 {
                     if (sibling.Id.Name == ".cctor"
-                        || sibling.Attributes.HasFlag(MethodAttributes.Virtual))
+                        || sibling.Attributes.HasFlag(MethodAttributes.Virtual)
+                        || serializerAccessors.Contains(sibling.Id)
+                        || sibling.CustomAttributes.Any(static a => a is "System.Text.Json.Serialization.JsonConstructorAttribute"
+                            or "Newtonsoft.Json.JsonConstructorAttribute"))
                         Enqueue(sibling.Id);
                 }
             }
@@ -1581,17 +1586,27 @@ public static class ShapesInspector
         MetadataNames names,
         CallGraphBuilder.SignatureProvider sigNames,
         TypeDefinition typeDef,
-        HashSet<MethodId> generatedAccessors)
+        HashSet<MethodId> generatedAccessors,
+        HashSet<MethodId> serializerAccessors)
     {
         foreach (var propHandle in typeDef.GetProperties())
         {
             var prop = reader.GetPropertyDefinition(propHandle);
-            if (!HasGeneratedAttribute(reader, names, prop.GetCustomAttributes())) continue;
+            var attrs = prop.GetCustomAttributes();
+            var isGenerated = HasGeneratedAttribute(reader, names, attrs);
+            var isJsonIncluded = HasJsonIncludeAttribute(reader, names, attrs);
+            if (!isGenerated && !isJsonIncluded) continue;
             var accessors = prop.GetAccessors();
             if (!accessors.Getter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Getter, out var getterId))
-                generatedAccessors.Add(getterId);
+            {
+                if (isGenerated) generatedAccessors.Add(getterId);
+                if (isJsonIncluded) serializerAccessors.Add(getterId);
+            }
             if (!accessors.Setter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Setter, out var setterId))
-                generatedAccessors.Add(setterId);
+            {
+                if (isGenerated) generatedAccessors.Add(setterId);
+                if (isJsonIncluded) serializerAccessors.Add(setterId);
+            }
         }
 
         foreach (var eventHandle in typeDef.GetEvents())
@@ -1618,6 +1633,16 @@ public static class ShapesInspector
             {
                 return true;
             }
+        }
+        return false;
+    }
+
+    private static bool HasJsonIncludeAttribute(MetadataReader reader, MetadataNames names, CustomAttributeHandleCollection attributes)
+    {
+        foreach (var handle in attributes)
+        {
+            if (names.Method(reader.GetCustomAttribute(handle).Constructor).Type == "System.Text.Json.Serialization.JsonIncludeAttribute")
+                return true;
         }
         return false;
     }

@@ -315,6 +315,24 @@ namespace RefTrace.Tests
                 "Hand-written file-local class dead method must be reported as unreachable.");
         }
 
+        [TestMethod]
+        public void Read_TreatsJsonConstructorAndJsonIncludeMembersOnReachableTypesAsReachable()
+        {
+            var report = ShapesInspector.Read(
+                [TestAssemblyPath],
+                typeFilter: "RefTrace.ShapeFixtures.JsonAttr*");
+            var names = report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}").ToArray();
+
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Type == "RefTrace.ShapeFixtures.JsonAttrPayload" && m.Method == ".ctor"),
+                $"[JsonConstructor] on a reachable type must be reachable even when another constructor is called. Found: {string.Join(", ", names)}");
+            Assert.IsFalse(report.UnreachableMethods.Any(m => m.Type == "RefTrace.ShapeFixtures.JsonAttrPayload" && m.Method is "get_Secret" or "set_Secret"),
+                $"[JsonInclude] property accessors on a reachable type must be reachable. Found: {string.Join(", ", names)}");
+            Assert.IsTrue(report.UnreachableMethods.Any(m => m.Type == "RefTrace.ShapeFixtures.JsonAttrPayload" && m.Method == "DeadHelper"),
+                $"Unreferenced private helper on the same type must remain unreachable. Found: {string.Join(", ", names)}");
+            Assert.IsTrue(report.UnreachableMethods.Any(m => m.Type == "RefTrace.ShapeFixtures.JsonAttrDeadPayload" && m.Method == ".ctor"),
+                $"[JsonConstructor] on an unreachable internal type must still be reported as unreachable. Found: {string.Join(", ", names)}");
+        }
+
         private static MemoryStream CreateSameNamedTypePe(string assemblyName, TypeAttributes visibility, string methodName)
         {
             var metadata = new MetadataBuilder();
@@ -618,5 +636,39 @@ namespace RefTrace.ShapeFixtures
     file sealed class FileScopedDeadShape
     {
         internal static int DeadFileLocalMethod() => 7;
+    }
+
+    public static class JsonAttrCaller
+    {
+        public static object Make() => new JsonAttrPayload(1);
+    }
+
+    internal sealed class JsonAttrPayload
+    {
+        public JsonAttrPayload(int value) => Value = value;
+
+        [System.Text.Json.Serialization.JsonConstructor]
+        internal JsonAttrPayload(int value, string secret)
+        {
+            Value = value;
+            Secret = secret;
+        }
+
+        private string _secret = "";
+
+        public int Value { get; }
+
+        [System.Text.Json.Serialization.JsonInclude]
+        internal string Secret { get => _secret; set => _secret = value; }
+
+        internal static int DeadHelper() => 42;
+    }
+
+    internal sealed class JsonAttrDeadPayload
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        internal JsonAttrDeadPayload(int value) => Value = value;
+
+        public int Value { get; }
     }
 }
