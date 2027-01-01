@@ -34,6 +34,7 @@ What you say before that is a guess, so call it one.
 | Bring the files I changed into the repository's style | `ref cleanup <file>...` |
 | Which methods are dead, which DI registrations are traps? | `ref shapes <dll>...` |
 | Do layers or namespaces reach where they must not? | `ref layers <dll>... --forbid 'From=>To' --cycles`; for packages and projects `ref check --forbid-package '<glob>'`, which reads every project of the solution or folder |
+| How do the namespaces depend on each other, as a picture? | `ref layers <dll>... --mermaid`, and with `--depth 2` when it is too much to read |
 | What is in this DLL, and does it use reflection? | `ref assembly <dll>`, `ref reflection <dll>` |
 | Which DLL did the running process load, and from where? | `ref processes`, then `ref runtime --pid <pid>` |
 | Does it work as Native AOT? | `ref aot publish <project> --output <dir>` tries it; `ref aot inspect <dll>` only finds hints |

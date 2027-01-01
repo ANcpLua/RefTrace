@@ -508,6 +508,23 @@ public static class LayersInspector
         return new PEReader(buffer);
     }
 
+    // A depth of 2 takes Shop.Domain.Orders and Shop.Domain.Stock for Shop.Domain. The arrows of a cycle come first.
+    public static NamespaceGraph Graph(LayersReport report, int depth = int.MaxValue)
+    {
+        string Fold(string ns) => string.Join('.', ns.Split('.').Take(depth));
+
+        var counts = report.Edges.Where(e => report.Assemblies.Contains(e.TargetAssembly))
+            .CountBy(e => (From: Fold(e.SourceNamespace), To: Fold(e.TargetNamespace))).ToDictionary();
+        string[] namespaces = [.. report.Edges.Select(e => Fold(e.SourceNamespace)).Concat(counts.Keys.Select(static arrow => arrow.To)).Distinct().Order(StringComparer.Ordinal)];
+        var cycles = FindCycles("namespace", namespaces, counts.Keys);
+        return new(namespaces,
+        [
+            .. counts.Where(static count => count.Key.From != count.Key.To)
+                .Select(count => new NamespaceArrow(count.Key.From, count.Key.To, count.Value, cycles.Any(cycle => cycle.Nodes.Contains(count.Key.From) && cycle.Nodes.Contains(count.Key.To))))
+                .OrderBy(static arrow => !arrow.IsInCycle).ThenBy(static arrow => arrow.From, StringComparer.Ordinal).ThenBy(static arrow => arrow.To, StringComparer.Ordinal)
+        ]);
+    }
+
     // "Domain" is the namespace and all that lies below it, and a type covers those inside it.
     private static bool MatchesNamespaceFilter(string ns, string? filter)
         => PeMetadata.MatchesGlob(ns, filter) || PeMetadata.MatchesGlob(ns, filter + ".*") || (ns.Length == 0 && filter == "(global)");
