@@ -233,8 +233,8 @@ Writing to what the method made is no effect, so filling a local list and return
   `System.Globalization.Invariant` in the application's `.runtimeconfig.json` beside a scanned DLL, nothing depends on
   the culture.
 - **Blocking.** `task.GetAwaiter().GetResult()` counts like `Wait()` and `Result`, also in an `async` method or an iterator. It
-  doesn't where every way to it has made sure of the task: by `if (task.IsCompleted)`, `IsCompletedSuccessfully`, `IsFaulted`
-  or `IsCanceled`, or by an `await` of the task or of something it was handed to, such as `Task.WhenAll`.
+  doesn't where every way to it has made sure of this very task, by an `await` of it or by `if (task.IsCompleted)`,
+  `IsCompletedSuccessfully`, `IsFaulted` or `IsCanceled`: the same variable, field or property, which the method hasn't set since.
 - **Code outside the scan** is known by a catalogue of names. A method that returns nothing is taken to change what it
   is called on; anything else that is not listed counts as leaving its arguments alone, because a false alarm costs the
   reader more than a miss.
@@ -284,14 +284,15 @@ What slips through:
   function it was passed, what the function does to its own argument is not carried back.
 - What a static initializer does when a method triggers it. It is listed as a method of its own, `.cctor`.
 - A call with more than 32 possible targets, and objects more than three fields deep.
-- `GetAwaiter().GetResult()` in an `async` method behind an `await` that had the task in its hands and didn't wait for it, as
-  `Task.WhenAny(task, timeout)`, or in a `catch` or `finally` for a task that was made outside of it.
+- `GetAwaiter().GetResult()` behind a check of a field or a property that another method has given a new task in between.
 
 What is reported although it can't happen:
 
 - An effect in a branch that the caller's arguments rule out.
-- Blocking by `Wait()` or `Result` on a task that is finished, as in `if (task.IsCompleted) return task.Result`, and by
-  `GetAwaiter().GetResult()` when a `yield return` stands between the check and it.
+- Blocking on a task that is finished. `Wait()` and `Result` count always, also in `if (task.IsCompleted) return task.Result`.
+  `GetAwaiter().GetResult()` counts when the method waited for the task only as a part of something, as in
+  `await Task.WhenAll(task, other)`, when the task comes out of a list, and when a `yield return`, a `catch` that goes on or, in
+  an async iterator, another `await` stands between.
 - A write to an own object inside a collection that also holds objects of an argument: the collection is one place.
 - A write to an own object in a field that first held an argument's: `box.Tags = other.Tags; box.Tags = box.Tags.ToList();
   box.Tags.Add("a")`. Fields are read regardless of order. The variables of a closure and of an async method or iterator

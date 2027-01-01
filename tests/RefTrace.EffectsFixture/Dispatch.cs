@@ -80,6 +80,11 @@ public sealed class HandlerQueue<T>
     }
 }
 
+public sealed class Pending(Task<int> work)
+{
+    public Task<int> Work { get; set; } = work;
+}
+
 public static class Hazards
 {
     private static readonly Lock s_gate = new();
@@ -91,6 +96,48 @@ public static class Hazards
 
     [Effects("sync-over-async")] public static int BlockOnTask(Task<int> task) => task.GetAwaiter().GetResult();
     [Effects] public static int TakeIfFinished(ValueTask<int> task) => task.IsCompletedSuccessfully ? task.GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static int BlockOnOtherElement(Task<int>[] tasks) => tasks[0].IsCompleted ? tasks[1].GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static int BlockOnOtherWork(Pending first, Pending second) => first.Work.IsCompleted ? second.Work.GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static int BlockOnEither(Task<int> task, bool isOpen, bool force) => (isOpen ? task.IsCompleted : force) ? task.GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static int BlockOnFirst(Task<int> first, Task<int> second, bool isFirst) => (isFirst ? first : second).IsCompleted ? first.GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static int BlockOnSecond(Task<int> first, Task<int> second, bool isFirst) => first.IsCompleted ? (isFirst ? first : second).GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static int BlockWhileItRuns(Task<int> task, bool isOpen) => !task.IsCompleted && isOpen ? task.GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static int BlockOnReplaced(Task<int> task, Task<int> other)
+    {
+        if (!task.IsCompleted) return 0;
+        task = other;
+        return task.GetAwaiter().GetResult();
+    }
+
+    [Effects("mutates-argument", "sync-over-async")] public static int BlockOnReplacedWork(Pending pending, Task<int> next)
+    {
+        if (!pending.Work.IsCompleted) return 0;
+        pending.Work = next;
+        return pending.Work.GetAwaiter().GetResult();
+    }
+
+    [Effects("sync-over-async")] public static int BlockOnReplacedOwner(Pending pending, Pending next)
+    {
+        if (!pending.Work.IsCompleted) return 0;
+        pending = next;
+        return pending.Work.GetAwaiter().GetResult();
+    }
+
+    [Effects("mutates-argument", "sync-over-async")] public static int BlockOnDequeued(Queue<ValueTask<int>> queue)
+    {
+        if (!queue.TryDequeue(out var task) || !task.IsCompleted) return 0;
+        queue.TryDequeue(out task);
+        return task.GetAwaiter().GetResult();
+    }
+
+    [Effects("sync-over-async")] public static int BlockOnFirstAwaiter(Task<int> first, Task<int> second)
+    {
+        if (!second.IsCompleted) return 0;
+        var waiting = first.GetAwaiter();
+        var finished = second.GetAwaiter();
+        return waiting.GetResult() + finished.GetResult();
+    }
+
     [Effects("sync-over-async")] public static void BlockAtTheEnd(Task task)
     {
         try { ArgumentNullException.ThrowIfNull(task); }
@@ -125,6 +172,25 @@ public static class Hazards
         return await first;
     }
 
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockOnElement(List<Task<int>> tasks, Task other)
+    {
+        await other;
+        return tasks[0].GetAwaiter().GetResult();
+    }
+
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockOnUnawaited(Task<int> task)
+    {
+        if (!task.GetAwaiter().IsCompleted) return task.GetAwaiter().GetResult();
+        return await task;
+    }
+
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockOnKeptAwaiter(Task<int> task, Task other)
+    {
+        var awaiter = task.GetAwaiter();
+        await other;
+        return awaiter.GetResult();
+    }
+
     [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockUnlessAsync(Task<int> task, bool isAsync)
     {
         if (isAsync) await task;
@@ -137,16 +203,30 @@ public static class Hazards
         return await task;
     }
 
-    [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> TakeAfterWhenAll(Task<int> first, Task<int> second)
+    [Effects("sync-over-async")] public static async IAsyncEnumerable<int> BlockInAsyncIterator(Task<int> task, Task other)
     {
-        await Task.WhenAll(first, second);
-        return first.GetAwaiter().GetResult() + second.GetAwaiter().GetResult();
+        yield return 1;
+        await other;
+        yield return task.GetAwaiter().GetResult();
     }
 
-    [Effects] public static async Task<int> TakeAfterRuntimeWhenAll(Task<int> first, Task<int> second)
+    [Effects] public static async IAsyncEnumerable<int> TakeInAsyncIterator(Task<int> task)
     {
-        await Task.WhenAll(first, second);
-        return first.GetAwaiter().GetResult() + second.GetAwaiter().GetResult();
+        await task;
+        yield return task.GetAwaiter().GetResult();
+    }
+
+    [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> TakeAfterAwait(Task<int> task, Task other)
+    {
+        await ((Task)task).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await other;
+        return task.GetAwaiter().GetResult();
+    }
+
+    [Effects] public static async Task<int> TakeAfterRuntimeAwait(Task<int> task)
+    {
+        await ((Task)task).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return task.GetAwaiter().GetResult();
     }
 #pragma warning restore WD2002, MA0042
     [Effects("unsafe")] public static unsafe int Pointer(int* number) => *number;

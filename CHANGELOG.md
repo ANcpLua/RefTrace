@@ -14,9 +14,10 @@
   The lookup of `TryGetAlternateLookup` is such a view too.
 * **`ref effects` missed `task.GetAwaiter().GetResult()` inside an `async` method or an iterator**, where it blocks as it does
   anywhere else, for example in Npgsql's `NpgsqlDataReader.Cleanup` and Azure.Core's `MultipartResponse.GetNextSectionAsync`.
-  An `await` is none, as before.
-* **`ref effects` took a finished task for a blocking one:** behind `if (task.IsCompletedSuccessfully)`, or an `await` of the task
-  or of `Task.WhenAll`, `task.GetAwaiter().GetResult()` only takes what is there, and is no longer `sync-over-async`.
+  An `await` is none, as before. Behind `await Task.WhenAll(first, second)` it counts as well, because ref doesn't follow what was
+  handed in there: write `await first` instead.
+* **`ref effects` took a finished task for a blocking one:** behind `if (task.IsCompletedSuccessfully)` or an `await` of the task,
+  `task.GetAwaiter().GetResult()` only takes what is there, and is no longer `sync-over-async`.
 * **`ref layers` sees the type in `[JsonConverter(typeof(Converter))]`**, in `[ServiceFilter(typeof(Filter))]` and in every
   other attribute of a type or member. It stood only in the attribute's value, so a domain class that names a class of the
   infrastructure there passed `--forbid`. Where the converter needs the class as well, the two namespaces are now a cycle.
