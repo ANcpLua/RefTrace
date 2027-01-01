@@ -559,20 +559,25 @@ public sealed class SuppressionReaderTests(TestContext context)
     }
 
     // The compiler is handed a .globalconfig for every folder above a project, also where there is none. An .editorconfig with
-    // root = true hides the ones above it, and no global file.
+    // root = true hides the ones above it from the files below it, so not from a linked one, and no global file.
     [TestMethod]
-    [DataRow("", "../../.editorconfig, ../../.globalconfig")]
-    [DataRow("root = true\n", "../../.globalconfig")]
-    public void RuleFilesAboveTheSolution_AreNamed(string preamble, string expected)
+    [DataRow("", "app/src/Lib/Code.cs", "../../.editorconfig, ../../.globalconfig")]
+    [DataRow("root = true\n", "app/src/Lib/Code.cs", "../../.globalconfig")]
+    [DataRow("root = true\nis_global = true\n", "app/src/Lib/Code.cs", "../../.editorconfig, ../../.globalconfig")]
+    [DataRow("root = true\n", "shared/Util.cs", "../../.editorconfig, ../../.globalconfig, ../../shared/.editorconfig")]
+    public void RuleFilesAboveTheSolution_AreNamed(string preamble, string compiled, string expected)
     {
         var top = Path.GetDirectoryName(Write("repo/.editorconfig", "[*.cs]\n"))!;
         var (home, src) = (Path.GetDirectoryName(top)!, Directory.CreateDirectory(Path.Combine(top, "app", "src")).FullName);
         File.WriteAllText(Path.Combine(home, ".editorconfig"), "[*.cs]\n");
         File.WriteAllText(Path.Combine(top, ".globalconfig"), "is_global = true\n");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(top, "shared")).FullName, ".editorconfig"), "[*.cs]\n");
         File.WriteAllText(Path.Combine(src, ".editorconfig"), preamble + "[*.cs]\n");
-        string[] read = [.. new[] { home, top, src }.Select(static folder => Path.Combine(folder, ".editorconfig")), Path.Combine(top, ".globalconfig"), Path.Combine(top, "app", ".globalconfig")];
+        string[] read = [.. new[] { home, top, Path.Combine(top, "shared"), src }.Select(static folder => Path.Combine(folder, ".editorconfig")),
+            Path.Combine(top, ".globalconfig"), Path.Combine(top, "app", ".globalconfig")];
 
-        var above = SuppressionsInspector.RuleFilesAbove(new([new(Path.Combine(src, "Lib", "Lib.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal), null, [], read, [])], []), src, top);
+        var above = SuppressionsInspector.RuleFilesAbove(new([new(Path.Combine(src, "Lib", "Lib.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal), null,
+            [Path.Combine(top, compiled)], read, [])], []), src, top);
 
         Assert.AreEqual(expected, string.Join(", ", above));
     }

@@ -242,13 +242,18 @@ public static partial class SuppressionsInspector
     internal static string[] RuleFilesAbove(BuildMeasurement measured, string root, string top)
         => [.. measured.Records.SelectMany(record => record.RuleFiles
                 .Where(file => Path.GetFileName(file) is ".editorconfig" or ".globalconfig" && File.Exists(file)
-                    && SolutionFolder.IsWithin(file, top) && !SolutionFolder.IsWithin(file, root) && !IsCutOff(file, record)))
+                    && SolutionFolder.IsWithin(file, top) && !SolutionFolder.IsWithin(file, root) && IsFollowed(file, record)))
             .Select(file => SolutionFolder.Shown(file, root)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
-    // An .editorconfig with root = true nearer to the project hides the ones further up, but no global rule file.
-    private static bool IsCutOff(string file, BuildRecord record)
-        => !ProjectSuppressions.IsGlobal(file) && record.RuleFiles.Any(nearer => Path.GetDirectoryName(nearer)!.Length > Path.GetDirectoryName(file)!.Length
-            && SolutionFolder.IsWithin(record.Project, Path.GetDirectoryName(nearer)!) && ProjectSuppressions.IsRoot(nearer));
+    // An .editorconfig counts for the files below it, but not for those below a nearer one with root = true; a global rule file for all.
+    private static bool IsFollowed(string file, BuildRecord record)
+    {
+        if (ProjectSuppressions.IsGlobal(file)) return true;
+        var folder = Path.GetDirectoryName(file)!;
+        string[] borders = [.. record.RuleFiles.Where(nearer => nearer != file && SolutionFolder.IsWithin(nearer, folder) && ProjectSuppressions.IsRoot(nearer))
+            .Select(static nearer => Path.GetDirectoryName(nearer)!)];
+        return record.Compiled.Any(source => SolutionFolder.IsWithin(source, folder) && !borders.Any(border => SolutionFolder.IsWithin(source, border)));
+    }
 
     // The analyzer that reports an IL diagnostic: IL2xxx trimming, IL3000 to IL3049 single-file, other IL3xxx AOT.
     private static string? AnalyzerOf(string id)

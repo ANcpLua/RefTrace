@@ -182,8 +182,8 @@ public static partial class ProjectSuppressions
     public static bool IsGlobal(string file)
         => Preamble(file, "is_global") is { } value ? IsTrue(value) : Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase);
 
-    // An .editorconfig with root = true: the compiler doesn't look at the ones in the folders above it.
-    public static bool IsRoot(string file) => Preamble(file, "root") is { } value && IsTrue(value);
+    // An .editorconfig with root = true: the compiler doesn't look at the ones in the folders above it. A global one has no such key.
+    public static bool IsRoot(string file) => !IsGlobal(file) && Preamble(file, "root") is { } value && IsTrue(value);
 
     private static bool IsTrue(string value) => value.Equals("true", StringComparison.OrdinalIgnoreCase);
 

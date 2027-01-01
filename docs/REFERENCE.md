@@ -794,7 +794,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   a key, the higher `global_level` wins). An `.editorconfig` above the solution, such as one in the home folder,
   is the machine's and no part of the set. The keys of the repository's own `.editorconfig` and `.globalconfig` files between
   the solution's folder and the top of the repository are not listed, and a note names those that the build follows: an
-  `.editorconfig` is not among them when one nearer to the projects has `root = true`. A global one counts as a file of the set.
+  `.editorconfig` is not among them when each compiled file below it has a nearer one with `root = true`. A global one counts
+  as a file of the set.
   A comment after a value (`none # reason`) is no part of the value. Where the set does not decide a key, `dotnet_diagnostic.<ID>.severity` counts when it is lower than the
   rule's default level in the compiler's log and that default is a warning or an error. The log lists a rule
   of the compiler's own only where it found something; without, each `CS` number counts as a warning, but for the six that Roslyn 5.12.0 hides or only
