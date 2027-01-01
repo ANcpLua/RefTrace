@@ -500,4 +500,97 @@ public sealed class SuppressionsBuildTests(TestContext context)
         var notes = string.Join('\n', data.GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
         Assert.DoesNotContain("pins SDK", notes);
     }
+
+    [TestMethod]
+    public async Task ParentRuleFilesBetweenSolutionAndRepoRoot_AreOwnedAndMeasured()
+    {
+        var outer = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "parent-rules-" + Guid.NewGuid().ToString("N"))).FullName);
+        var set = Path.Combine(outer, "set", "Rules.globalconfig");
+        Directory.CreateDirectory(Path.GetDirectoryName(set)!);
+        await File.WriteAllTextAsync(set, "is_global = true\nglobal_level = 11\ndotnet_diagnostic.CA1822.severity = warning\n", context.CancellationToken);
+
+        var repo = Path.Combine(outer, "repo");
+        Directory.CreateDirectory(Path.Combine(repo, ".git"));
+        var root = Path.Combine(repo, "src");
+        Directory.CreateDirectory(Path.Combine(root, "Lib"));
+        await File.WriteAllTextAsync(Path.Combine(repo, ".editorconfig"), """
+            root = true
+
+            [src/Lib/Worker.cs]
+            dotnet_diagnostic.CS0168.severity = none
+            """, context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(repo, ".globalconfig"), """
+            is_global = true
+            global_level = 50
+            dotnet_diagnostic.CA1822.severity = none
+            """, context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "global.json"), """{ "sdk": { "version": "11.0.101", "rollForward": "latestFeature" } }""", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "Directory.Build.props"), $"""<Project><ItemGroup><GlobalAnalyzerConfigFiles Include="{set}" /></ItemGroup></Project>""", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "Directory.Build.targets"), "<Project />", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "Directory.Packages.props"), "<Project />", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "Sample.slnx"), """<Solution><Project Path="Lib/Lib.csproj" /></Solution>""", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "Lib", "Lib.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+            </Project>
+            """, context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(root, "Lib", "Worker.cs"), """
+            namespace Lib;
+
+            public class Worker
+            {
+                public int Run()
+                {
+                    int unused;
+                    return 1;
+                }
+            }
+            """, context.CancellationToken);
+
+        var cache = Path.Combine(outer, "cache");
+        var host = new MachineHost
+        {
+            CacheDirectory = cache,
+            RiderApps = [],
+            CurrentDirectory = root,
+            Run = async (request, token) =>
+            {
+                var args = request.Arguments;
+                var env = new Dictionary<string, string?>(request.Environment, StringComparer.Ordinal) { ["MSBUILDDISABLENODEREUSE"] = "1" };
+                return args switch
+                {
+                    ["tool", "list", ..] => new(0, JsonSerializer.Serialize(new
+                    {
+                        version = 1,
+                        data = new[] { new { packageId = "jetbrains.resharper.globaltools", version = "2026.3.1", commands = new[] { "jb" }, manifest = Path.Combine(root, "dotnet-tools.json") } }
+                    }), ""),
+                    _ when request.Executable == "git" => new(128, "", "fatal: not a git repository"),
+                    _ when args.Contains("inspectcode") => WriteEmptySarif(args),
+                    _ => await ProcessCapture.RunAsync(request.Executable, args, request.Directory, request.Timeout, token, env)
+                };
+            }
+        };
+
+        await using var output = new StringWriter();
+        await using var error = new StringWriter();
+        var exit = await CliApplication.RunAsync(["suppressions", "--measure", "--json"], output, error, packageSource: null, context.CancellationToken, host);
+
+        Assert.AreEqual("", error.ToString(), output.ToString());
+        Assert.AreEqual(1, exit, output.ToString());
+        var rows = Rows(output.ToString());
+        Assert.IsTrue(rows.ContainsKey("../.editorconfig:4 CS0168"), $"Expected parent .editorconfig suppression; got: {string.Join(", ", rows.Keys)}");
+        Assert.AreEqual("fixable 1", Summary(rows["../.editorconfig:4 CS0168"]));
+        Assert.IsTrue(rows.ContainsKey("../.globalconfig:3 CA1822"), $"Expected parent .globalconfig suppression; got: {string.Join(", ", rows.Keys)}");
+        Assert.AreEqual("fixable 1", Summary(rows["../.globalconfig:3 CA1822"]));
+
+        static ProcessResult WriteEmptySarif(IReadOnlyList<string> args)
+        {
+            var sarifPath = args.Single(a => a.StartsWith("--output=", StringComparison.Ordinal))["--output=".Length..];
+            File.WriteAllText(sarifPath, """{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"InspectCode","rules":[]}},"results":[]}]}""");
+            return new(0, "", "");
+        }
+    }
 }

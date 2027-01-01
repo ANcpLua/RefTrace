@@ -124,20 +124,25 @@ public static partial class SuppressionsInspector
             // The SDK writes <project>.GeneratedMSBuildEditorConfig.editorconfig below the build's own output, here
             // outside the solution's folder; it decides no severity and is no file of the shared rule set. It also
             // names a .globalconfig in every folder above a project, also where there is none (SDK 11.0.101).
+            var inheritedOwnRuleFiles = inventory.OwnRuleFiles.Select(PathSpelling.RealPath).ToHashSet(SolutionFolder.PathComparer);
             var setFiles = measured.Records.SelectMany(record => record.RuleFiles)
-                .Where(file => DiagnosticSources.Within(file, root) is null && !SolutionFolder.IsWithin(file, run)
+                .Where(file => DiagnosticSources.Within(file, root) is null && !inheritedOwnRuleFiles.Contains(PathSpelling.RealPath(file))
+                    && !SolutionFolder.IsWithin(file, run)
                     && !file.EndsWith(".GeneratedMSBuildEditorConfig.editorconfig", StringComparison.OrdinalIgnoreCase)
                     && File.Exists(file) && ProjectSuppressions.IsGlobal(file))
                 .Distinct(SolutionFolder.PathComparer).Order(StringComparer.Ordinal).ToArray();
-            // The repository's own rule files: the ones in its folders, and the ones in the solution's folder that the build
-            // read under another name, such as a custom .globalconfig.
+            // The repository's own rule files: the ones in its folders, inherited parent .editorconfig/.globalconfig files up to
+            // the repository root, and any rule files in the solution's folder that the build read under another name.
             var ownRuleFiles = inventory.OwnRuleFiles.Concat(measured.Records.SelectMany(record => record.RuleFiles)
                     .Where(file => DiagnosticSources.Within(file, root) is not null && !file.EndsWith(".GeneratedMSBuildEditorConfig.editorconfig", StringComparison.OrdinalIgnoreCase)
                         && File.Exists(file)))
                 .Select(PathSpelling.RealPath).Distinct(SolutionFolder.PathComparer).Order(StringComparer.Ordinal).ToArray();
             Dictionary<string, string> defaults = new(StringComparer.OrdinalIgnoreCase);
             foreach (var (id, level) in measured.Records.SelectMany(record => record.Rules)) defaults.TryAdd(id, level);
-            var lowered = ProjectSuppressions.Lowered(ownRuleFiles, setFiles, root, defaults).ToArray();
+            var lowered = ProjectSuppressions.Lowered(ownRuleFiles, setFiles, root, defaults)
+                .Where(key => key.GlobalConfig || !key.Path.StartsWith("../", StringComparison.Ordinal)
+                    || inventory.SourceFiles.Any(file => ProjectSuppressions.AppliesTo(key, file, root)))
+                .ToArray();
             List<Suppression> all = [.. inventory.Source, .. inventory.NoWarn, .. lowered, .. inventory.Accepted];
             Attribution attribution = new(all, inventory.Types);
             attribution.FromBuild(measured, root);
@@ -151,7 +156,7 @@ public static partial class SuppressionsInspector
             {
                 var copyFrom = clock.GetTimestamp();
                 copyTop = PathSpelling.RealPath(Directory.CreateTempSubdirectory("reftrace-copy-").FullName);
-                (var copyRoot, untouched, var copiedAncestors) = await CopyAsync(root, copyTop, run, all, Start).ConfigureAwait(false);
+                (var copyRoot, untouched, var copiedAncestors) = await CopyAsync(root, top, copyTop, run, all, Start).ConfigureAwait(false);
                 var copyTarget = Path.Combine(copyRoot, Path.GetFileName(target));
                 BuildMeasurement? copied = null;
                 // The repository's build can fail with the suppressions commented out, as one that checks a generated
@@ -174,12 +179,12 @@ public static partial class SuppressionsInspector
                         return !copySet.Contains(real)
                             && !(copiedAncestors.TryGetValue(real, out var mirrored) && copySet.Contains(mirrored));
                     })];
-                    if (lostSet.Length == 0) attribution.FromCopy(copied, copyRoot);
+                    if (lostSet.Length == 0) attribution.FromCopy(copied, copyRoot, root);
                     var riderFrom = clock.GetTimestamp();
                     var report = await InspectAsync(copyTarget, copyRoot, copyTop, sdkVersion, pin, options.Configuration, Start, cancellationToken).ConfigureAwait(false);
                     riderTime = clock.GetElapsedTime(riderFrom);
                     riderTool = report.ToolName;
-                    attribution.FromRider(report.Findings);
+                    attribution.FromRider(report.Findings, root);
                 }
             }
 
@@ -264,15 +269,15 @@ public static partial class SuppressionsInspector
 
     // Conditions: each C# file's lines of #if, #elif, #else and #endif.
     private sealed record Written(List<Suppression> Source, List<TypeSpan> Types, List<Suppression> NoWarn, List<Suppression> Accepted, List<string> OwnRuleFiles,
-        Dictionary<string, IReadOnlyList<int>> Conditions);
+        Dictionary<string, IReadOnlyList<int>> Conditions, List<string> SourceFiles);
 
     // What the repository writes: its C# files, MSBuild files and rule files in the solution's folder, and the
-    // Directory.* files above it up to the top of its repository, from which MSBuild reads them too.
+    // Directory.* and inherited rule files above it up to the top of its repository, from which MSBuild and Roslyn read them too.
     private static Written Inventory(string root, string top)
     {
         List<Suppression> source = [], noWarn = [], accepted = [];
         List<TypeSpan> types = [];
-        List<string> ruleFiles = [];
+        List<string> ruleFiles = [], sourceFiles = [];
         Dictionary<string, IReadOnlyList<int>> conditions = new(StringComparer.Ordinal);
         var files = Files(root).ToArray();
         // `global using X = ...SuppressMessage;` in one file names the attribute in all of them.
@@ -286,6 +291,7 @@ public static partial class SuppressionsInspector
             if (extension == ".cs")
             {
                 var shown = SolutionFolder.Shown(file, root);
+                sourceFiles.Add(shown);
                 var (found, declared, lines) = SourceSuppressions.ReadAll(shown, texts[file], aliases);
                 source.AddRange(found);
                 types.AddRange(declared);
@@ -296,10 +302,42 @@ public static partial class SuppressionsInspector
             else if (name.Equals(ProjectSuppressions.AcceptedFile, StringComparison.OrdinalIgnoreCase)) accepted.AddRange(ProjectSuppressions.AcceptedLines(file, root));
         }
         if (!string.Equals(top, root, SolutionFolder.PathComparison))
+        {
+            var stoppedEditorConfig = HasRootTrue(Path.Combine(root, ".editorconfig"));
             for (var folder = Path.GetDirectoryName(root); folder is not null && SolutionFolder.IsWithin(folder, top); folder = Path.GetDirectoryName(folder))
+            {
                 foreach (var name in (string[])["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"])
                     if (File.Exists(Path.Combine(folder, name))) noWarn.AddRange(ProjectSuppressions.NoWarnEntries(Path.Combine(folder, name), root));
-        return new(source, types, noWarn, accepted, ruleFiles, conditions);
+                var parentEditorConfig = Path.Combine(folder, ".editorconfig");
+                if (!stoppedEditorConfig && File.Exists(parentEditorConfig))
+                {
+                    ruleFiles.Add(parentEditorConfig);
+                    stoppedEditorConfig = HasRootTrue(parentEditorConfig);
+                }
+                var parentGlobalConfig = Path.Combine(folder, ".globalconfig");
+                if (File.Exists(parentGlobalConfig)) ruleFiles.Add(parentGlobalConfig);
+            }
+        }
+        return new(source, types, noWarn, accepted, ruleFiles, conditions, sourceFiles);
+    }
+
+    private static bool HasRootTrue(string path)
+    {
+        if (!File.Exists(path)) return false;
+        try
+        {
+            foreach (var raw in File.ReadLines(path))
+            {
+                var line = raw.Trim();
+                if (line.Length == 0 || line[0] is '#' or ';') continue;
+                if (line[0] == '[') return false;
+                var equals = line.IndexOf('=', StringComparison.Ordinal);
+                if (equals > 0 && line[..equals].Trim().Equals("root", StringComparison.OrdinalIgnoreCase))
+                    return line[(equals + 1)..].Split(['#', ';'])[0].Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        return false;
     }
 
     private static IEnumerable<string> Files(string root)
@@ -472,7 +510,7 @@ public static partial class SuppressionsInspector
     // or the analyzers read by name gets a folder above the copy, so that the copy's build reads what the
     // solution's reads, and a nearer file still shadows a farther one.
     // Returns the copy's solution folder and the suppressions it could not comment out without changing another byte.
-    private static async Task<(string Root, IReadOnlySet<Suppression> Untouched, Dictionary<string, string> CopiedAncestors)> CopyAsync(string root, string copyTop, string run, IReadOnlyList<Suppression> suppressions,
+    private static async Task<(string Root, IReadOnlySet<Suppression> Untouched, Dictionary<string, string> CopiedAncestors)> CopyAsync(string root, string top, string copyTop, string run, IReadOnlyList<Suppression> suppressions,
         Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start)
     {
         List<string> files = [];
@@ -487,16 +525,35 @@ public static partial class SuppressionsInspector
                 else files.Add(path);
             }
         if (files.Count == 0) files.AddRange(Files(root));
-        List<string> ancestors = [];
+        // Ancestors inside the repository keep their real folder names relative to top so anchored .editorconfig
+        // sections such as [src/Lib/*.cs] still match inside the copy; folders outside the repository stay short ("a").
+        List<string> outsideAncestors = [];
+        List<string> repoAncestors = [];
         for (var folder = Path.GetDirectoryName(root); folder is not null; folder = Path.GetDirectoryName(folder))
-            if (InheritedFiles.Any(name => File.Exists(Path.Combine(folder, name)))) ancestors.Add(folder);
-        var copyRoot = Path.Combine([copyTop, .. ancestors.Select(_ => "a"), "s"]);
+        {
+            if (SolutionFolder.IsWithin(folder, top)) repoAncestors.Add(folder);
+            else if (InheritedFiles.Any(name => File.Exists(Path.Combine(folder, name)))) outsideAncestors.Add(folder);
+        }
+        var copyRepoTop = Path.Combine([copyTop, .. outsideAncestors.Select(_ => "a"), "s"]);
+        var copyRoot = repoAncestors.Count == 0 ? copyRepoTop : Path.Combine(copyRepoTop, Path.GetRelativePath(top, root));
         // The run folder can lie inside the solution's, as the cache of a test does; it is never copied.
         foreach (var file in files.Where(file => File.Exists(file) && !SolutionFolder.IsWithin(file, run)))
             CopyFile(file, Path.Combine(copyRoot, Path.GetRelativePath(root, file)));
         Dictionary<string, string> copiedAncestors = new(SolutionFolder.PathComparer);
-        var level = copyRoot;
-        foreach (var ancestor in ancestors)
+        foreach (var ancestor in repoAncestors)
+        {
+            var destDir = string.Equals(ancestor, top, SolutionFolder.PathComparison)
+                ? copyRepoTop : Path.Combine(copyRepoTop, Path.GetRelativePath(top, ancestor));
+            foreach (var name in InheritedFiles.Where(name => File.Exists(Path.Combine(ancestor, name))))
+            {
+                var sourcePath = Path.Combine(ancestor, name);
+                var destinationPath = Path.Combine(destDir, name);
+                CopyFile(sourcePath, destinationPath);
+                copiedAncestors[PathSpelling.RealPath(sourcePath)] = PathSpelling.RealPath(destinationPath);
+            }
+        }
+        var level = copyRepoTop;
+        foreach (var ancestor in outsideAncestors)
         {
             level = Path.GetDirectoryName(level)!;
             foreach (var name in InheritedFiles.Where(name => File.Exists(Path.Combine(ancestor, name))))
@@ -512,7 +569,11 @@ public static partial class SuppressionsInspector
         foreach (var file in suppressions.Where(suppression => suppression.Form is SourceSuppressions.ReSharper
                          || (suppression.Form == ProjectSuppressions.EditorConfig && suppression.Unmeasurable is null))
                      .GroupBy(suppression => suppression.Path, StringComparer.Ordinal))
-            untouched.UnionWith(Neutralize(Path.Combine(copyRoot, file.Key), [.. file]));
+        {
+            var original = PathSpelling.RealPath(Path.GetFullPath(file.Key, root));
+            var targetPath = copiedAncestors.TryGetValue(original, out var mirrored) ? mirrored : Path.Combine(copyRoot, file.Key);
+            untouched.UnionWith(Neutralize(targetPath, [.. file]));
+        }
         return (copyRoot, untouched, copiedAncestors);
 
         // A file that cannot be copied leaves no answer, not a copy that builds otherwise than the solution.

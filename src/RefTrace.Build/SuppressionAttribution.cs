@@ -136,7 +136,7 @@ internal sealed partial class Attribution
 
     // The copy's build, with every lowered rule key commented out: what the compiler reports there under a lowered
     // ID, in a file the key applies to, the key silenced. NoWarn keeps its IDs, as in the repository's build.
-    public void FromCopy(SuppressionsInspector.BuildMeasurement copied, string copyRoot)
+    public void FromCopy(SuppressionsInspector.BuildMeasurement copied, string copyRoot, string? root = null)
     {
         foreach (var record in copied.Records)
             foreach (var result in record.Results)
@@ -146,7 +146,7 @@ internal sealed partial class Attribution
                     continue;
                 var path = result.File is null ? DiagnosticSources.Within(record.Project, copyRoot) : DiagnosticSources.Within(result.File, copyRoot);
                 if (path is null) continue;
-                Credit(keys.Where(key => ProjectSuppressions.AppliesTo(key, path)), new(result.Code, path, result.Line, result.Level, result.Message, "build"));
+                Credit(keys.Where(key => ProjectSuppressions.AppliesTo(key, path, root)), new(result.Code, path, result.Line, result.Level, result.Message, "build"));
             }
     }
 
@@ -154,14 +154,14 @@ internal sealed partial class Attribution
     // inspections count: a ReSharper comment does not reach the compiler, so the build reports its diagnostics,
     // and jb's copies of them (UnusedVariable.Compiler for CS0168, for one), whatever the comment says; and
     // `disable All` left jb's report of compiler and analyzer diagnostics as it was (jb 2026.3.1, 2026-12-11).
-    public void FromRider(IEnumerable<EngineFinding> findings)
+    public void FromRider(IEnumerable<EngineFinding> findings, string? root = null)
     {
         foreach (var finding in findings)
         {
             if (finding.RiderKind != "inspection" || finding.Level is not ("warning" or "error") || finding.Path.Length == 0) continue;
             SilencedFinding silenced = new(finding.Code, finding.Path, finding.Line, finding.Level, finding.Message, "rider");
             if (_loweredInspections.TryGetValue(ProjectSuppressions.InspectionKey(finding.Code), out var keys)
-                && keys.Where(key => ProjectSuppressions.AppliesTo(key, finding.Path)).ToArray() is { Length: not 0 } applying)
+                && keys.Where(key => ProjectSuppressions.AppliesTo(key, finding.Path, root)).ToArray() is { Length: not 0 } applying)
             {
                 Credit(applying, silenced);
                 continue;

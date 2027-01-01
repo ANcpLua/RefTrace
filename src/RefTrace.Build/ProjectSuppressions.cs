@@ -258,12 +258,24 @@ public static partial class ProjectSuppressions
 
     // Whether a key of a rule file applies to a file, both relative to the solution folder: a global key everywhere,
     // an .editorconfig section by its glob, relative to the file's folder.
-    public static bool AppliesTo(Suppression key, string path)
+    public static bool AppliesTo(Suppression key, string path, string? root = null)
     {
         if (key.GlobalConfig) return true;
         var folder = Path.GetDirectoryName(key.Path)?.Replace('\\', '/') ?? "";
-        if (folder.Length != 0 && !path.StartsWith(folder + "/", StringComparison.Ordinal)) return false;
-        var relative = folder.Length == 0 ? path : path[(folder.Length + 1)..];
+        string relative;
+        if (folder == ".." || folder.StartsWith("../", StringComparison.Ordinal))
+        {
+            if (root is null) return false;
+            var keyDir = Path.GetDirectoryName(Path.GetFullPath(key.Path, root))!;
+            var target = Path.GetFullPath(path, root);
+            relative = Path.GetRelativePath(keyDir, target).Replace('\\', '/');
+            if (relative == ".." || relative.StartsWith("../", StringComparison.Ordinal)) return false;
+        }
+        else
+        {
+            if (folder.Length != 0 && !path.StartsWith(folder + "/", StringComparison.Ordinal)) return false;
+            relative = folder.Length == 0 ? path : path[(folder.Length + 1)..];
+        }
         return Glob(key.Section ?? "").IsMatch(relative);
     }
 
