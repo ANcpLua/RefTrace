@@ -1554,6 +1554,8 @@ public static class ShapesInspector
            && names.Method(MetadataTokens.EntityHandle(last.Operand)).Member == ".ctor"
            && type.GetMethods().Select(reader.GetMethodDefinition).Count(m => reader.StringComparer.Equals(m.Name, ".ctor") && !HasGeneratedAttribute(reader, names, m.GetCustomAttributes())) == 1;
 
+    internal static (string Assembly, string Type)[] TypesNamedBy(CustomAttribute attribute, MetadataNames names) => TypesNamedBy(attribute, new TypeArgSignatureProvider(names));
+
     // Whoever reads the attribute creates the type: [assembly: RazorCompiledItem(typeof(Page), …)], [JsonConverter(typeof(Converter))].
     private static (string Assembly, string Type)[] TypesNamedBy(CustomAttribute attribute, TypeArgSignatureProvider types)
     {

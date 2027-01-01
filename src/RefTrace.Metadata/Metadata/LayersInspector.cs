@@ -434,6 +434,10 @@ public static class LayersInspector
                 foreach (var (asm, tgt) in collector.CollectFromMethodSignature(def))
                     record(sourceType, sourceMember, asm, tgt, "attribute");
             }
+
+            // [JsonConverter(typeof(Infra.Converter))]: the name stands in the attribute's value and nowhere else.
+            foreach (var (asm, tgt) in ShapesInspector.TypesNamedBy(attribute, names))
+                record(sourceType, sourceMember, asm, tgt, "attribute");
         }
     }
 

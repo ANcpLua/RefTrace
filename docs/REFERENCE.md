@@ -177,7 +177,8 @@ generator writes hundreds of them so that a program can be trimmed. `reflection`
 to build the static type and namespace dependency graph. Every edge records its source type,
 member, target type, target assembly, and evidence kind (`inheritance`, `interface`, `field`,
 `signature`, `attribute`, `local`, `il-call`, `il-field`, `il-type`), including generic type
-arguments in `TypeSpecification` and `MethodSpecification` blobs. Compiler-generated state
+arguments in `TypeSpecification` and `MethodSpecification` blobs and the types that an attribute
+names (`[JsonConverter(typeof(Converter))]`; of `typeof(List<Order>)` only the list). Compiler-generated state
 machines and closure display classes are attributed to their enclosing declared types; implicit
 CLR root base types (`Object`, `ValueType`, `Enum`, `Delegate`) and compiler-infrastructure
 attributes are omitted. `--forbid 'From=>To'` enforces repeatable case-sensitive glob rules
