@@ -1,4 +1,8 @@
 using System.IO.Compression;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
 using RefTrace.Cli;
@@ -606,6 +610,78 @@ public sealed class DiffTests(TestContext context)
         Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", dir, file, "--json")).Exit);
         Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", s_fixture, pkg, "--json")).Exit);
         Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", file, file, "--framework", "net11.0", "--json")).Exit);
+    }
+
+    [TestMethod]
+    public void CompareAssemblyPair_ReferenceAssembly_SkipsEffectsShapesAndLayers()
+    {
+        var oldRef = CreateReferenceAssemblyPe(new("88887777-6666-5555-4444-333322221111"), static (_, _, _) => { });
+        var newRef = CreateReferenceAssemblyPe(new("11112222-3333-4444-5555-666677778888"), static (metadata, objRef, stubOffset) =>
+        {
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, metadata.GetOrAddString("Other"), metadata.GetOrAddString("InternalHelper"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(2));
+            var ptrSig = new BlobBuilder();
+            new BlobEncoder(ptrSig).MethodSignature().Parameters(1, r => r.Void(), p => p.AddParameter().Type().Pointer().Int32());
+            metadata.AddMethodDefinition(MethodAttributes.Private | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("Stub"), metadata.GetOrAddBlob(ptrSig), stubOffset, MetadataTokens.ParameterHandle(1));
+            metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Other"), metadata.GetOrAddString("PublicAdded"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(3));
+        });
+
+        var comparison = DiffInspector.CompareAssemblyPair(
+            new(oldRef, "old/ref/Sample.dll"),
+            new(newRef, "new/ref/Sample.dll"));
+
+        Assert.IsTrue(comparison.Before.IsReferenceAssembly);
+        Assert.IsTrue(comparison.After.IsReferenceAssembly);
+        Assert.IsEmpty(comparison.Result.EffectChanges);
+        Assert.IsEmpty(comparison.Result.ShapeChanges);
+        Assert.IsEmpty(comparison.Result.LayerChanges);
+        Assert.ContainsSingle(c => c is { Name: "Other.PublicAdded", Change: "added" }, comparison.Result.ApiChanges);
+    }
+
+    private static byte[] CreateReferenceAssemblyPe(Guid mvid, Action<MetadataBuilder, EntityHandle, int> addExtra)
+    {
+        var metadata = new MetadataBuilder();
+        metadata.AddModule(0, metadata.GetOrAddString("RefSample.dll"), metadata.GetOrAddGuid(mvid), default, default);
+        var asm = metadata.AddAssembly(metadata.GetOrAddString("RefSample"), new Version(1, 0, 0, 0),
+            default, default, 0, AssemblyHashAlgorithm.None);
+        var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0),
+            default, default, 0, default);
+        metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+            MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+
+        var refAttr = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System.Runtime.CompilerServices"), metadata.GetOrAddString("ReferenceAssemblyAttribute"));
+        var attrCtorSig = new BlobBuilder();
+        new BlobEncoder(attrCtorSig).MethodSignature(isInstanceMethod: true).Parameters(0, r => r.Void(), _ => { });
+        var refCtor = metadata.AddMemberReference(refAttr, metadata.GetOrAddString(".ctor"), metadata.GetOrAddBlob(attrCtorSig));
+        var attrBlob = new BlobBuilder();
+        attrBlob.WriteUInt16(1);
+        attrBlob.WriteUInt16(0);
+        metadata.AddCustomAttribute(asm, refCtor, metadata.GetOrAddBlob(attrBlob));
+
+        var bodies = new BlobBuilder();
+        var encoder = new MethodBodyStreamEncoder(bodies);
+        var stubIl = new InstructionEncoder(new BlobBuilder());
+        stubIl.OpCode(ILOpCode.Ldnull);
+        stubIl.OpCode(ILOpCode.Throw);
+        var stubOffset = encoder.AddMethodBody(stubIl);
+
+        var voidSig = new BlobBuilder();
+        new BlobEncoder(voidSig).MethodSignature().Parameters(0, r => r.Void(), _ => { });
+        var voidSigBlob = metadata.GetOrAddBlob(voidSig);
+
+        metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Sample"), metadata.GetOrAddString("BaseType"),
+            objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+            metadata.GetOrAddString("Keep"), voidSigBlob, stubOffset, MetadataTokens.ParameterHandle(1));
+
+        addExtra(metadata, objRef, stubOffset);
+
+        var output = new BlobBuilder();
+        new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+        return output.ToArray();
     }
 
     private static void WritePackage(

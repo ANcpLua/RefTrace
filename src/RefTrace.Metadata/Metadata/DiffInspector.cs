@@ -114,11 +114,12 @@ public static class DiffInspector
             oldReport.InformationalVersion, oldReport.IsReferenceAssembly, oldReport.Types) { Forwards = oldReport.Forwards };
         var newPkgAsm = new PackageAssembly(after.SourcePath, newReport.Identity, newReport.TargetFramework,
             newReport.InformationalVersion, newReport.IsReferenceAssembly, newReport.Types) { Forwards = newReport.Forwards };
+        var isReference = beforeSide.IsReferenceAssembly == true || afterSide.IsReferenceAssembly == true;
         var apiChanges = ApiComparison.Compare([oldPkgAsm], [newPkgAsm]);
-        var effectChanges = CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
-        var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
+        var effectChanges = isReference ? [] : CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
+        var shapeChanges = isReference ? [] : CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
         // A layer is about namespaces, so it says nothing about the types that were asked for.
-        var layerChanges = typePattern == "*" ? CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath) : [];
+        var layerChanges = isReference || typePattern != "*" ? [] : CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath);
 
         var methods = CompareMethods(before.Bytes, after.Bytes, typePattern, MethodBodyStatus(beforeSide, afterSide) == NormalizedIlStatus);
         return new(
@@ -147,7 +148,7 @@ public static class DiffInspector
             notes.Add($"Debug vs Release ({left} vs {right}): the compiler writes other IL for the same source, so changed method bodies are not listed.");
         }
         if (before.IsReferenceAssembly == true || after.IsReferenceAssembly == true)
-            notes.Add("A reference assembly has no method bodies, so changed method bodies are not listed.");
+            notes.Add("A reference assembly has no method bodies, so changed method bodies, effects, shapes and layers are not compared.");
         return notes.ToImmutable();
     }
 
