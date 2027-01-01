@@ -1,4 +1,6 @@
-namespace RefTrace.Core;
+using RefTrace.Core;
+
+namespace RefTrace.Metadata;
 
 public sealed record SdkReport(string SdkDirectory, string DirectoryVersion, bool NativeCliPayloadPresent,
     IReadOnlyList<string> NativeCliPayloads, string? RoslynAssemblyVersion, string? RoslynInformationalVersion,

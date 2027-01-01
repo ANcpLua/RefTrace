@@ -30,9 +30,10 @@ which of two versions is newer. Spectre
 belongs only to the CLI. The terminal renderer never decides whether a finding is valid.
 
 Callers reference the owning modules directly. The shared `RefTrace.Core` namespace spans
-`RefTrace.Model`, `RefTrace.Assets`, and `src/RefTrace.Metadata/Core/` (`AssemblyInspector` and
-`SdkInspector`); the types under `src/RefTrace.Metadata/Metadata/` use namespace
-`RefTrace.Metadata`. There is no forwarding assembly.
+`RefTrace.Model` and `RefTrace.Assets`; the types of `RefTrace.Metadata` use namespace
+`RefTrace.Metadata`. There is no forwarding assembly. Until 2027-01-01 two classes of Metadata were
+in `RefTrace.Core` as well, which made the two namespaces need each other; `ref layers --mermaid` showed
+it, and `make layers` keeps it from coming back.
 CLI JSON schema 2 and the dependency-first `why` syntax are the current contracts of the 0.x versions.
 
 `ReleaseCatalog` uses NuGet's version comparer and holds the one rule for "is there a newer

@@ -1,4 +1,5 @@
 using RefTrace.Core;
+using RefTrace.Metadata;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;

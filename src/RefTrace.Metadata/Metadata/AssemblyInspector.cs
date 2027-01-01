@@ -3,9 +3,9 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
-using RefTrace.Metadata;
+using RefTrace.Core;
 
-namespace RefTrace.Core;
+namespace RefTrace.Metadata;
 
 public static class AssemblyInspector
 {

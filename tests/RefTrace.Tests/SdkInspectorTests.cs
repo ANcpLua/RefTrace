@@ -1,4 +1,5 @@
 using RefTrace.Core;
+using RefTrace.Metadata;
 
 namespace RefTrace.Tests;
 

@@ -1,7 +1,7 @@
 DOTNET ?= dotnet
 UV ?= uv
 
-.PHONY: check restore build test audit audit-catalog audit-test tools warnings purity pack
+.PHONY: check restore build test audit audit-catalog audit-test tools warnings purity layers pack
 build: restore
 	$(DOTNET) build RefTrace.slnx -c Release --no-restore "-bl:artifacts/build-{}.binlog"
 restore:
@@ -26,6 +26,9 @@ warnings: build tools
 purity: build
 	$(DOTNET) artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll effects artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure
 	@rc=0; git grep -n '"WD8901' -- '*.cs' || rc=$$?; test "$$rc" -eq 1
-check: test audit-test warnings purity
+# The CLI's folder holds every module. Two namespaces that need each other fail here.
+layers: build
+	$(DOTNET) artifacts/bin/RefTrace.Cli/release/RefTrace.Cli.dll layers artifacts/bin/RefTrace.Cli/release/RefTrace.*.dll --cycles
+check: test audit-test warnings purity layers
 pack:
 	$(DOTNET) pack src/RefTrace.Cli -c Release -o artifacts/packages "-bl:artifacts/pack-{}.binlog"

@@ -1256,8 +1256,9 @@ enabled via `Directory.Build.props` and `ANcpLua.NET.Sdk`), runs the .NET and Py
 judges Rider's warnings with `ref warnings RefTrace.slnx --gate -c Release --rider-only` built
 from the working tree, which runs the version of jb pinned in `dotnet-tools.json` without repeating
 the separate build, and holds `RefTrace.Model` to `effects --pure` with the tool it just built
-(`make purity`, which also fails when a tracked `*.cs` file holds `"WD8901`; CI does the same after its
-build on all three systems). `make warnings` runs `build`,
+(`make purity`, which also fails when a tracked `*.cs` file holds `"WD8901`) and its namespaces to
+`layers --cycles` (`make layers`); CI does both after its
+build on all three systems. `make warnings` runs `build`,
 `tools`, and that step on its own, from a copy of the tool in `artifacts/warnings-tool`, because the command's build in place writes to the folder
 the tool is built in. Linux CI runs `make warnings` in a parallel `warnings` job whenever code,
 build, or tooling files change. Up to 0.18.0 the gate ran `jb inspectcode` itself with
