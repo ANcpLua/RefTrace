@@ -119,7 +119,7 @@ public static partial class SuppressionsInspector
             // the measuring build reports why.
             await Start("dotnet", ["build", target, "-nologo", "-v:q", "-clp:NoSummary", "-tl:off",
                 .. options.Configuration is null ? (string[])[] : ["-c", options.Configuration]], root, TimeSpan.FromMinutes(30)).ConfigureAwait(false);
-            var measured = await BuildAsync(target, root, Path.Combine(run, "build"), artifacts: true, options.Configuration, Start).ConfigureAwait(false);
+            var measured = await BuildAsync(target, root, Path.Combine(run, "build"), inventory.NoWarnProperties, artifacts: true, options.Configuration, Start).ConfigureAwait(false);
             var buildTime = clock.GetElapsedTime(buildFrom);
             // The SDK writes <project>.GeneratedMSBuildEditorConfig.editorconfig below the build's own output, here
             // outside the solution's folder; it decides no severity and is no file of the shared rule set. It also
@@ -138,7 +138,10 @@ public static partial class SuppressionsInspector
             Dictionary<string, string> defaults = new(StringComparer.OrdinalIgnoreCase);
             foreach (var (id, level) in measured.Records.SelectMany(record => record.Rules)) defaults.TryAdd(id, level);
             var lowered = ProjectSuppressions.Lowered(ownRuleFiles, setFiles, root, defaults).ToArray();
-            List<Suppression> all = [.. inventory.Source, .. inventory.NoWarn, .. lowered, .. inventory.Accepted];
+            // A property that one project's NoWarn takes up can serve something else in another one.
+            var noWarn = inventory.NoWarn.Where(entry => !entry.Indirect
+                || measured.Records.Any(record => record.Indirect.Contains(entry.Id) && IsInNoWarn(entry, record, root)));
+            List<Suppression> all = [.. inventory.Source, .. noWarn, .. lowered, .. inventory.Accepted];
             Attribution attribution = new(all, inventory.Types);
             attribution.FromBuild(measured, root);
 
@@ -156,7 +159,7 @@ public static partial class SuppressionsInspector
                 BuildMeasurement? copied = null;
                 // The repository's build can fail with the suppressions commented out, as one that checks a generated
                 // rule file against its source does (ANcpLua.Analyzers, 2026-12-11): then they are not measured.
-                try { copied = await BuildAsync(copyTarget, copyRoot, Path.Combine(run, "copy-build"), artifacts: false, options.Configuration, Start).ConfigureAwait(false); }
+                try { copied = await BuildAsync(copyTarget, copyRoot, Path.Combine(run, "copy-build"), inventory.NoWarnProperties, artifacts: false, options.Configuration, Start).ConfigureAwait(false); }
                 catch (InspectionException error) when (error.Code == "build-failed")
                 {
                     copyFailed = "the copy's build failed with them commented out: " + error.Message.Split('\n').Skip(1).FirstOrDefault(line => line.Length != 0);
@@ -237,6 +240,10 @@ public static partial class SuppressionsInspector
 
         static double Seconds(TimeSpan time) => Math.Round(time.TotalSeconds, 1);
     }
+
+    // Whether the ID is in the NoWarn that MSBuild evaluated for a project, for an entry in a project file only that one.
+    private static bool IsInNoWarn(Suppression entry, BuildRecord record, string root)
+        => record.NoWarn.Contains(entry.Id) && (!entry.InProjectFile || SolutionFolder.Shown(record.Project, root) == entry.Path);
 
     // The repository's rule files above the solution's folder that the compiler follows.
     internal static string[] RuleFilesAbove(BuildMeasurement measured, string root, string top)
@@ -340,6 +347,8 @@ public static partial class SuppressionsInspector
     internal sealed record BuildRecord(string Project, string Framework, IReadOnlySet<string> NoWarn, string? Assets,
         IReadOnlyList<string> Compiled, IReadOnlyList<string> RuleFiles, IReadOnlyList<CompilerResult> Results)
     {
+        // What the project has in the other properties that a NoWarn of the repository takes up.
+        public IReadOnlySet<string> Indirect { get; init; } = new HashSet<string>();
         // The IDs of the analyzers that ran in the compilation, with each one's default level.
         public IReadOnlyDictionary<string, string> Rules { get; init; } = new Dictionary<string, string>();
         // The compilation ran the trim, the AOT or the single-file analyzer, which report the IL diagnostics.
@@ -353,8 +362,8 @@ public static partial class SuppressionsInspector
 
     // The MSBuild file that the build imports after each C# project's own files. It points the compiler's ErrorLog
     // at a file of its own for each compilation, keeps the project's NoWarn and empties it down to the SDK's own IDs,
-    // and writes down what the compilation read.
-    internal static string MeasuringTargets(string folder) => $"""
+    // and writes down what the compilation read and what the other properties hold that a NoWarn takes up.
+    internal static string MeasuringTargets(string folder, params IEnumerable<string> properties) => $"""
         <Project>
           <PropertyGroup>
             <_RefTraceSuppressionsLog>{Escape(folder)}/$([System.Guid]::NewGuid().ToString('N'))</_RefTraceSuppressionsLog>
@@ -364,7 +373,7 @@ public static partial class SuppressionsInspector
           </PropertyGroup>
           <Target Name="_RefTraceSuppressions" AfterTargets="CoreCompile">
             <WriteLinesToFile File="$(_RefTraceSuppressionsLog).txt" Overwrite="true"
-              Lines="project|$(MSBuildProjectFullPath);framework|$(TargetFramework);nowarn|$(_RefTraceNoWarn.Replace(';', ','));assets|$(ProjectAssetsFile);trim|$(EnableTrimAnalyzer);aot|$(EnableAotAnalyzer);singlefile|$(EnableSingleFileAnalyzer);@(Compile->'compile|%(FullPath)');@(EditorConfigFiles->'rule|%(FullPath)');@(GlobalAnalyzerConfigFiles->'rule|%(FullPath)')" />
+              Lines="project|$(MSBuildProjectFullPath);framework|$(TargetFramework);nowarn|$(_RefTraceNoWarn.Replace(';', ','));indirect|{string.Join(',', properties.Select(static name => $"$({name}.Replace(';', ','))"))};assets|$(ProjectAssetsFile);trim|$(EnableTrimAnalyzer);aot|$(EnableAotAnalyzer);singlefile|$(EnableSingleFileAnalyzer);@(Compile->'compile|%(FullPath)');@(EditorConfigFiles->'rule|%(FullPath)');@(GlobalAnalyzerConfigFiles->'rule|%(FullPath)')" />
           </Target>
         </Project>
         """;
@@ -376,7 +385,7 @@ public static partial class SuppressionsInspector
     // The measuring build: a full build that leaves warnings warnings, runs the code-style analyzers and imports
     // MeasuringTargets. With artifacts its outputs go to a folder of their own, as in `ref warnings`; without, it
     // builds in place, which is a copy's folder, for jb to read.
-    private static async Task<BuildMeasurement> BuildAsync(string target, string root, string folder, bool artifacts, string? configuration,
+    private static async Task<BuildMeasurement> BuildAsync(string target, string root, string folder, IEnumerable<string> properties, bool artifacts, string? configuration,
         Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start)
     {
         // The compiler takes `/errorlog:<file>[,version=<v>]` and refused a file whose path has a comma (CS2046, SDK
@@ -387,7 +396,7 @@ public static partial class SuppressionsInspector
             throw new InspectionException("invalid-argument", "The temporary folder's path has a comma or a semicolon, which the compiler's ErrorLog does not take; set TMPDIR (TEMP on Windows) to another folder.", logs);
         try
         {
-            return await MeasureAsync(target, root, folder, logs, artifacts, configuration, start).ConfigureAwait(false);
+            return await MeasureAsync(target, root, folder, logs, properties, artifacts, configuration, start).ConfigureAwait(false);
         }
         finally
         {
@@ -396,12 +405,13 @@ public static partial class SuppressionsInspector
         }
     }
 
-    private static async Task<BuildMeasurement> MeasureAsync(string target, string root, string folder, string logs, bool artifacts, string? configuration,
+    private static async Task<BuildMeasurement> MeasureAsync(string target, string root, string folder, string logs, IEnumerable<string> properties, bool artifacts, string? configuration,
         Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start)
     {
         Directory.CreateDirectory(folder);
         var targets = Path.Combine(folder, "suppressions.targets");
-        await File.WriteAllTextAsync(targets, MeasuringTargets(logs.Replace('\\', '/'))).ConfigureAwait(false);
+        var others = properties.Where(static name => !name.Equals("NoWarn", StringComparison.OrdinalIgnoreCase));
+        await File.WriteAllTextAsync(targets, MeasuringTargets(logs.Replace('\\', '/'), others)).ConfigureAwait(false);
         var events = Path.Combine(folder, "build.jsonl");
         List<string> arguments = ["build", target, "--no-incremental", "-nologo", "-v:q", "-clp:NoSummary", "-tl:off",
             "-p:EnforceCodeStyleInBuild=true", "-p:NuGetAudit=false", $"-p:CustomAfterMicrosoftCSharpTargets={SolutionFolder.EscapeMsBuildProperty(targets)}",
@@ -439,7 +449,7 @@ public static partial class SuppressionsInspector
             string? assets = null;
             bool trim = false, aot = false, singleFile = false;
             var last = "";
-            HashSet<string> noWarn = new(StringComparer.Ordinal);
+            HashSet<string> noWarn = new(StringComparer.Ordinal), indirect = new(StringComparer.Ordinal);
             List<string> compiled = [], rules = [];
             foreach (var line in File.ReadAllLines(file))
             {
@@ -447,7 +457,7 @@ public static partial class SuppressionsInspector
                 // A NoWarn written over several lines keeps its line breaks in the property's value.
                 if (bar < 0)
                 {
-                    if (last == "nowarn") noWarn.UnionWith(NoWarnIds.Normalized(line, project));
+                    if (last is "nowarn" or "indirect") (last == "nowarn" ? noWarn : indirect).UnionWith(NoWarnIds.Normalized(line, project));
                     continue;
                 }
                 var value = line[(bar + 1)..].Trim();
@@ -457,6 +467,7 @@ public static partial class SuppressionsInspector
                     case "project": project = value; break;
                     case "framework": framework = value; break;
                     case "nowarn": noWarn.UnionWith(NoWarnIds.Normalized(value, project)); break;
+                    case "indirect": indirect.UnionWith(NoWarnIds.Normalized(value, project)); break;
                     case "assets": assets = value.Length == 0 ? null : value; break;
                     case "trim": trim = IsTrue(value); break;
                     case "aot": aot = IsTrue(value); break;
@@ -468,7 +479,7 @@ public static partial class SuppressionsInspector
             var (results, analyzed) = Attribution.Read(Path.ChangeExtension(file, ".sarif"));
             records.Add(new(project, framework, noWarn, assets, compiled, rules, results)
             {
-                TrimAnalysis = trim, AotAnalysis = aot, SingleFileAnalysis = singleFile, Rules = analyzed
+                TrimAnalysis = trim, AotAnalysis = aot, SingleFileAnalysis = singleFile, Rules = analyzed, Indirect = indirect
             });
         }
         return records;
@@ -648,8 +659,7 @@ public static partial class SuppressionsInspector
         // A NoWarn entry counts where a project of the build has its ID in NoWarn: an entry under a Condition that
         // does not hold here, in a project the build does not compile, or in a file only packages' consumers import,
         // silences nothing in this build and can silence something in another one.
-        var active = suppression.Form != ProjectSuppressions.NoWarn || facts.Records.Any(record => record.NoWarn.Contains(suppression.Id)
-            && (!suppression.InProjectFile || facts.Shown(record.Project) == suppression.Path));
+        var active = suppression.Form != ProjectSuppressions.NoWarn || facts.Records.Any(record => IsInNoWarn(suppression, record, facts.Root));
 
         // The IL diagnostics come from the trim, AOT and single-file analyzers; where no build ran the one that
         // reports an ID, the suppression can serve a publish, here or in a project that trims this assembly.

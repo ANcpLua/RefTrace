@@ -68,7 +68,10 @@ public static partial class ProjectSuppressions
             var line = ((IXmlLineInfo)element).LineNumber;
             var annotation = CommentAbove(element) ?? CommentAfter(element);
             foreach (var id in NoWarnIds.Normalized(element.Value, project ? file : ".cs").Distinct(StringComparer.Ordinal))
-                yield return new(NoWarn, shown, line, id, $"<{element.Name.LocalName}> {id}") { Annotation = annotation, InProjectFile = project };
+                yield return new(NoWarn, shown, line, id, $"<{element.Name.LocalName}> {id}")
+                {
+                    Annotation = annotation, InProjectFile = project, Indirect = !element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase)
+                };
         }
         // MSBuild turns the IDs of MSBuildWarningsAsMessages into messages while it evaluates the project, and NuGet
         // leaves out the IDs of an item's NoWarn for that package during restore: no build RefTrace runs can see either.
