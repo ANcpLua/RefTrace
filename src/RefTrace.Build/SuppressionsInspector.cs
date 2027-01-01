@@ -203,6 +203,8 @@ public static partial class SuppressionsInspector
                 });
 
             List<string> notes = [];
+            if (RuleFilesAbove(measured, root, top) is { Length: not 0 } above)
+                notes.Add($"Not read: {string.Join(", ", above)}. The build follows the repository's rule files above the solution's folder too, and a rule that is turned off there is not listed here.");
             if (attribution.Suppressed.Count != 0)
                 notes.Add($"{Plural(attribution.Suppressed.Count, "warning")} silenced by analyzer packages' DiagnosticSuppressors "
                     + $"({string.Join(", ", attribution.Suppressed.Select(item => item.Suppressor).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))}), "
@@ -235,6 +237,12 @@ public static partial class SuppressionsInspector
 
         static double Seconds(TimeSpan time) => Math.Round(time.TotalSeconds, 1);
     }
+
+    internal static string[] RuleFilesAbove(BuildMeasurement measured, string root, string top)
+        => [.. measured.Records.SelectMany(record => record.RuleFiles)
+            .Where(file => Path.GetFileName(file) is ".editorconfig" or ".globalconfig" && File.Exists(file)
+                && SolutionFolder.IsWithin(file, top) && !SolutionFolder.IsWithin(file, root))
+            .Select(file => SolutionFolder.Shown(file, root)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     // The analyzer that reports an IL diagnostic: IL2xxx trimming, IL3000 to IL3049 single-file, other IL3xxx AOT.
     private static string? AnalyzerOf(string id)

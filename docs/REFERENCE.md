@@ -781,7 +781,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   they set a severity lower than a global rule file (`is_global = true`) that reaches the build from outside the
   solution's folder does (`none` < `silent`/`hint` < `suggestion` < `warning` < `error`; where two such files set
   a key, the higher `global_level` wins). An `.editorconfig` above the solution, such as one in the home folder,
-  is the machine's and no part of the set, and a comment after a value (`none # reason`) is no part of the
+  is the machine's and no part of the set; the repository's own `.editorconfig` and `.globalconfig` files between the
+  solution's folder and the top of the repository are not read either, and a note names them. A comment after a value (`none # reason`) is no part of the
   value. Where the set does not decide a key, `dotnet_diagnostic.<ID>.severity` counts when it is lower than the
   rule's default level in the compiler's log and that default is a warning or an error. The log lists a rule
   of the compiler's own only where it found something; without, each `CS` number counts as a warning, but for the six that Roslyn 5.12.0 hides or only

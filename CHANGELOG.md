@@ -35,6 +35,8 @@
 * **`ref outdated` said that MSTest.Sdk has no newer release** when its lookup had failed. Now it says that.
 * **`ref shapes` called a constructor with `[JsonConstructor]` dead** when the code creates the class with another one, and the
   accessors of a property with `[JsonInclude]`. The serializer calls both.
+* **`ref suppressions` names the rule files it doesn't read:** an `.editorconfig` at the top of the repository counts for a
+  solution in `src/`, and what it turns off is not in the list. A note says so now.
 
 ## 0.30.1
 

@@ -557,4 +557,19 @@ public sealed class SuppressionReaderTests(TestContext context)
         Assert.AreEqual((SuppressionScope.Project, null), SuppressionScope.Of(noWarn, silenced));
         Assert.IsEmpty(attribution.Unmatched);
     }
+
+    // The compiler is handed a .globalconfig for every folder above a project, also where there is none.
+    [TestMethod]
+    public void RuleFilesAboveTheSolution_AreNamed()
+    {
+        var top = Path.GetDirectoryName(Write("repo/.editorconfig", "[*.cs]\n"))!;
+        var (home, src) = (Path.GetDirectoryName(top)!, Directory.CreateDirectory(Path.Combine(top, "src")).FullName);
+        File.WriteAllText(Path.Combine(home, ".editorconfig"), "[*.cs]\n");
+        File.WriteAllText(Path.Combine(src, ".editorconfig"), "[*.cs]\n");
+        string[] read = [.. new[] { home, top, src }.Select(static folder => Path.Combine(folder, ".editorconfig")), Path.Combine(top, ".globalconfig")];
+
+        var above = SuppressionsInspector.RuleFilesAbove(new([new("Lib.csproj", "net11.0", new HashSet<string>(StringComparer.Ordinal), null, [], read, [])], []), src, top);
+
+        Assert.AreSequenceEqual(["../.editorconfig"], above);
+    }
 }
