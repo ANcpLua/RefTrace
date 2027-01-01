@@ -533,4 +533,38 @@ public sealed class SuppressionReaderTests(TestContext context)
         Assert.IsTrue(key.Global);
         Assert.AreEqual("CA1822", key.Id);
     }
+
+    [TestMethod]
+    public void Attribution_CreditsNoWarnForOutsideRootGeneratedAndLinkedFilesWithoutMarkingGeneratedPragmasUnmatched()
+    {
+        var baseDir = PathSpelling.RealPath(Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "attr-" + Guid.NewGuid().ToString("N"))).FullName);
+        var root = Path.Combine(baseDir, "repo");
+        var project = Path.Combine(root, "Lib", "Lib.csproj");
+        var generated = Path.Combine(baseDir, "run-artifacts", "obj", "Lib", "Generated.g.cs");
+        var linked = Path.Combine(baseDir, "shared", "Linked.cs");
+        var noWarnGen = new Suppression(ProjectSuppressions.NoWarn, "Lib/Lib.csproj", 4, "CS1591", "<NoWarn> CS1591") { InProjectFile = true };
+        var noWarnLinked = new Suppression(ProjectSuppressions.NoWarn, "Lib/Lib.csproj", 5, "CS0169", "<NoWarn> CS0169") { InProjectFile = true };
+
+        var attribution = new Attribution([noWarnGen, noWarnLinked], []);
+        var record = new SuppressionsInspector.BuildRecord(
+            project,
+            "net11.0",
+            new HashSet<string>(StringComparer.Ordinal) { "CS1591", "CS0169" },
+            null,
+            [generated, linked],
+            [],
+            [
+                new("CS1591", "warning", generated, 12, "Missing XML comment", null, null),
+                new("CS0169", "warning", linked, 8, "Field is never used", null, null),
+                new("CS0618", "warning", generated, 20, "Member is obsolete", "Pragma Directive", null)
+            ]);
+
+        attribution.FromBuild(new([record], []), root);
+
+        Assert.HasCount(1, attribution.Silenced(noWarnGen), "NoWarn silencing a warning in an outside-root generated file must not be treated as dead.");
+        Assert.AreEqual((SuppressionScope.Project, (string?)null), SuppressionScope.Of(noWarnGen, attribution.Silenced(noWarnGen)),
+            "NoWarn silencing a warning outside the solution folder must report project scope instead of suggesting a #pragma inside a generated file.");
+        Assert.HasCount(1, attribution.Silenced(noWarnLinked), "NoWarn silencing a warning in a linked file outside the solution folder must not be treated as dead.");
+        Assert.IsEmpty(attribution.Unmatched, "Pragmas inside outside-root generated files must not be reported as unmatched.");
+    }
 }
