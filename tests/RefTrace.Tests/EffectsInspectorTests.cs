@@ -598,6 +598,15 @@ namespace RefTrace.Tests
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return output.ToArray();
         }
+
+        [TestMethod]
+        public void Read_HasTheTopLevelStatementsOfAProgram()
+        {
+            var report = EffectsInspector.Read([typeof(Cli.CliApplication).Assembly.Location], new() { Types = ["Program"] });
+
+            var statements = Assert.ContainsSingle(m => m.Method == "<Main>$", report.Methods);
+            Assert.Contains("environment", statements.DirectCategories);
+        }
     }
 }
 

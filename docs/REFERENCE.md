@@ -183,7 +183,7 @@ CLR root base types (`Object`, `ValueType`, `Enum`, `Delegate`) and compiler-inf
 attributes are omitted. `--forbid 'From=>To'` enforces repeatable case-sensitive glob rules
 matched against both namespace and metadata type name. There and in `--namespace` a namespace covers
 those below it, so `Shop.Domain=>Shop.Infrastructure` needs no `.*`, and `(global)` is the one without
-a name. A type covers those inside it. A left side or a `--namespace` that matches nothing in the scanned files ends with exit 2;
+a name. A type covers those inside it. Top-level statements are the class `Program`, in `(global)`. A left side or a `--namespace` that matches nothing in the scanned files ends with exit 2;
 that nothing matches the right side is what a kept rule looks like. Namespace cycles (and type
 cycles with `--types`) are computed via iterative Tarjan strongly connected components; `--cycles` turns any
 detected cycle into an exit-1 policy failure. Reflection, dynamic loading, and string-based DI
@@ -218,8 +218,8 @@ Writing to what the method made is no effect, so filling a local list and return
   it is handed is `mutates-argument`, and a caller that hands it a list of its own stays pure. Everything else a callee
   touches counts for its callers too. `--direct-only` leaves calls out.
 - **Generated code.** Lambdas and local functions, closures, async and iterator state machines, delegate caches and
-  the caches of a `JsonSerializerContext` belong to the method they are written in and are no state of the program. A
-  lambda counts where it is created. A `GetHashCode` and a record's generated `ToString` don't answer for a seeded hash
+  the caches of a `JsonSerializerContext` belong to the method they are written in and are no state of the program.
+  Top-level statements are the method `Program.<Main>$`. A lambda counts where it is created. A `GetHashCode` and a record's generated `ToString` don't answer for a seeded hash
   or the culture themselves; a method that calls them does.
 - **Interface and virtual calls** are followed to the scanned implementations. Such a step is marked
   `(possible: IClock.get_Now)` in the path, unless the receiver's own type is known, and a path without one is preferred.

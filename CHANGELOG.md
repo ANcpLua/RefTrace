@@ -1,5 +1,12 @@
 # Changelog
 
+## Next release
+
+* **`ref effects` left out `Program.cs`** when it has top-level statements, with the methods of a `partial class Program`,
+  and so did `ref layers` unless the statements `await` something. A gate passed what it had not read.
+  Now it is in. Code that names `Program`, as `AddUserSecrets<Program>()` does, and is called from there is a cycle with
+  `(global)`, as it would be with a class of yours.
+
 ## 0.30.1
 
 * **`ref why` and `ref check` gave a notice for the reason.** Of a project that MSBuild can't evaluate they could say
