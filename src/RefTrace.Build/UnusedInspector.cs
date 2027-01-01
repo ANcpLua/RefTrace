@@ -324,7 +324,7 @@ public static partial class UnusedInspector
         }
 
         // Step 4: Category 1b — dead CPM <PackageVersion> entries in Directory.Packages.props.
-        CheckUnusedCpmVersions(snapshots, isSolution, root, repoRoot, realPaths, xmlCache, findings, notes);
+        CheckUnusedCpmVersions(snapshots, isSolution, root, repoRoot, options.Framework, realPaths, xmlCache, findings, notes);
 
         // Step 5: Category 3 — helper-library fan-out bloat (reusing LayersInspector + AssetsInspector).
         CheckFanOutBloat(snapshots, allEvaluatedRefs, root, realPaths, packageMetaCache, findings);
@@ -527,6 +527,7 @@ public static partial class UnusedInspector
         bool isSolution,
         string root,
         string repoRoot,
+        string? frameworkFilter,
         RealPathCache realPaths,
         XmlLocationCache xmlCache,
         List<UnusedFinding> findings,
@@ -600,14 +601,24 @@ public static partial class UnusedInspector
                     continue;
                 }
 
-                // Active transitive pin when CentralPackageTransitivePinningEnabled=true on any consumer resolving this package.
+                // Active transitive pin when CentralPackageTransitivePinningEnabled=true on any consumer resolving this package
+                // in the evaluated framework (including any of its RID-specific targets).
                 var pinnedTransitively = consumers.Any(snapshot =>
                     snapshot.Eval.CentralPackageTransitivePinningEnabled
-                    && snapshot.Assets.Packages.ContainsKey(pkgId));
+                    && snapshot.Assets.SameFrameworkPackageIds.Contains(pkgId));
                 if (pinnedTransitively) continue;
 
+                // When --framework narrows inspection to one TFM, a package resolved on another TFM in project.assets.json
+                // may be directly referenced or transitively pinned there and must not be flagged as unused.
+                if (!string.IsNullOrWhiteSpace(frameworkFilter)
+                    && consumers.Any(snapshot => snapshot.Assets.OtherFrameworkPackageIds.Contains(pkgId)))
+                {
+                    notes.Add($"{shownCpm}: PackageVersion {pkgId}/{version} is resolved on another target framework excluded by --framework {frameworkFilter}");
+                    continue;
+                }
+
                 var transitiveWithoutPinning = consumers
-                    .Where(snapshot => snapshot.Assets.Packages.ContainsKey(pkgId))
+                    .Where(snapshot => snapshot.Assets.SameFrameworkPackageIds.Contains(pkgId))
                     .Select(snapshot => snapshot.ShownProject)
                     .Distinct(StringComparer.Ordinal)
                     .Order(StringComparer.Ordinal)

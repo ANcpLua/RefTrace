@@ -155,7 +155,20 @@ public static class AssetsInspector
             unresolved.Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray()) { AnalyzerAssetsRecorded = analyzersRecorded };
         var folders = file.PackageFolders.Select(folder => folder.Path).Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.Ordinal).ToImmutableArray();
-        return new(graph, folders, packageAssets.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase));
+        var sameFrameworkPackageIds = file.Targets
+            .Where(t => t.TargetFramework.Equals(selected.TargetFramework))
+            .SelectMany(t => t.Libraries)
+            .Where(l => string.Equals(l.Type, "package", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(l.Name))
+            .Select(l => l.Name!)
+            .ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+        var otherFrameworkPackageIds = file.Targets
+            .Where(t => !t.TargetFramework.Equals(selected.TargetFramework))
+            .SelectMany(t => t.Libraries)
+            .Where(l => string.Equals(l.Type, "package", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(l.Name))
+            .Select(l => l.Name!)
+            .Where(name => !sameFrameworkPackageIds.Contains(name))
+            .ToImmutableHashSet(StringComparer.OrdinalIgnoreCase);
+        return new(graph, folders, packageAssets.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase), sameFrameworkPackageIds, otherFrameworkPackageIds);
     }
 
     private static LockFileTarget SelectTarget(LockFile file, string sourcePath, string? target, string? runtimeIdentifier)
