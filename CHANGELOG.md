@@ -12,7 +12,10 @@
 * **`ref effects` missed writes through a view:** `segment[0] = 1` on an `ArraySegment<T>` changes the array behind it, and
   `dictionary.GetAlternateLookup<ReadOnlySpan<char>>()[word] = 1` the dictionary, as the sets and `ConcurrentDictionary` have it.
 * **`ref effects` missed `task.GetAwaiter().GetResult()` inside an `async` method or an iterator**, where it blocks as it does
-  anywhere else. Npgsql and Azure.Core have five such methods. An `await` is none, as before.
+  anywhere else, for example in Npgsql's `NpgsqlDataReader.Cleanup` and Azure.Core's `MultipartResponse.GetNextSectionAsync`.
+  An `await` is none, as before.
+* **`ref effects` took a finished task for a blocking one:** behind `if (task.IsCompletedSuccessfully)`, or an `await` of the task
+  or of `Task.WhenAll`, `task.GetAwaiter().GetResult()` only takes what is there, and is no longer `sync-over-async`.
 * **`ref layers` sees the type in `[JsonConverter(typeof(Converter))]`**, in `[ServiceFilter(typeof(Filter))]` and in every
   other attribute of a type or member. It stood only in the attribute's value, so a domain class that names a class of the
   infrastructure there passed `--forbid`. Where the converter needs the class as well, the two namespaces are now a cycle.

@@ -90,6 +90,13 @@ public static class Hazards
     }
 
     [Effects("sync-over-async")] public static int BlockOnTask(Task<int> task) => task.GetAwaiter().GetResult();
+    [Effects] public static int TakeIfFinished(ValueTask<int> task) => task.IsCompletedSuccessfully ? task.GetAwaiter().GetResult() : 0;
+    [Effects("sync-over-async")] public static void BlockAtTheEnd(Task task)
+    {
+        try { ArgumentNullException.ThrowIfNull(task); }
+        finally { task.GetAwaiter().GetResult(); }
+    }
+
     [Effects] public static async Task<int> Await(Task<int> task) => await task;
     [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> AwaitInStateMachine(Task<int> task) => await task;
     [RuntimeAsyncMethodGeneration(false), Effects] public static async IAsyncEnumerable<int> AwaitInAsyncIterator(Task<int> first, Task<int> second)
@@ -102,9 +109,45 @@ public static class Hazards
         yield return task.GetAwaiter().GetResult();
     }
 
-#pragma warning disable WD2002, MA0042 // fixture: a method that waits for one task and blocks on the other
+#pragma warning disable WD2002, MA0042 // fixture: async methods that take the result of a task without waiting for it
     [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockInStateMachine(Task<int> first, Task<int> second)
         => await first + second.ConfigureAwait(false).GetAwaiter().GetResult();
+
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockOnUnfinished(Task<int> task)
+    {
+        if (!task.IsCompleted) return task.GetAwaiter().GetResult();
+        return await task;
+    }
+
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockOnTheOther(Task<int> first, Task<int> second)
+    {
+        if (first.IsCompleted) return second.GetAwaiter().GetResult();
+        return await first;
+    }
+
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockUnlessAsync(Task<int> task, bool isAsync)
+    {
+        if (isAsync) await task;
+        return task.GetAwaiter().GetResult();
+    }
+
+    [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> TakeFinished(Task<int> task)
+    {
+        if (task.IsCompletedSuccessfully) return task.GetAwaiter().GetResult();
+        return await task;
+    }
+
+    [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> TakeAfterWhenAll(Task<int> first, Task<int> second)
+    {
+        await Task.WhenAll(first, second);
+        return first.GetAwaiter().GetResult() + second.GetAwaiter().GetResult();
+    }
+
+    [Effects] public static async Task<int> TakeAfterRuntimeWhenAll(Task<int> first, Task<int> second)
+    {
+        await Task.WhenAll(first, second);
+        return first.GetAwaiter().GetResult() + second.GetAwaiter().GetResult();
+    }
 #pragma warning restore WD2002, MA0042
     [Effects("unsafe")] public static unsafe int Pointer(int* number) => *number;
     [Effects("unsafe")] public static unsafe int StackPointer()

@@ -8,4 +8,8 @@
   <ItemGroup>
     <Compile Include="../RefTrace.LanguageFixture/RuntimeAsyncMethodGenerationAttribute.cs" Link="RuntimeAsyncMethodGenerationAttribute.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- A test run with coverage would write its probes between the instructions that the tests read. -->
+    <AssemblyAttribute Include="System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverageAttribute" />
+  </ItemGroup>
 </Project>

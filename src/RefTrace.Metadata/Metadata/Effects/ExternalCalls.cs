@@ -10,7 +10,7 @@ internal sealed class ExternalCall(EffectMethodReference called, EffectType on)
     public IReadOnlyList<int> MutatedParameters { get; } = [.. ExternalCalls.MutatedParameters(called, on)];
     public bool OnlyReadsReferences { get; } = ExternalCalls.OnlyReadsReferences(called, on);
     public ExternalCalls.Result Result { get; } = ExternalCalls.ResultOf(called, on);
-    public (EffectKind Kind, string Reason)? Effect { get; } = EffectCatalog.Classify(called, on, isStateMachineBody: false);
+    public (EffectKind Kind, string Reason)? Effect { get; } = EffectCatalog.Classify(called, on);
     public bool ReadsLocalTimeZone { get; } = EffectCatalog.ReadsLocalTimeZone(on.Name, called.Name);
 }
 

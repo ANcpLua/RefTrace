@@ -62,7 +62,7 @@ internal static class EffectCatalog
     };
 
     // `on` is the type the call is made on: the constrained type of a call on a type argument, else the declaring type.
-    public static (EffectKind Kind, string Reason)? Classify(EffectMethodReference called, EffectType on, bool isStateMachineBody)
+    public static (EffectKind Kind, string Reason)? Classify(EffectMethodReference called, EffectType on)
     {
         var type = on.Name;
         var member = called.Name;
@@ -76,7 +76,7 @@ internal static class EffectCatalog
         if (IsEnvironment(type, member, called.Parameters)) return (EffectKind.Environment, $"Reads or writes the host environment, console, log or ambient context via {type}.{member}.");
         if (IsNonDeterministic(type, member, called.Parameters)) return (EffectKind.NonDeterminism, $"Reads the clock, randomness or a timer via {type}.{member}.");
         if (IsLocking(type, member)) return (EffectKind.Locking, $"Uses synchronization primitive {type}.{member}.");
-        if (IsExplicitBlockingWait(type, member) || !isStateMachineBody && IsAwaiterGetResult(type, member))
+        if (IsExplicitBlockingWait(type, member) || IsAwaiterGetResult(type, member))
             return (EffectKind.SyncOverAsync, $"Blocks synchronously on an async operation via {type}.{member}.");
         if (type is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.Marshal" or "System.Runtime.InteropServices.NativeMemory")
             return (EffectKind.Unsafe, $"Uses low-level unmanaged/unsafe API {type}.{member}.");
