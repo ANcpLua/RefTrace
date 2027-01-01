@@ -9,6 +9,8 @@
 * **`ref reflection`** knows `Assembly.LoadWithPartialName`, which Newtonsoft.Json calls, and `Assembly.LoadModule`.
 * **`ref effects` took a delegate for something it can't be:** it said that closing a stream changes a static field, because
   the field's delegate lies in the same list as the stream. A delegate that the scanned code declares is no stream.
+* **`ref effects` missed writes through a view:** `segment[0] = 1` on an `ArraySegment<T>` changes the array behind it, and
+  `dictionary.GetAlternateLookup<ReadOnlySpan<char>>()[word] = 1` the dictionary, as the sets and `ConcurrentDictionary` have it.
 
 ## 0.30.1
 

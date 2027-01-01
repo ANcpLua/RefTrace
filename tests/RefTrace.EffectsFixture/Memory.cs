@@ -68,6 +68,24 @@ public static class Arguments
     [Effects("mutates-argument")] public static void SortArray(int[] numbers) => Array.Sort(numbers);
     [Effects("mutates-argument")] public static void FillSpan(Span<int> numbers) => numbers.Fill(1);
     [Effects("mutates-argument")] public static void WriteSpan(Span<int> numbers) => numbers[0] = 1;
+    [Effects("mutates-argument")] public static int WriteSegment(int[] numbers)
+    {
+        var segment = new ArraySegment<int>(numbers, 1, 2);
+        segment[0] = 1;
+        return segment[1];
+    }
+
+    [Effects] public static int ReadSegment(ArraySegment<int> numbers) => numbers[0] + numbers.Count;
+    [Effects("mutates-argument")] public static void WriteByAlternateKey(Dictionary<string, int> counts, ReadOnlySpan<char> word)
+    {
+        var lookup = counts.GetAlternateLookup<ReadOnlySpan<char>>();
+        lookup[word] = 1;
+    }
+
+    [Effects("mutates-argument")] public static bool AddByAlternateKey(HashSet<string> words, ReadOnlySpan<char> word)
+        => words.GetAlternateLookup<ReadOnlySpan<char>>().Add(word);
+    [Effects] public static bool ReadByAlternateKey(Dictionary<string, int> counts, ReadOnlySpan<char> word)
+        => counts.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(word, out _);
     [Effects("mutates-argument")] public static void SetProperty(Box box) => box.Value = 1;
     [Effects("mutates-argument")] public static void SetDeep(Box box) => box.Inner!.Items.Add(1);
     [Effects("mutates-argument")] public static void Append(StringBuilder text) => text.Append('a').Append('b');
@@ -244,6 +262,14 @@ public static class Own
         for (var i = 0; i < count; i++) numbers[i] = i;
         Array.Sort(numbers);
         return numbers;
+    }
+
+    [Effects] public static Dictionary<string, int> Counted(ReadOnlySpan<char> text)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var lookup = counts.GetAlternateLookup<ReadOnlySpan<char>>();
+        foreach (var word in text.Split(' ')) lookup[text[word]] = 1;
+        return counts;
     }
 
     [Effects] public static List<int> Copied(IEnumerable<int> items)

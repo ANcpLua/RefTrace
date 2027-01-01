@@ -172,9 +172,11 @@ internal static class ExternalCalls
             && !on.Name.StartsWith("System.Threading.", Ordinal);
 
     // A method of a struct that changes what the struct holds and not the struct: Fill and Clear of a span write to
-    // the memory it covers, context.ReportDiagnostic(…) hands the diagnostic to whoever made the context.
+    // the memory it covers, a segment or an alternate lookup to the array or the dictionary it was made from, and
+    // context.ReportDiagnostic(…) hands the diagnostic to whoever made the context.
     public static bool MutatesThroughStruct(EffectMethodReference called, EffectType on)
         => on.Name == "System.Span`1" ? called.Name is "Fill" or "Clear"
+            : on.Name == "System.ArraySegment`1" || on.Name.EndsWith("+AlternateLookup`1", Ordinal) ? called.Name == "set_Item" || IsCollectionVerb(called.Name)
             : ReturnsNothing(called, on) && !IsImmutable(on.Name) && !LeavesReceiver(called.Name) && !called.Name.StartsWith("set_", Ordinal)
               && !MutatesReceiver(called, on, receiverIsStruct: true) && !called.Parameters.Any(p => WritesTo(called, on, p, called.Name));
 
@@ -249,6 +251,7 @@ internal static class ExternalCalls
         if (member is "AsSpan" or "AsMemory" or "Slice" or "ConfigureAwait" or "GetAwaiter" or "AsTask" or "AsEnumerable" or "AsReadOnly" or "op_Implicit"
                 or "op_Explicit" or "AsRef" or "AsBytes" or "AsArray" or "CreateSpan" or "CreateReadOnlySpan" or "WithCancellation" or "Preserve"
                 or "GetReference" or "GetArrayDataReference" or "get_Span" or "get_Memory" or "get_Keys" or "get_Values" or "AsQueryable"
+                or "GetAlternateLookup"
             || type == "System.Runtime.CompilerServices.Unsafe" || type == "System.Runtime.InteropServices.MemoryMarshal"
             || type == "System.MemoryExtensions" && member.StartsWith("Trim", Ordinal)
             || type == "System.Text.StringBuilder" && called.HasThis)

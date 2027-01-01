@@ -152,7 +152,7 @@ internal sealed partial class MethodEffects
     }
 
     private static bool IsSpanOrMemory(string typeName)
-        => typeName is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1";
+        => typeName is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1" or "System.ArraySegment`1";
 
     private int[] CellsOf(int[] holders, string field, EffectType? type)
     {
