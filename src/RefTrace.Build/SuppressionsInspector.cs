@@ -204,7 +204,7 @@ public static partial class SuppressionsInspector
 
             List<string> notes = [];
             if (RuleFilesAbove(measured, root, top) is { Length: not 0 } above)
-                notes.Add($"Not read: {string.Join(", ", above)}. The build follows the repository's rule files above the solution's folder too, and a rule that is turned off there is not listed here.");
+                notes.Add($"Not listed: the keys of {string.Join(", ", above)}. The build follows these rule files of the repository above the solution's folder too, and a rule that is turned off there is not in this report.");
             if (attribution.Suppressed.Count != 0)
                 notes.Add($"{Plural(attribution.Suppressed.Count, "warning")} silenced by analyzer packages' DiagnosticSuppressors "
                     + $"({string.Join(", ", attribution.Suppressed.Select(item => item.Suppressor).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))}), "
@@ -238,11 +238,17 @@ public static partial class SuppressionsInspector
         static double Seconds(TimeSpan time) => Math.Round(time.TotalSeconds, 1);
     }
 
+    // The repository's rule files above the solution's folder that the compiler follows.
     internal static string[] RuleFilesAbove(BuildMeasurement measured, string root, string top)
-        => [.. measured.Records.SelectMany(record => record.RuleFiles)
-            .Where(file => Path.GetFileName(file) is ".editorconfig" or ".globalconfig" && File.Exists(file)
-                && SolutionFolder.IsWithin(file, top) && !SolutionFolder.IsWithin(file, root))
+        => [.. measured.Records.SelectMany(record => record.RuleFiles
+                .Where(file => Path.GetFileName(file) is ".editorconfig" or ".globalconfig" && File.Exists(file)
+                    && SolutionFolder.IsWithin(file, top) && !SolutionFolder.IsWithin(file, root) && !IsCutOff(file, record)))
             .Select(file => SolutionFolder.Shown(file, root)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    // An .editorconfig with root = true nearer to the project hides the ones further up, but no global rule file.
+    private static bool IsCutOff(string file, BuildRecord record)
+        => !ProjectSuppressions.IsGlobal(file) && record.RuleFiles.Any(nearer => Path.GetDirectoryName(nearer)!.Length > Path.GetDirectoryName(file)!.Length
+            && SolutionFolder.IsWithin(record.Project, Path.GetDirectoryName(nearer)!) && ProjectSuppressions.IsRoot(nearer));
 
     // The analyzer that reports an IL diagnostic: IL2xxx trimming, IL3000 to IL3049 single-file, other IL3xxx AOT.
     private static string? AnalyzerOf(string id)
@@ -272,15 +278,15 @@ public static partial class SuppressionsInspector
 
     // Conditions: each C# file's lines of #if, #elif, #else and #endif.
     private sealed record Written(List<Suppression> Source, List<TypeSpan> Types, List<Suppression> NoWarn, List<Suppression> Accepted, List<string> OwnRuleFiles,
-        Dictionary<string, IReadOnlyList<int>> Conditions);
+        Dictionary<string, IReadOnlyList<int>> Conditions, IReadOnlySet<string> NoWarnProperties);
 
     // What the repository writes: its C# files, MSBuild files and rule files in the solution's folder, and the
     // Directory.* files above it up to the top of its repository, from which MSBuild reads them too.
     private static Written Inventory(string root, string top)
     {
-        List<Suppression> source = [], noWarn = [], accepted = [];
+        List<Suppression> source = [], accepted = [];
         List<TypeSpan> types = [];
-        List<string> ruleFiles = [];
+        List<string> ruleFiles = [], buildFiles = [];
         Dictionary<string, IReadOnlyList<int>> conditions = new(StringComparer.Ordinal);
         var files = Files(root).ToArray();
         // `global using X = ...SuppressMessage;` in one file names the attribute in all of them.

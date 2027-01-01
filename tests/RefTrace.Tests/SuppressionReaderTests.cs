@@ -558,18 +558,22 @@ public sealed class SuppressionReaderTests(TestContext context)
         Assert.IsEmpty(attribution.Unmatched);
     }
 
-    // The compiler is handed a .globalconfig for every folder above a project, also where there is none.
+    // The compiler is handed a .globalconfig for every folder above a project, also where there is none. An .editorconfig with
+    // root = true hides the ones above it, and no global file.
     [TestMethod]
-    public void RuleFilesAboveTheSolution_AreNamed()
+    [DataRow("", "../../.editorconfig, ../../.globalconfig")]
+    [DataRow("root = true\n", "../../.globalconfig")]
+    public void RuleFilesAboveTheSolution_AreNamed(string preamble, string expected)
     {
         var top = Path.GetDirectoryName(Write("repo/.editorconfig", "[*.cs]\n"))!;
-        var (home, src) = (Path.GetDirectoryName(top)!, Directory.CreateDirectory(Path.Combine(top, "src")).FullName);
+        var (home, src) = (Path.GetDirectoryName(top)!, Directory.CreateDirectory(Path.Combine(top, "app", "src")).FullName);
         File.WriteAllText(Path.Combine(home, ".editorconfig"), "[*.cs]\n");
-        File.WriteAllText(Path.Combine(src, ".editorconfig"), "[*.cs]\n");
-        string[] read = [.. new[] { home, top, src }.Select(static folder => Path.Combine(folder, ".editorconfig")), Path.Combine(top, ".globalconfig")];
+        File.WriteAllText(Path.Combine(top, ".globalconfig"), "is_global = true\n");
+        File.WriteAllText(Path.Combine(src, ".editorconfig"), preamble + "[*.cs]\n");
+        string[] read = [.. new[] { home, top, src }.Select(static folder => Path.Combine(folder, ".editorconfig")), Path.Combine(top, ".globalconfig"), Path.Combine(top, "app", ".globalconfig")];
 
-        var above = SuppressionsInspector.RuleFilesAbove(new([new("Lib.csproj", "net11.0", new HashSet<string>(StringComparer.Ordinal), null, [], read, [])], []), src, top);
+        var above = SuppressionsInspector.RuleFilesAbove(new([new(Path.Combine(src, "Lib", "Lib.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal), null, [], read, [])], []), src, top);
 
-        Assert.AreSequenceEqual(["../.editorconfig"], above);
+        Assert.AreEqual(expected, string.Join(", ", above));
     }
 }

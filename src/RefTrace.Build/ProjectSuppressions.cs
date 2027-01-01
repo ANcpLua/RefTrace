@@ -166,8 +166,17 @@ public static partial class ProjectSuppressions
     // A global rule file (is_global = true, or a file named .globalconfig): the shared rule set's files are such
     // files, and an .editorconfig above the solution, such as one in the home folder, is the machine's.
     public static bool IsGlobal(string file)
+        => Preamble(file, "is_global") is { } value ? IsTrue(value) : Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase);
+
+    // An .editorconfig with root = true: the compiler doesn't look at the ones in the folders above it.
+    public static bool IsRoot(string file) => Preamble(file, "root") is { } value && IsTrue(value);
+
+    private static bool IsTrue(string value) => value.Equals("true", StringComparison.OrdinalIgnoreCase);
+
+    // What a rule file sets a key to above its first section; the last one counts.
+    private static string? Preamble(string file, string key)
     {
-        var global = Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase);
+        string? value = null;
         try
         {
             foreach (var raw in File.ReadLines(file))
@@ -177,12 +186,11 @@ public static partial class ProjectSuppressions
                 if (line.StartsWith('[')) break;
                 var equals = line.IndexOf('=', StringComparison.Ordinal);
                 if (equals < 0) continue;
-                if (line[..equals].Trim().Equals("is_global", StringComparison.OrdinalIgnoreCase))
-                    global = StripInlineComment(line[(equals + 1)..].Trim()).Equals("true", StringComparison.OrdinalIgnoreCase);
+                if (line[..equals].Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) value = StripInlineComment(line[(equals + 1)..].Trim());
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        return global;
+        return value;
     }
 
     // A comment after a value, preceded by a space or tab (`none # reason` or `none\t; reason`), is no part of it.
