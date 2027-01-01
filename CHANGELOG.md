@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.30.1
 
 * **`ref why` and `ref check` gave a notice for the reason.** Of a project that MSBuild can't evaluate they could say
   `Not read: Broken.csproj (MSBuild server unavailable: …)`, and not what is wrong with it. Since .NET 11 `dotnet` hands its work
