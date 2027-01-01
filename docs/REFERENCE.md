@@ -1104,8 +1104,8 @@ does not establish AOT compatibility.
 * **Types, constants and embedded files in `ref diff`:** `typeChanges` says of each type that isn't public or protected
   which base class and interfaces it has now, and whether it is new or gone (`type`), and of each constant that isn't
   either which value it has (`constant`): an enum that is only parsed or written as text is in no method body. The
-  public and protected ones stand in `apiChanges`. For a struct with sequential layout, public or not, it also says when
-  its fields are others or stand in another order (`struct`), which is what a native call sees. `resourceChanges` names
+  public and protected ones stand in `apiChanges`. For a struct with sequential, explicit or extended layout, public or
+  not, it also says when its fields are others or stand in another order (`struct`), which is what a native call sees. `resourceChanges` names
   each embedded file that is new, gone or has another content, with its size and the start of its SHA-256; with `--type`
   it is empty. Of a `.resources` file that both builds have it names the entries, such as a text of a `.resx` before and
   after, or the XAML of a window in `App.g.resources`. One whose entries ask for a reader of another assembly, as images

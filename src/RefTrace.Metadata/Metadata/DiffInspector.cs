@@ -247,7 +247,7 @@ public static class DiffInspector
                 .Where(field => field.Attributes.HasFlag(FieldAttributes.Literal) && !(MetadataOwners.IsVisible(reader, type) && IsVisible(field)))
                 .Select(field => ("constant", $"{Name(type)}.{reader.GetString(field.Name)}", ApiSurface.Constant(reader, field.GetDefaultValue()) ?? ""))),
             .. written.Select(type => (Handle: type, Definition: reader.GetTypeDefinition(type)))
-                .Where(type => (type.Definition.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.SequentialLayout)
+                .Where(type => (type.Definition.Attributes & TypeAttributes.LayoutMask) != TypeAttributes.AutoLayout)
                 .Select(type => ("struct", Name(type.Handle), Fields(type.Definition)))
         ];
 

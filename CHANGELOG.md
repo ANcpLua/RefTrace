@@ -18,6 +18,8 @@
   infrastructure there passed `--forbid`. Where the converter needs the class as well, the two namespaces are now a cycle.
 * **`ref diff` of two reference assemblies** lists what they declare and nothing about code they don't have. Between
   Microsoft.Build.Framework 18.0.2 and 18.13.1 it had 1,465 lines about unreachable methods.
+* **`ref diff`** also names a struct with `LayoutKind.Explicit` or `[ExtendedLayout]` when a private field of it has another
+  type. It could say "No differences found, only other bytes."
 
 ## 0.30.1
 
