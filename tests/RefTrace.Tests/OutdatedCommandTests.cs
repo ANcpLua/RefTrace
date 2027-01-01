@@ -340,6 +340,12 @@ public sealed class OutdatedCommandTests(TestContext context)
         var current = await RunAsync(machine);
         Assert.AreEqual(0, current.Exit);
         Assert.Contains("  1 package that MSTest.Sdk adds has a newer version (MSTest.TestAdapter). MSTest.Sdk 4.5.3 (global.json msbuild-sdks) sets their versions and has no newer release, so there is nothing to raise.\n", current.Output);
+
+        // Nobody knows that when the source doesn't answer.
+        machine.SearchProblems["mstest.sdk"] = ["Unable to load the service index for source https://api.nuget.org/v3/index.json."];
+        var unknown = await RunAsync(machine);
+        Assert.AreEqual(2, unknown.Exit);
+        Assert.Contains("MSTest.Sdk 4.5.3 (global.json msbuild-sdks) sets their versions, and it could not be looked up.\n", unknown.Output);
     }
 
     // What `dotnet list package`, `dotnet tool list` and `dotnet package search` printed on 2026-12-10 (SDK 11.0.101)

@@ -191,6 +191,7 @@ public static partial class OutdatedInspector
                 var raise = rows.Any(row => row.Kind == "msbuild-sdk" && string.Equals(row.Id, mstest.Id, StringComparison.OrdinalIgnoreCase));
                 notes.Add($"{folded.Length} package{(folded.Length == 1 ? "" : "s")} that MSTest.Sdk adds {(folded.Length == 1 ? "has a newer version" : "have newer versions")} ({names}). "
                     + (raise ? $"MSTest.Sdk {mstest.Version} sets their versions, so raise MSTest.Sdk ({mstest.Source}), not each package."
+                        : failedSearches.Values.Any(names => names.Contains(mstest.Id)) ? $"MSTest.Sdk {mstest.Version} ({mstest.Source}) sets their versions, and it could not be looked up."
                         : $"MSTest.Sdk {mstest.Version} ({mstest.Source}) sets their versions and has no newer release, so there is nothing to raise."));
             }
         }

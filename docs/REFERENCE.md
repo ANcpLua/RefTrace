@@ -727,7 +727,8 @@ same input as `warnings` and runs in the solution's folder.
   and `review` selected a newer prerelease for a stable version as well; `--prerelease` gives that back.
 * **MSTest.Sdk.** When `global.json` pins MSTest.Sdk, the outdated `MSTest.*` and `Microsoft.Testing.*` packages
   are left out of the rows and named in one line, because MSTest.Sdk sets their versions. The line says to
-  raise MSTest.Sdk when it has a newer version, and that there is nothing to raise when it has none.
+  raise MSTest.Sdk when it has a newer version, and that there is nothing to raise when it has none,
+  or that MSTest.Sdk could not be looked up.
 * **jb and Rider.** On macOS, Rider's version comes from `Rider.app` in `/Applications` or `~/Applications`.
   It is compared with the jb the repository pins and the jb installed globally (`dotnet tool list --global`).
   For a jb that is older, the report prints `dotnet tool update JetBrains.ReSharper.GlobalTools --version
