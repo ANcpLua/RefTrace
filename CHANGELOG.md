@@ -31,6 +31,7 @@
   changes the version of the package.
 * **`ref warnings -c Release` could answer from Debug:** jb keeps what a `NoWarn` left out, and one with a condition on the
   configuration didn't empty its cache. Now it does.
+* **`ref warnings` showed a naming warning as a suggestion** when the same line breaks a second naming rule that is only one.
 
 ## 0.30.1
 
