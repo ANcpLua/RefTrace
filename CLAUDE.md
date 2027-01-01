@@ -23,7 +23,8 @@ When a fact here changes, change it in both files.
   after `build` compiled Release with warnings-as-errors (`Directory.Build.props`) and `EnforceCodeStyleInBuild=true`
   (`ANcpLua.NET.Sdk`)), run from a copy in `artifacts/warnings-tool`, and `make purity` (the tool
   it just built runs `effects artifacts/bin/RefTrace.Model/release/RefTrace.Model.dll --pure` over the whole
-  assembly, and `git grep` finds no `"WD8901` in a tracked `*.cs` file). `ANcpLua.Ward` (installed by
+  assembly, and `git grep` finds no `"WD8901` in a tracked `*.cs` file) and `make layers` (the same tool finds no
+  two namespaces that need each other). `ANcpLua.Ward` (installed by
   `ANcpLua.NET.Sdk`) checks the `[Ward.FunctionalCore]` types already in the build. On this Mac run it as `heavy make check`: heavy steps
   take turns in two slots, and exit 75 means try again. A test run that makes no progress for five minutes
   names the tests still running and ends (`tests/RefTrace.Tests/testconfig.json`).

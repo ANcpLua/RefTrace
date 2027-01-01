@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Globalization;
 using RefTrace.Core;
+using RefTrace.Metadata;
 
 namespace RefTrace.Cli;
 
