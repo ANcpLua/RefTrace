@@ -76,7 +76,7 @@ public static partial class CliApplication
         foreach (var cycle in report.ConstructorCycles)
             lines.Add($"  ctor-cycle: {string.Join(" <-> ", cycle.Nodes)}");
         foreach (var dead in report.UnreachableMethods)
-            lines.Add($"  unreachable [{dead.Visibility}]: {dead.Signature}");
+            lines.Add($"  unreachable [{dead.Visibility}]: {dead.Signature}" + (dead.Location is { } at ? $" [{at.File}:{at.Line}]" : ""));
         foreach (var dec in report.Decorators)
             lines.Add($"  {dec.Kind}: {dec.Type} wraps {dec.ServiceType} via {dec.FieldName} (delegates: {string.Join(", ", dec.DelegatedMethods)})");
         foreach (var gate in report.Gates)

@@ -150,6 +150,9 @@ public static class ShapesInspector
         var generatedAccessors = new HashSet<MethodId>();
         var registrationEntries = new List<DiRegistrationEntry>();
         var createdByFramework = new HashSet<(string Assembly, string Type)>();
+        var implicitConstructors = new HashSet<MethodId>();
+        var bodies = new Dictionary<MethodId, (string AssemblyPath, MethodDefinitionHandle Body)>();
+        using var locations = new SourceLocations();
         var gates = new List<GateCallSite>();
         var delegatedCallsByType = new Dictionary<(string Assembly, string Type), Dictionary<(string Assembly, string Type), HashSet<string>>>();
         var typesScanned = 0;
@@ -177,6 +180,7 @@ public static class ShapesInspector
                 var ca = reader.GetCustomAttribute(caHandle);
                 if (CallGraphBuilder.TryResolveMethodId(reader, names, callGraphSig, ca.Constructor, out var ctorId))
                     attributeConstructors.Add(ctorId);
+                createdByFramework.UnionWith(TypesNamedBy(ca, sigTypes));
             }
 
             foreach (var typeHandle in reader.TypeDefinitions)
@@ -274,6 +278,15 @@ public static class ShapesInspector
                     graphBuilder.RecordMethodBody(reader, names, callGraphSig, stateMachines, handleToMethodId,
                         rawName, methodHandle, rawMethodName, operations);
 
+                    var id = handleToMethodId[methodHandle];
+                    if (rawMethodName == ".ctor" && id.ParameterSignature.Length == 0 && IsImplicitConstructor(reader, names, typeDef, method, operations))
+                        implicitConstructors.Add(id);
+                    // The lines of an async method or an iterator stand at the MoveNext of its state machine.
+                    if (rawMethodName == "MoveNext" && stateMachines.TryGetValue(rawName, out var machine))
+                        bodies[handleToMethodId[machine.Handle]] = (sourcePath, methodHandle);
+                    else
+                        bodies.TryAdd(id, (sourcePath, methodHandle));
+
                     var isDeclaredInstanceMethod = isDeclared && !method.Attributes.HasFlag(MethodAttributes.Static);
                     ScanMethodBody(reader, names, sigTypes, body, operations, names.AssemblyName, ownerType,
                         rawMethodName, isDeclaredInstanceMethod, callerLocation, callerToken,
@@ -288,7 +301,8 @@ public static class ShapesInspector
 
         // 1. Reachability & Unreachable private/internal methods.
         var unreachable = ComputeUnreachable(graph, typeInfosByKey, explicitOverrides,
-            attributeConstructors, generatedTypes, generatedAccessors, registrationEntries, createdByFramework, entryPatterns, typeFilter);
+            attributeConstructors, generatedTypes, generatedAccessors, implicitConstructors, registrationEntries, createdByFramework, entryPatterns, typeFilter,
+            id => bodies.TryGetValue(id, out var at) ? locations.Find(at.AssemblyPath, at.Body, 0) : null);
 
         // 2. DI Captive Dependencies & Constructor Cycles.
         var (captive, ctorCycles) = AnalyzeDiWiring(typeInfosByKey, registrationEntries, typeFilter);
@@ -927,10 +941,12 @@ public static class ShapesInspector
         HashSet<MethodId> attributeConstructors,
         HashSet<(string Assembly, string Type)> generatedTypes,
         HashSet<MethodId> generatedAccessors,
+        HashSet<MethodId> implicitConstructors,
         IReadOnlyList<DiRegistrationEntry> registrations,
         HashSet<(string Assembly, string Type)> createdByFramework,
         IReadOnlyList<string> entryPatterns,
-        string? typeFilter)
+        string? typeFilter,
+        Func<MethodId, SourceLocation?> locate)
     {
         var reachable = new HashSet<MethodId>();
         var reachableTypes = new HashSet<(string Assembly, string Type)>();
@@ -1050,13 +1066,19 @@ public static class ShapesInspector
         foreach (var (declared, body) in explicitOverrides)
             AddOverride(declared.Assembly, declared.Type, declared.Name, declared.ParameterSignature, body);
 
-        while (queue.Count > 0)
+        var used = new HashSet<(string Assembly, string Type)>();
+        while (queue.Count > 0 || EnqueueConstructorsNobodyCalls())
         {
             var currentId = queue.Dequeue();
             if (!graph.Methods.TryGetValue(currentId, out var node)) continue;
 
             foreach (var callee in node.Callees)
+            {
                 Enqueue(callee);
+                if (callee.Name != ".ctor" && (callee.Assembly, callee.Type) != (currentId.Assembly, currentId.Type)
+                    && graph.Methods.TryGetValue(callee, out var target) && !target.Attributes.HasFlag(MethodAttributes.Static))
+                    used.Add((callee.Assembly, callee.Type));
+            }
 
             if (overridesByBaseMethod.TryGetValue((currentId.Assembly, currentId.Type, currentId.Name, currentId.ParameterSignature), out var impls))
             {
@@ -1073,11 +1095,26 @@ public static class ShapesInspector
             }
         }
 
+        // The code uses an instance, and no constructor that it can reach made one. Then JSON, Entity Framework or other
+        // reflection did, with one of these.
+        bool EnqueueConstructorsNobodyCalls()
+        {
+            foreach (var type in used)
+            {
+                var constructors = methodsByType[type].Where(static m => m.Id.Name == ".ctor").Select(static m => m.Id).ToArray();
+                if (!constructors.Any(reachable.Contains)) Array.ForEach(constructors, Enqueue);
+            }
+            used.Clear();
+            return queue.Count > 0;
+        }
+
         var results = new List<UnreachableMethod>();
         foreach (var node in graph.Methods.Values
             .Where(m => !m.IsCompilerGenerated && m.HasBody && !reachable.Contains(m.Id))
             .Where(m => !generatedTypes.Contains((m.Id.Assembly, m.Id.Type))
                 && !generatedAccessors.Contains(m.Id)
+                // Nobody wrote it, so it says something only where nobody uses the class.
+                && !(implicitConstructors.Contains(m.Id) && reachableTypes.Contains((m.Id.Assembly, m.Id.Type)))
                 && !m.CustomAttributes.Contains("System.Runtime.CompilerServices.CompilerGeneratedAttribute")
                 && !m.CustomAttributes.Contains("System.CodeDom.Compiler.GeneratedCodeAttribute"))
             .Where(m => m.Id.Name is not (".cctor" or "Finalize" or "<Clone>$"))
@@ -1100,7 +1137,7 @@ public static class ShapesInspector
                 MethodAttributes.Public => "public-in-nonpublic-type",
                 _ => "non-public"
             };
-            results.Add(new(node.Id.Assembly, node.Id.Type, node.Id.Name, node.Id.FullDisplayName, node.Token, visibility));
+            results.Add(new(node.Id.Assembly, node.Id.Type, node.Id.Name, node.Id.FullDisplayName, node.Token, visibility) { Location = locate(node.Id) });
         }
 
         return results;
@@ -1509,6 +1546,36 @@ public static class ShapesInspector
         return false;
     }
 
+    // The constructor of a class that has none is public, or protected in an abstract class. It sets the fields and calls
+    // the base's constructor, and nothing comes after that.
+    private static bool IsImplicitConstructor(MetadataReader reader, MetadataNames names, TypeDefinition type, MethodDefinition constructor, IReadOnlyList<IlOperation> operations)
+        => (constructor.Attributes & MethodAttributes.MemberAccessMask) == (type.Attributes.HasFlag(TypeAttributes.Abstract) ? MethodAttributes.Family : MethodAttributes.Public)
+           && operations.Where(static o => o.Code != ILOpCode.Nop).ToArray() is [.., { Code: ILOpCode.Call } last, { Code: ILOpCode.Ret }]
+           && names.Method(MetadataTokens.EntityHandle(last.Operand)).Member == ".ctor"
+           && type.GetMethods().Select(reader.GetMethodDefinition).Count(m => reader.StringComparer.Equals(m.Name, ".ctor") && !HasGeneratedAttribute(reader, names, m.GetCustomAttributes())) == 1;
+
+    // Whoever reads the attribute creates the type: [assembly: RazorCompiledItem(typeof(Page), …)], [JsonConverter(typeof(Converter))].
+    private static (string Assembly, string Type)[] TypesNamedBy(CustomAttribute attribute, TypeArgSignatureProvider types)
+    {
+        try
+        {
+            var value = attribute.DecodeValue(types);
+            return [.. value.FixedArguments.Select(static a => a.Value).Concat(value.NamedArguments.Select(static a => a.Value)).SelectMany(TypesIn)];
+        }
+        catch (BadImageFormatException)
+        {
+            // The size of an enum is a guess (int), and a wrong one ends here.
+            return [];
+        }
+    }
+
+    private static IEnumerable<(string Assembly, string Type)> TypesIn(object? argument) => argument switch
+    {
+        DecodedType type => [(type.Assembly, type.Name)],
+        ImmutableArray<CustomAttributeTypedArgument<DecodedType>> items => items.SelectMany(static item => TypesIn(item.Value)),
+        _ => []
+    };
+
     private static void CollectGeneratedAccessors(
         MetadataReader reader,
         MetadataNames names,
@@ -1562,7 +1629,7 @@ public static class ShapesInspector
         string? ElementName,
         bool IsVoid);
 
-    private sealed class TypeArgSignatureProvider(MetadataNames names) : ISignatureTypeProvider<DecodedType, object?>
+    private sealed class TypeArgSignatureProvider(MetadataNames names) : ISignatureTypeProvider<DecodedType, object?>, ICustomAttributeTypeProvider<DecodedType>
     {
         private static readonly HashSet<string> CollectionWrappers = new(StringComparer.Ordinal)
         {
@@ -1610,5 +1677,17 @@ public static class ShapesInspector
             => new(elementType.Assembly, elementType.Name + "*", null, null, false);
         public DecodedType GetPrimitiveType(PrimitiveTypeCode typeCode)
             => new("", typeCode.ToString(), null, null, typeCode == PrimitiveTypeCode.Void);
+
+        public DecodedType GetSystemType() => new("", "System.Type", null, null, false);
+        public bool IsSystemType(DecodedType type) => type.Name == "System.Type";
+        public PrimitiveTypeCode GetUnderlyingEnumType(DecodedType type) => PrimitiveTypeCode.Int32;
+
+        // Page, Pages+Index, Page`1[[Model, Shop]] or, from another assembly, Page, Shop.Pages, Version=1.0.0.0
+        public DecodedType GetTypeFromSerializedName(string name)
+        {
+            var end = name.AsSpan().IndexOfAny('[', ',');
+            var assembly = name[(name.LastIndexOf(']') + 1)..].Split(',');
+            return new(assembly.Length > 1 ? assembly[1].Trim() : names.AssemblyName, end < 0 ? name : name[..end], null, null, false);
+        }
     }
 }

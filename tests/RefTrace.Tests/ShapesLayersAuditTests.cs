@@ -1,10 +1,15 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using System.Text.Json;
+using RefTrace.AuditFixtures.Shapes;
 using RefTrace.Core;
 using RefTrace.Metadata;
+
+[assembly: NamesAType(typeof(NamedPage), "mvc.1.0.razor-page")]
 
 namespace RefTrace.Tests
 {
@@ -211,6 +216,68 @@ namespace RefTrace.Tests
             var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Framework*");
 
             Assert.AreSequenceEqual(["RefTrace.AuditFixtures.Shapes.FrameworkForgotten.InvokeAsync"], report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}"));
+        }
+
+        [TestMethod]
+        public void Shapes_ATypeThatAnAttributeNames_IsCreatedByWhoeverReadsTheAttribute()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Named*");
+
+            Assert.AreSequenceEqual(["RefTrace.AuditFixtures.Shapes.NamedPage.Forgotten"], report.UnreachableMethods.Select(m => $"{m.Type}.{m.Method}"));
+        }
+
+        [TestMethod]
+        public void Shapes_AConstructorThatNobodyWrote_IsAFindingOnlyWhereNobodyUsesTheClass()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Written*");
+
+            Assert.AreSequenceEqual(
+                [
+                    "RefTrace.AuditFixtures.Shapes.WrittenForNobody..ctor()",
+                    "RefTrace.AuditFixtures.Shapes.WrittenInternal..ctor()",
+                    "RefTrace.AuditFixtures.Shapes.WrittenOverload..ctor()",
+                    "RefTrace.AuditFixtures.Shapes.WrittenPrivate..ctor()",
+                    "RefTrace.AuditFixtures.Shapes.WrittenTwice..ctor()",
+                    "RefTrace.AuditFixtures.Shapes.WrittenWork..ctor()"
+                ],
+                report.UnreachableMethods.Select(m => m.Signature));
+        }
+
+        [TestMethod]
+        public void Shapes_AnInstanceThatNoConstructorInSightMade_ComesFromReflection()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Answer*");
+
+            Assert.AreSequenceEqual(
+                [
+                    "RefTrace.AuditFixtures.Shapes.AnswerNobodyReads..ctor(Int32)",
+                    "RefTrace.AuditFixtures.Shapes.AnswerOnlyStatic..ctor(Int32)",
+                    "RefTrace.AuditFixtures.Shapes.AnswerWrittenHere..ctor(String)"
+                ],
+                report.UnreachableMethods.Select(m => m.Signature));
+        }
+
+        [TestMethod]
+        public void Shapes_AStaticField_RunsTheStaticConstructorOfItsClass()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Single*");
+
+            Assert.AreSequenceEqual(
+                [
+                    "RefTrace.AuditFixtures.Shapes.SingleForgotten..ctor()",
+                    "RefTrace.AuditFixtures.Shapes.SingleForgotten.Create()"
+                ],
+                report.UnreachableMethods.Select(m => m.Signature));
+        }
+
+        [TestMethod]
+        public void Shapes_AnUnreachableMethod_SaysWhereItStands()
+        {
+            var method = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.NamedPage")
+                .UnreachableMethods.Single(m => m.Method == "Forgotten");
+
+            Assert.IsNotNull(method.Location);
+            Assert.Contains("int Forgotten()", File.ReadLines(method.Location.File).ElementAt(method.Location.Line - 1));
         }
 
         [TestMethod]
@@ -715,6 +782,186 @@ namespace RefTrace.AuditFixtures.Shapes
     internal sealed class FrameworkForgotten(string name)
     {
         public Task InvokeAsync() => Task.FromResult(name);
+    }
+
+    // Razor compiles a view to an internal class and names it in [assembly: RazorCompiledItem(typeof(Page), …)]. ASP.NET Core
+    // reads that, creates the page and runs it, and no IL calls Model, which Razor writes into every page.
+    [AttributeUsage(AttributeTargets.All, AllowMultiple = true)]
+    public sealed class NamesATypeAttribute(Type type, string kind) : Attribute
+    {
+        public Type Type { get; } = type;
+
+        public string Kind { get; } = kind;
+    }
+
+    internal abstract class RunBase
+    {
+        public abstract int Run();
+    }
+
+    internal sealed class NamedPage : RunBase
+    {
+        private readonly string _kind = "page";
+
+        public string Model => Upper(_kind);
+
+        public override int Run() => Written();
+
+        internal static int Written() => 1;
+
+        internal static string Upper(string kind) => kind.ToUpperInvariant();
+
+        internal static int Forgotten() => 2;
+    }
+
+    internal sealed class NamedConverter : RunBase
+    {
+        public override int Run() => Read();
+
+        internal static int Read() => 3;
+    }
+
+    public static class NamedConverterHost
+    {
+        [NamesAType(typeof(NamedConverter), "converter")]
+        public static int Value { get; set; }
+    }
+
+    internal sealed class WrittenNowhere
+    {
+        public static int Live() => 1;
+    }
+
+    internal sealed class WrittenField
+    {
+        private readonly List<int> _items = [1, 2, 3];
+
+        public static int Live() => 2;
+
+        public override string ToString() => string.Join(',', _items);
+    }
+
+    internal sealed class WrittenForNobody : IComparer<int>
+    {
+        public int Compare(int x, int y) => y - x;
+    }
+
+    internal abstract class WrittenBase
+    {
+        public static int Live() => 3;
+    }
+
+    internal sealed class WrittenPrivate
+    {
+        private WrittenPrivate()
+        {
+        }
+
+        public static int Live() => 4;
+    }
+
+    internal sealed class WrittenInternal
+    {
+        internal WrittenInternal()
+        {
+        }
+
+        public static int Live() => 5;
+    }
+
+    internal sealed class WrittenWork
+    {
+        public WrittenWork() => Live();
+
+        public static int Live() => 6;
+    }
+
+    internal sealed class WrittenOverload(int value)
+    {
+        public WrittenOverload() : this(0)
+        {
+        }
+
+        public int Value { get; } = value;
+    }
+
+    internal sealed class WrittenTwice
+    {
+        public WrittenTwice()
+        {
+        }
+
+        public WrittenTwice(int value) => Value = value;
+
+        public int Value { get; }
+    }
+
+    public static class WrittenHost
+    {
+        public static int Use() => WrittenNowhere.Live() + WrittenField.Live() + WrittenBase.Live() + WrittenPrivate.Live()
+            + WrittenInternal.Live() + WrittenWork.Live() + new WrittenOverload(7).Value + new WrittenTwice(8).Value;
+    }
+
+    internal sealed class SingleComparer : IComparer<int>
+    {
+        public static readonly SingleComparer Instance = Create();
+
+        public int Compare(int x, int y) => y - x;
+
+        internal static SingleComparer Create() => new();
+    }
+
+    internal sealed class SingleForgotten : IComparer<int>
+    {
+        public static readonly SingleForgotten Instance = Create();
+
+        public int Compare(int x, int y) => x - y;
+
+        internal static SingleForgotten Create() => new();
+    }
+
+    public static class SingleHost
+    {
+        public static void Use(List<int> items) => items.Sort(SingleComparer.Instance);
+    }
+
+    // JSON, Entity Framework and Dapper create these, and the code only reads them.
+    internal sealed record AnswerFromOutside(string Text, AnswerPart Part);
+
+    internal sealed class AnswerPart(int count)
+    {
+        public int Count { get; } = Positive(count);
+
+        internal static int Positive(int count) => Math.Max(0, count);
+    }
+
+    internal sealed class AnswerWrittenHere
+    {
+        public AnswerWrittenHere(int count) => Count = count;
+
+        public AnswerWrittenHere(string count) => Count = count.Length;
+
+        public int Count { get; }
+    }
+
+    internal sealed class AnswerNobodyReads(int count)
+    {
+        public override string ToString() => count.ToString(CultureInfo.InvariantCulture);
+    }
+
+    // Its ToString calls Text on itself, and that is no instance that somebody has.
+    internal sealed class AnswerOnlyStatic(int count)
+    {
+        public static int Live() => 1;
+
+        public override string ToString() => Text();
+
+        internal string Text() => count.ToString(CultureInfo.InvariantCulture);
+    }
+
+    public static class AnswerHost
+    {
+        public static int Use(string json) => AnswerOnlyStatic.Live() + JsonSerializer.Deserialize<AnswerFromOutside>(json)!.Part.Count + new AnswerWrittenHere(1).Count;
     }
 
     public static class FrameworkBootstrapper

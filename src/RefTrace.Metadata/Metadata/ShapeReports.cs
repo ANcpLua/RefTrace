@@ -6,7 +6,11 @@ public sealed record UnreachableMethod(
     string Method,
     string Signature,
     string Token,
-    string Visibility);
+    string Visibility)
+{
+    // From the portable PDB, when there is one.
+    public SourceLocation? Location { get; init; }
+}
 
 public sealed record DiRegistration(
     string Caller,
