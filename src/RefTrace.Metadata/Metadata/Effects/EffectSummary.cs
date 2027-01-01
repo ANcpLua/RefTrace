@@ -75,9 +75,10 @@ internal sealed class OwnerPaths
         => _statics.TryGetValue((field.Assembly, field.Key), out var known) ? known
             : _statics[(field.Assembly, field.Key)] = new() { Id = _next++, Root = null, Static = field, Type = field.Type };
 
-    public OwnerPath Field(OwnerPath parent, string field, EffectType? type)
+    // Returns null beyond MaxDepth so deep reads become unknown instead of collapsing sibling fields onto parent.
+    public OwnerPath? Field(OwnerPath parent, string field, EffectType? type)
     {
-        if (parent.Depth >= OwnerPath.MaxDepth) return parent;
+        if (parent.Depth >= OwnerPath.MaxDepth) return null;
         var key = (parent.Id, field, type?.Display ?? "");
         return _fields.TryGetValue(key, out var known) ? known
             : _fields[key] = new() { Id = _next++, Parent = parent, Root = parent.Origin, Field = field, Type = type, Depth = parent.Depth + 1 };

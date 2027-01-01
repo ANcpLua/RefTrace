@@ -103,7 +103,8 @@ internal sealed partial class MethodEffects
                 if (node.IsAddress && field != EffectFields.Target)
                     foreach (var id in node[EffectFields.Target]) result = NodeSets.Union(result, LoadOne(_nodes[id], field, type, depth + 1));
                 var held = type ?? (field == EffectFields.Contents ? ExternalCalls.ElementOf(node.Type) : null);
-                if (!node.StartsEmpty && held is not { IsImmutableLeaf: true }) result = NodeSets.Add(result, Owned(_paths.Field(node.Path!, field, held)).Id);
+                if (!node.StartsEmpty && held is not { IsImmutableLeaf: true })
+                    result = NodeSets.Add(result, _paths.Field(node.Path!, field, held) is { } next ? Owned(next).Id : Unknown.Id);
                 break;
             default:
                 result = node[field];

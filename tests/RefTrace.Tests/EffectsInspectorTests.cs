@@ -598,6 +598,16 @@ namespace RefTrace.Tests
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return output.ToArray();
         }
+
+        [TestMethod]
+        public void Read_MaxDepthFieldAccess_DoesNotCollapseSiblingFieldsOntoParent()
+        {
+            var report = EffectsInspector.Read(
+                [TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.Depth3Caller"], Forbidden = ["mutable-static"] });
+
+            Assert.IsTrue(report.Passed, string.Join("; ", report.Methods.SelectMany(m => m.Findings).Select(f => f.Evidence.Reason)));
+        }
     }
 }
 
@@ -752,5 +762,26 @@ namespace RefTrace.EffectFixtures
     {
         public static string CallInt(DualHandler handler) => ((IDualHandler<int>)handler).Handle(1);
         public static string CallString(DualHandler handler) => ((IDualHandler<string>)handler).Handle("x");
+    }
+
+    public sealed class Depth3Node
+    {
+        private static readonly Action DefaultHandler = static () => { };
+        public Depth3Node Next { get; } = null!;
+        public Depth3Node Left { get; } = null!;
+        public Depth3Node Right { get; } = null!;
+        public object? Item { get; set; }
+
+        public object? StoreLeftReturnRight()
+        {
+            Left.Item = DefaultHandler;
+            return Right.Item;
+        }
+    }
+
+    public static class Depth3Caller
+    {
+        public static void DisposeFromDepth3(Depth3Node root)
+            => ((IDisposable)root.Next.Next.Next.StoreLeftReturnRight()!).Dispose();
     }
 }
