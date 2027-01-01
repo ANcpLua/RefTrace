@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.30.0
+
+`ref shapes` no longer calls code dead that runs, and `ref layers` draws the namespaces as a picture.
 
 * **`ref shapes` called code dead that runs**, above all in Razor Pages and MVC apps. Of 22 unreachable methods in a small one
   3 are left, the 3 that nothing calls:
