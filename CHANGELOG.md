@@ -1,31 +1,73 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
 
-* **A name that matches nothing is an error (exit 2) and no clean answer:** `effects`, `shapes`, `assembly`, `api` and
-  `diff` with `--type`, `effects --method`, and in `layers` `--namespace` and the left side of `--forbid`. Until now only
-  `effects --pure` and `effects --forbid` said so. `--type` also takes a type's own name, without `*` or `?`: `Scaffold` for
-  `Ward.Cli.Scaffold`, `List` for ``List`1``. `effects --method` also takes the name behind its full type.
-* **`ref layers --forbid 'Domain=>Infrastructure'` covers the namespaces below both sides**, as it did with `.*` behind
-  them. A gate that passed can fail now, and rightly so. Violations and cycles stand before the dependencies, and the
-  dependencies between the scanned namespaces before those on code outside the scan.
-* **`ref api --since` and `ref diff`:** a type that the newer assembly forwards to another one is `moved` (with `movedTo`)
-  and no longer `removed`: `Azure.Identity` 1.21 seemed to have lost all its 55 types. The text of `ref api --since` lists
-  what can break a caller first, and says how many members are gone.
-* **`ref reflection` counts the calls in types with `[GeneratedCode]` and lists the others**; the JSON keeps them, with
-  `isGenerated`. An assembly with a `JsonSerializerContext` had hundreds of rows, and `--fail-on-findings` could not pass.
-* **`ref effects` says which projects of the same build it did not read**, because what they do is missing in the answer,
-  a `PASS` included. Without a gate or `--since` the numbers stand first: how many methods are pure, and what the others touch.
-* **`ref shapes`:** the public methods of a type handed to `UseMiddleware<T>`, `AddHostedService<T>`, `MapGrpcService<T>`,
-  `AddHttpClient<T>`, `Configure<T>` and a dozen more are called by the framework, so they are not unreachable. Hosted services take part in the check for captive dependencies. A constructor that takes its own type, as
-  a copy constructor or a linked list does, is a cycle only when the container creates that type. One sentence says whose calls
-  the unreachable methods can still have.
-* **`ref assembly --type` shows the base class, the interfaces and the constraints** of a type.
-* **`effects`, `shapes`, `layers` and `reflection` refuse a reference assembly**: it has no code, so they found nothing.
-* **`ref outdated`:** falls back to one `dotnet package search --exact-match --prerelease` lookup when `dotnet list package --outdated` returns a non-version answer (such as `"Not found at the sources"`) for a prerelease package without `--prerelease`, and groups remaining unresolvable package answers per package, version, and answer into one `not checked:` line across the projects that hit them.
-* **`ref unused`:** makes all `transitive-bloat` findings (`telemetry`, `fakes`, `os-specific`, `older-tfm`) advisory (`fails: false`) so clean solutions pass without false gate failures (pointing to `ref check --forbid-package` when a team wants to forbid a package), recommends `<PrunePackageReference Include="Microsoft.Testing.Extensions.Telemetry" ... />` only for `Microsoft.Testing.Extensions.Telemetry`, collapses advisory transitive bloat to one summary line in default text (`--json` keeps all rows and `whyPath`), and detects sibling `Debug`/`Release` outputs in both directions and in `<UseArtifactsOutput>true</UseArtifactsOutput>` multi-TFM folders (`debug_<tfm>` / `release_<tfm>`) for `build-required` hints.
-* **`ref warnings --files` and `ref cleanup`:** resolve relative file paths against the current directory first and fall back to the solution folder, and reject directories with `invalid-argument` (`is a directory, not a file`) instead of `file-not-found`.
-* **`ref warnings` and `ref suppressions`:** show SDK roll-forward directly in the `dotnet build` header line as `SDK <selected> (<global.json> pins <pinned>)` instead of contradicting `pinned by <global.json>` with a duplicate note, and include `pinnedSdkVersion` in `ref suppressions --json`.
+The commands answer in the folder you stand in, say less, and call nothing clean that they didn't look at.
+
+* **A gate that was green can turn red, and rightly so:**
+  * A name that matches nothing is an error (exit 2) and no clean answer: `--type` in `effects`, `shapes`, `assembly`, `api`
+    and `diff`, `effects --method`, and in `layers` `--namespace` and the left side of `--forbid`.
+  * `ref layers --forbid 'Domain=>Infrastructure'` covers the namespaces below both sides, as it did with `.*` behind them,
+    and `--namespace Shop` the ones below `Shop`.
+  * `ref check` reads every project of the solution or directory, every framework and every runtime identifier, and a
+    project that it can't read ends it with exit 2. `--forbid-project` also finds a project by its path and by its file,
+    `Orders` or `Orders.csproj`. A `--forbid-package` that no package ID can match is refused, because it always passed:
+    `A,B`, `ID@version`, or `--json` where the variable in `--forbid-package $RULE --json` was empty.
+  * `ref shapes` counts a hosted service as a singleton, a context of `AddDbContext<T>` as scoped and a client of
+    `AddHttpClient<T>` as transient, so a singleton that takes one is a captive dependency.
+  * `effects`, `shapes`, `layers`, `reflection` and `aot inspect` refuse a reference assembly, which has no code to read.
+  * A project that a `.sln` lists and that doesn't exist is an error in `warnings` and `unused`, as in a `.slnx`.
+  * `ref outdated` said "nothing is outdated" of projects with a `packages.config`, which it doesn't read. Now it names them
+    and ends with exit 2.
+* **A gate that was red without a reason passes:**
+  * `ref unused` only advises on the packages that others bring along (`transitive-bloat`), in one line; `--json` has them
+    all. To forbid one, use `ref check --forbid-package`.
+  * `ref reflection` counts the calls in types with `[GeneratedCode]` and lists the others. An assembly with a
+    `JsonSerializerContext` had hundreds of rows, and `--fail-on-findings` could not pass. `--json` keeps them, with
+    `isGenerated`.
+  * `ref shapes` knows that the framework calls the public methods of a type handed to `UseMiddleware<T>`,
+    `AddHostedService<T>`, `MapGrpcService<T>`, `Configure<T>` and others. A constructor that takes its own type is a cycle
+    only when the container creates that type.
+* **`ref why` in the root of a repository** asks every project, and no longer wants you to choose one. It shows the path in
+  each project that has the package and names the others (`Not in:`, `Not restored:`) and the other direct dependencies that
+  lead to it (`Also through:`). For part of a name it says `Nothing is called Swashbuckle. Similar: Swashbuckle.AspNetCore`,
+  and so does `ref packages --package`. A passed `check` says what it looked at: `none of 214 packages in 4 projects of
+  Shop.slnx matches Newtonsoft.Json`. A directory with one solution means that solution.
+* **A classic `.sln`** works in `why`, `packages`, `assets`, `check` and `review` too. A project with a `packages.config` is
+  called one and no longer sent to `dotnet restore`, which has nothing to do there.
+* **`ref diff <package> <old version> [<new version>]`** downloads both versions and says what changed, such as
+  `ref diff Serilog 4.3.0 4.4.2`. Without the new version it takes the newest listed stable one. Two version directories of
+  `~/.nuget/packages` are compared as packages.
+* **`ref diff` is shorter:** it names an effect only for a method that changed itself and counts the others
+  (Microsoft.OpenApi 3.11.0 to 3.11.1: 99 lines instead of 556). An assembly with the same changes as one above says so in a
+  line. Of two directories the part of git leaves out the compared assemblies and only counts the
+  symbols and documentation beside them, so two builds of the same source end with "No differences found, only other bytes."
+* **`ref diff` and `ref api --since`:** a type that the newer assembly forwards to another one is `moved` (with `movedTo`) and
+  not `removed`: `Azure.Identity` 1.21 seemed to have lost all its 55 types. `ref api --since` lists what can break a caller
+  first and says how many members are gone.
+* **`--type` also takes a type's own name,** without `*` or `?`: `Scaffold` for `Ward.Cli.Scaffold`, `List` for ``List`1``.
+  `effects --method` also takes the name behind its full type. `ref assembly --type` shows the base class, the interfaces and
+  the constraints.
+* **`ref effects`** says which projects of the same build it did not read, because what they do is missing in the answer, a
+  `PASS` included. Without a gate or `--since` it begins with how many methods are pure and what the others touch.
+  `ref layers` begins with violations and cycles.
+* **`ref help`** goes by questions: each command stands with the question it answers.
+* **`ref aot publish`** names the reason of a failure. The lines of the Native AOT compiler were dropped, and "failed" with one
+  `MSB3073` was left. Where no error has a code, as from the linker, the end of the log follows. `--rid` defaults to this
+  machine, and `-r` and `-o` are short for `--rid` and `--output`.
+* **`ref runtime`** puts each assembly under the directory it came from, because two `Newtonsoft.Json` looked the same.
+  **`ref processes`** names the app behind `dotnet`, as in `dotnet Shop`. **`ref sdk`** says which `global.json` decided, and
+  when dotnet can't use it: one comma too many, and dotnet ignores the file without a word.
+* **`ref outdated`** looks a prerelease package up once more when `dotnet list package` answers with no version, such as "Not
+  found at the sources". What stays without an answer is one line for each package, version and answer.
+* **`ref warnings --files` and `ref cleanup`** take paths from the current directory first and then from the folder of the
+  solution. The header of `warnings` and `suppressions` says when another SDK runs than `global.json` pins.
+* **Output into a pipe or a file** was broken at 110 characters, in the middle of names and paths, so `grep` missed them. Now
+  each name, path and table row stays on one line, without escape codes. A directory in place of a DLL is called one; it was
+  "access-denied".
+* **For scripts:** `ref runtime --plain` has another text, and `--modules` changes nothing any more. `ref aot publish` sums up
+  the warnings of a package in one line (`IL2104`, `IL3053`), in `--json` too. `packages`, `assets` and `why` no longer end
+  with `ambiguous-target` because of a runtime identifier, and `projectPath` of a referenced project is its full path.
 
 ## 0.28.0
 

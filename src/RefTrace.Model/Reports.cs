@@ -24,14 +24,26 @@ public sealed record DependencyGraph(
 }
 
 [Ward.FunctionalCore]
-public sealed record DependencyTrace(string Dependency, bool Found, EquatableArray<DependencyNode> Path);
+public sealed record DependencyTrace(string Dependency, bool Found, EquatableArray<DependencyNode> Path)
+{
+    // The direct dependencies that lead to it besides the one on Path.
+    public EquatableArray<string> AlsoThrough { get; init; } = [];
+}
 
 [Ward.FunctionalCore]
-public sealed record PolicyViolation(string Pattern, DependencyNode Dependency, EquatableArray<DependencyNode> Path);
+public sealed record PolicyViolation(string Pattern, DependencyNode Dependency, EquatableArray<DependencyNode> Path)
+{
+    // The frameworks and runtime identifiers that have it, when more than one target was read.
+    public string? Target { get; init; }
+}
 
 [Ward.FunctionalCore]
 public sealed record PolicyReport(string SourcePath, string Target, bool Passed,
-    EquatableArray<PolicyViolation> Violations, EquatableArray<string> UnresolvedDependencies);
+    EquatableArray<PolicyViolation> Violations, EquatableArray<string> UnresolvedDependencies)
+{
+    // What a passed check held its rules against. Without it, a check that saw nothing reads like any other pass.
+    public string? Summary { get; init; }
+}
 
 [Ward.FunctionalCore]
 public sealed record PublishAgeSetting(string Source, string? SourceName, int MinimumHours,

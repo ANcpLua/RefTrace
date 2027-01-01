@@ -899,7 +899,7 @@ public sealed class WarningsCommandTests(TestContext context)
         engines.Write("global.json", """
             {
               // the SDK accepts comments
-              "sdk": { "version": "11.0.100", "rollForward": "latestPatch" },
+              "sdk": { "version": "11.0.100", "rollForward": "latestPatch" }
             }
             """);
         engines.BuildOutput = _ => Located(engines, "src/App/A.cs", 5, Unused);
@@ -1309,7 +1309,7 @@ public sealed class WarningsCommandTests(TestContext context)
         Assert.Contains("<hash> is the first 16 hex digits of the SHA-256 of the solution file's full path", text);
         // The overview keeps one line per command.
         var overview = (await Fixtures.RunCliAsync(context, "help")).Output;
-        Assert.Contains("warnings [<solution>]       List the warnings and errors of the build and of Rider, each with the engine that reports it.\n", overview.ReplaceLineEndings("\n"));
+        Assert.Contains("  Which warnings do the build and Rider report?\n", overview.ReplaceLineEndings("\n"));
         Assert.DoesNotContain("REFTRACE_CACHE", overview);
     }
 

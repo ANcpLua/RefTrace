@@ -213,7 +213,7 @@ public static class EffectsInspector
         {
             foreach (var file in files.Values)
             {
-                opened.Add((File.OpenRead(file), file));
+                opened.Add((PeMetadata.Open(file), file));
                 PeMetadata.RequireCode(opened[^1].Stream, file);
             }
             // An assembly without an old build is read as it is now: without it every call into it would seem to have

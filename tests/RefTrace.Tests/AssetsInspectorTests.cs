@@ -17,7 +17,7 @@ public sealed class AssetsInspectorTests
         Assert.HasCount(3, graph.Edges);
         var project = graph.Nodes.Single(n => n.Id == "App.Core");
         Assert.AreEqual("project", project.Kind);
-        Assert.AreEqual("../App.Core/App.Core.csproj", project.ProjectPath);
+        Assert.AreEqual(Path.GetFullPath("../App.Core/App.Core.csproj", Path.GetDirectoryName(Path.GetFullPath(graph.ProjectPath))!), project.ProjectPath);
         var alpha = graph.Nodes.Single(n => n.Id == "Alpha");
         Assert.AreEqual("2.0.0", alpha.Version);
         CollectionAssert.AreEqual(new[] { "ref/net10.0/Alpha.dll" }, alpha.CompileAssets.ToArray());
@@ -63,10 +63,10 @@ public sealed class AssetsInspectorTests
     }
 
     [TestMethod]
-    public void Read_MultipleTargets_RequiresExplicitSelection()
+    public void Read_RuntimeTarget_IsReadOnlyWhenItIsNamed()
     {
         var json = Fixtures.Modify(j => j["targets"]!["net10.0/linux-x64"] = j["targets"]!["net10.0"]!.DeepClone());
-        Assert.ThrowsExactly<InspectionException>(() => Fixtures.Read(json));
+        Assert.IsNull(Fixtures.Read(json).RuntimeIdentifier);
         var graph = Fixtures.Read(json, "net10.0/linux-x64");
         Assert.AreEqual("linux-x64", graph.RuntimeIdentifier);
         Assert.AreEqual("net10.0", graph.Framework);

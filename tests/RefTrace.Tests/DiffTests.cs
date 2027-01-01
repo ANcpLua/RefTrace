@@ -331,6 +331,74 @@ public sealed class DiffTests(TestContext context)
         Assert.Contains("+two", doc.RootElement.GetProperty("data").GetProperty("textDiff").GetString()!);
     }
 
+    // A server against a build: every build has other symbols, and the documentation is longer than all the rest.
+    [TestMethod]
+    public async Task FolderDiff_LeavesGitTheFilesThatNoAssemblyStandsFor()
+    {
+        var before = Directory.CreateDirectory(Path.Combine(TempDir(), "früher")).FullName;
+        var after = Directory.CreateDirectory(Path.Combine(TempDir(), "für")).FullName;
+        Copy("Old", before, "App.dll");
+        Copy("New", after, "App.dll");
+        Copy("Old", before, "plugins", "App.dll");
+        Copy("New", after, "x", "für", "App.dll");
+        await WriteAsync("App.xml", "<?xml version=\"1.0\"?>\n<doc>one</doc>\n", "<?xml version=\"1.0\"?>\n<doc>two</doc>\n");
+        await WriteAsync("App.pdb", "one\n", "two\n");
+        await WriteAsync("app.json", "one\n", "zwölf\n");
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+
+        using var doc = JsonDocument.Parse(result.Output);
+        var data = doc.RootElement.GetProperty("data");
+        var text = data.GetProperty("textDiff").GetString()!.ReplaceLineEndings("\n");
+        Assert.AreEqual("app.json, plugins/App.dll, x/für/App.dll", string.Join(", ", GitFiles(text, before, after)));
+        Assert.Contains("+zwölf", text);
+        Assert.Contains("Not shown: 2 .pdb and .xml files of the compared assemblies that differ too.", data.GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
+
+        void Copy(string version, params string[] path) => File.Copy(OrdersPath(version), Path.Combine(Directory.CreateDirectory(Path.Combine(path[..^1])).FullName, path[^1]));
+        async Task WriteAsync(string name, string old, string now)
+        {
+            await File.WriteAllTextAsync(Path.Combine(before, name), old, context.CancellationToken);
+            await File.WriteAllTextAsync(Path.Combine(after, name), now, context.CancellationToken);
+        }
+    }
+
+    // An .xml beside a DLL can also be a setting, and symbols or documentation that differ beside the same DLL are news.
+    [TestMethod]
+    [DataRow("New", "App.xml", "<config timeout=\"9\"/>", DisplayName = "a setting beside another DLL")]
+    [DataRow("Old", "App.xml", "<doc>two</doc>", DisplayName = "documentation beside the same DLL")]
+    [DataRow("Old", "App.pdb", "two", DisplayName = "symbols beside the same DLL")]
+    public async Task FolderDiff_ShowsAFileBesideAnAssemblyThatSaysSomething(string version, string name, string text)
+    {
+        var (before, after) = (TempDir(), TempDir());
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "App.dll"));
+        File.Copy(OrdersPath(version), Path.Combine(after, "App.dll"));
+        await File.WriteAllTextAsync(Path.Combine(before, name), "one\n", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, name), text + "\n", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, "diff", before, after, "--json");
+
+        using var doc = JsonDocument.Parse(result.Output);
+        var data = doc.RootElement.GetProperty("data");
+        Assert.AreEqual(name, string.Join(", ", GitFiles(data.GetProperty("textDiff").GetString()!, before, after)));
+        Assert.IsFalse(data.GetProperty("isEmpty").GetBoolean());
+    }
+
+    // The files that git has a block for, by their path in the folder.
+    private static IEnumerable<string> GitFiles(string text, params string[] roots)
+        => text.ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("diff --git ", StringComparison.Ordinal))
+            .Select(line => roots.Aggregate(line, (rest, root) => rest.Replace(root.Replace('\\', '/').TrimStart('/') + "/", "", StringComparison.Ordinal)).Split(" b/")[^1]);
+
+    [TestMethod]
+    public void Render_SaysTheSameChangesOnce()
+    {
+        var side = new DiffSide("a", "package", "A", "1.0.0", null, null, null, null, "aaa");
+        DiffAssemblyResult[] assemblies = [.. new[] { "roslyn5.0/A.dll", "roslyn5.6/A.dll" }.Select(name => new DiffAssemblyResult(name, false, [], [], [], [], ChangedMethods: ["Ns.T.M()"]))];
+
+        var text = DiffText.Render(new("package", side, side, DiffInspector.NormalizedIlStatus, [.. assemblies])).ReplaceLineEndings("\n");
+
+        Assert.EndsWith("Assembly roslyn5.0/A.dll: 1 method\n  method ~ Ns.T.M()\nAssembly roslyn5.6/A.dll: 1 method\n  the same as in roslyn5.0/A.dll", text);
+    }
+
     [TestMethod]
     public async Task FolderDiff_FollowsTheLinkItIsGivenAndSurvivesTheLinksInside()
     {
@@ -403,6 +471,90 @@ public sealed class DiffTests(TestContext context)
     private static string[] ComparedAssemblies(JsonDocument report)
         => [.. report.RootElement.GetProperty("data").GetProperty("assemblies").EnumerateArray()
             .Select(a => $"{a.GetProperty("name").GetString()} {(a.GetProperty("identicalBytes").GetBoolean() ? "same" : "differs")}")];
+
+    // In ~/.nuget/packages/<id>/<version> the package lies beside everything in it, and .nupkg.metadata tells that place. A
+    // build directory can hold a package too, and there the DLL beside it is what counts.
+    [TestMethod]
+    [DataRow(".nupkg.metadata", "package: lib/net10.0/Gen.dll same")]
+    [DataRow(".nupkg.metadata", "package: lib/net10.0/Gen.dll same", "--framework=net10.0")]
+    [DataRow("nothing.special", "directory: Gen.dll differs")]
+    public async Task FolderOfTheNuGetCache_IsComparedAsItsPackage(string marker, string expected, params string[] options)
+    {
+        var (before, after) = (TempDir(), TempDir());
+        var assembly = await File.ReadAllBytesAsync(OrdersPath("Old"), context.CancellationToken);
+        WritePackage(Path.Combine(before, "gen.1.0.0.nupkg"), "Gen", "1.0.0", "gen", null, [], [("lib/net10.0/Gen.dll", assembly)]);
+        WritePackage(Path.Combine(after, "gen.1.0.1.nupkg"), "Gen", "1.0.1", "gen", null, [], [("lib/net10.0/Gen.dll", assembly)]);
+        File.Copy(OrdersPath("Old"), Path.Combine(before, "Gen.dll"));
+        File.Copy(OrdersPath("New"), Path.Combine(after, "Gen.dll"));
+        await File.WriteAllTextAsync(Path.Combine(before, marker), "{}", context.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(after, marker), "{}", context.CancellationToken);
+
+        var result = await Fixtures.RunCliAsync(context, ["diff", before, after, .. options, "--json"]);
+
+        using var doc = JsonDocument.Parse(result.Output);
+        Assert.AreEqual(expected, $"{doc.RootElement.GetProperty("data").GetProperty("mode")}: {string.Join(", ", ComparedAssemblies(doc))}");
+    }
+
+    [TestMethod]
+    [DataRow(DiffInspector.NormalizedIlStatus, "changed Ns.T.Caller(), 2 more", DisplayName = "the other one only calls it")]
+    [DataRow(DiffInspector.NotComparedStatus, "changed Ns.T.Caller(), changed Ns.T.Other(), added Ns.T.set_Auto(Int32)", DisplayName = "Debug against Release: nobody knows which changed")]
+    public void Render_NamesTheEffectsOfTheMethodsThatChanged(string status, string expected)
+    {
+        var side = new DiffSide("a.dll", "assembly", "A", "1.0.0", null, null, null, null, "aaa");
+        var assembly = new DiffAssemblyResult("A", false, [],
+            [new("A", "Ns.T", "Caller", "Ns.T.Caller()", "changed", ["filesystem"], []), new("A", "Ns.T", "Other", "Ns.T.Other()", "changed", ["filesystem"], []),
+                new("A", "Ns.T", "set_Auto", "Ns.T.set_Auto(Int32)", "added", ["filesystem"], [])],
+            [], [], ChangedMethods: ["Ns.T.Caller()"]);
+
+        var effects = DiffText.Render(new("assembly", side, side, status, [assembly])).ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("  effect", StringComparison.Ordinal));
+
+        Assert.AreEqual(expected, string.Join(", ", effects.Select(line => line.Replace("  effect: ", "", StringComparison.Ordinal).Replace("  effect ", "", StringComparison.Ordinal)
+            .Replace(": +filesystem", "", StringComparison.Ordinal).Replace(" in members the compiler wrote or methods that did not change themselves; --json lists them", "", StringComparison.Ordinal))));
+    }
+
+    // The source lists 1.0.0, 2.0.0, a hidden 2.1.0 and a prerelease of 3.0.0.
+    [TestMethod]
+    [DataRow("2.1.0", "2.1.0", DisplayName = "two versions")]
+    [DataRow(null, "2.0.0", DisplayName = "the newest stable one")]
+    public async Task PackageVersions_AreFetchedAndCompared(string? newVersion, string expected)
+    {
+        using var source = PackageApiTests.DemoSource();
+        await using var output = new StringWriter();
+        string[] versions = [.. new[] { "1.0.0", newVersion }.OfType<string>()];
+
+        var exit = await CliApplication.RunAsync(["diff", "Demo", .. versions, "--source", PackageApiTests.Source, "--json"], output, output, source, context.CancellationToken);
+
+        Assert.AreEqual(0, exit, output.ToString());
+        using var doc = JsonDocument.Parse(output.ToString());
+        var data = doc.RootElement.GetProperty("data");
+        Assert.AreEqual($"1.0.0 -> {expected}", $"{data.GetProperty("before").GetProperty("version")} -> {data.GetProperty("after").GetProperty("version")}");
+        Assert.AreSequenceEqual(["lib/net10.0/Demo.dll differs"], ComparedAssemblies(doc));
+    }
+
+    // In a repository a folder often has the name of the package that is built in it.
+    [TestMethod]
+    [DataRow("1.0.0")]
+    [DataRow("1.0.0", "2.0.0")]
+    public async Task PackageVersions_AreAskedForAlsoWhereAFolderHasThatName(params string[] versions)
+    {
+        var folder = Directory.CreateDirectory("Folder.Named.Like.A.Package").Name;
+        using var source = PackageApiTests.DemoSource();
+        await using var output = new StringWriter();
+
+        var exit = await CliApplication.RunAsync(["diff", folder, .. versions, "--source", PackageApiTests.Source, "--json"], output, output, source, context.CancellationToken);
+
+        Assert.AreEqual(2, exit);
+        Assert.Contains("\"package-not-found\"", output.ToString());
+    }
+
+    [TestMethod]
+    public async Task ThreeArguments_AreAPackageAndTwoVersions()
+    {
+        var result = await Fixtures.RunCliAsync(context, "diff", s_fixture, s_fixture, "1.0.0", "--plain");
+
+        Assert.AreEqual(2, result.Exit);
+        Assert.Contains("ref diff Serilog 4.3.0 4.4.2", result.Error);
+    }
 
     [TestMethod]
     public void Render_KeepsTheNamespacesWhereTwoNamesWouldReadTheSame()

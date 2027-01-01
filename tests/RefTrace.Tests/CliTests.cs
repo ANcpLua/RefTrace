@@ -182,10 +182,10 @@ public sealed class CliTests(TestContext context)
         var path = AssetsFile();
 
         // Option values starting with `-` / `--` remain valid.
-        var optionValue = await RunAsync("check", path, "--forbid-package", "--literal", "--json");
+        var optionValue = await RunAsync("packages", path, "--package", "--literal", "--json");
         Assert.AreEqual(0, optionValue.Exit, optionValue.Output + optionValue.Error);
-        using var checkJson = JsonDocument.Parse(optionValue.Output);
-        Assert.AreEqual("check", checkJson.RootElement.GetProperty("kind").GetString());
+        using var packagesJson = JsonDocument.Parse(optionValue.Output);
+        Assert.AreEqual("packages", packagesJson.RootElement.GetProperty("kind").GetString());
 
         // A positional token starting with `--` after `--` reaches the command instead of failing option validation.
         var whyLiteral = await RunAsync("why", "--json", "--", "--literal", path);
@@ -195,7 +195,7 @@ public sealed class CliTests(TestContext context)
         Assert.AreEqual("--literal", whyJson.RootElement.GetProperty("data").GetProperty("trace").GetProperty("dependency").GetString());
 
         // The same `--literal` text as an option value before `--` and as a positional path after `--` must not collide.
-        var sameTokenBothSides = await RunAsync("check", "--forbid-package", "--literal", "--json", "--", "--literal");
+        var sameTokenBothSides = await RunAsync("packages", "--package", "--literal", "--json", "--", "--literal");
         Assert.AreEqual(2, sameTokenBothSides.Exit);
         using var missingJson = JsonDocument.Parse(sameTokenBothSides.Output);
         Assert.AreEqual("file-not-found", missingJson.RootElement.GetProperty("data").GetProperty("code").GetString());
@@ -216,11 +216,26 @@ public sealed class CliTests(TestContext context)
     }
 
     [TestMethod]
+    [DataRow("assembly")]
+    [DataRow("reflection")]
+    [DataRow("layers")]
+    [DataRow("effects")]
+    [DataRow("shapes")]
+    [DataRow("aot", "inspect")]
+    public async Task DirectoryInsteadOfADll_IsCalledOne(params string[] command)
+    {
+        var result = await RunAsync([.. command, AppContext.BaseDirectory, "--json"]);
+
+        Assert.AreEqual(2, result.Exit);
+        Assert.Contains("This is a directory. Name the DLL in it.", result.Output);
+    }
+
+    [TestMethod]
     public async Task Help_ListsSupportedCommands()
     {
         var result = await RunAsync("--help");
         Assert.AreEqual(0, result.Exit);
-        Assert.Contains("assets [<input>]", result.Output);
+        Assert.Contains("assets [<project>]", result.Output);
         Assert.Contains("review [<input>]", result.Output);
         Assert.Contains("assembly <file>", result.Output);
         var commandHelp = await RunAsync("assembly", "--help");
@@ -228,6 +243,27 @@ public sealed class CliTests(TestContext context)
         Assert.Contains("--type", commandHelp.Output);
         Assert.DoesNotContain("--json <value>", commandHelp.Output);
         Assert.DoesNotContain("--plain <value>", commandHelp.Output);
+    }
+
+    [TestMethod]
+    public async Task Help_HasAQuestionForEveryCommandAndFitsTheScreen()
+    {
+        var overview = (await RunAsync("help")).Output.ReplaceLineEndings("\n").Split('\n');
+
+        var commands = overview.Where(line => line.StartsWith("  ", StringComparison.Ordinal)).Select(line => line.Trim().Split(' ')[0]);
+        Assert.AreSequenceEqual(CliHelp.Questions.Select(question => question.Command), commands);
+        Assert.IsLessThanOrEqualTo(90, overview.Max(line => line.Length));
+    }
+
+    // It reads a saved NuGet index for scripts, so the overview leaves it out.
+    [TestMethod]
+    public async Task Help_OfACommandThatTheOverviewLeavesOut_IsStillThere()
+    {
+        var overview = await RunAsync("help");
+        var details = await RunAsync("help", "versions");
+
+        Assert.DoesNotContain("  versions ", overview.Output);
+        Assert.Contains("ref versions <index> [options]", details.Output);
     }
 
     [TestMethod]
@@ -383,6 +419,35 @@ public sealed class CliTests(TestContext context)
         Assert.AreEqual("error", json.RootElement.GetProperty("kind").GetString());
     }
 
+    // grep and agents read a pipe line by line: a name that is broken there is not found.
+    [TestMethod]
+    [DataRow("packages")]
+    [DataRow("assets")]
+    [DataRow("check", "--forbid-package", "Long.*")]
+    public async Task OutputThatIsNoTerminal_IsNotBrokenAtAWidth(params string[] command)
+    {
+        var name = "Long." + new string('x', 150);
+        var path = Path.Combine(context.TestTempDirectory!, "project.assets.json");
+        await File.WriteAllTextAsync(path, Fixtures.Assets.Replace("Beta", name, StringComparison.Ordinal), context.CancellationToken);
+
+        var result = await RunAsync([command[0], path, .. command[1..]]);
+
+        var lines = result.Output.ReplaceLineEndings("\n").Split('\n');
+        Assert.ContainsSingle(line => line.Contains(name, StringComparison.Ordinal) && line.Contains("3.0.0", StringComparison.Ordinal), lines);
+        Assert.Contains(path, lines);
+        Assert.AreEqual("REFTRACE · " + command[0].ToUpperInvariant(), lines[0]);
+    }
+
+    [TestMethod]
+    [DataRow("declared method RefTrace.Tests.ReflectionSamples.IteratorWithFinally", "System.Type.GetType", "reflection")]
+    [DataRow(" IL_", "cli-enable-banked-quota-resets", "shapes", "--gate-call", "RefTrace.ShapeFixtures.GateFlags.IsEnabled")]
+    public async Task OutputThatIsNoTerminal_HasATablesRowOnOneLine(string caller, string target, params string[] command)
+    {
+        var result = await RunAsync([command[0], typeof(ReflectionSamples).Assembly.Location, .. command[1..]]);
+
+        Assert.ContainsSingle(line => line.Contains(caller, StringComparison.Ordinal) && line.Contains(target, StringComparison.Ordinal), result.Output.Split('\n'));
+    }
+
     [TestMethod]
     public async Task Runtime_InvalidPidAndDuration_ProduceJsonErrors()
     {
@@ -391,6 +456,70 @@ public sealed class CliTests(TestContext context)
         Assert.AreEqual(2, result.Exit);
         using var json = JsonDocument.Parse(result.Output);
         Assert.Contains("--seconds", json.RootElement.GetProperty("data").GetProperty("message").GetString()!);
+    }
+
+    // dotnet ignores a global.json that it can't read.
+    [TestMethod]
+    [DataRow("""{"sdk":{"version":"11.0.100","rollForward":"latestMajor"}}""", "asks for 11.0.100, rollForward latestMajor.")]
+    [DataRow("""{"sdk":{"version":"11.0.100","rollForward":"latestMajor"}}""", "asks for 11.0.100, rollForward latestMajor.", "--plain")]
+    [DataRow("""{"sdk":{"version":"11.0.100"} /* text */}""", "asks for 11.0.100.")]
+    [DataRow("""{"test":{"runner":"Microsoft.Testing.Platform"}}""", "names no SDK version, or is no valid JSON, so dotnet takes the newest installed SDK.")]
+    [DataRow("""{"sdk":{"version":"11.0.100",}}""", "names no SDK version, or is no valid JSON, so dotnet takes the newest installed SDK.")]
+    public async Task Sdk_SaysWhatTheGlobalJsonAboveTheFolderAsksFor(string globalJson, string reason, params string[] options)
+    {
+        var path = Path.Combine(context.TestTempDirectory!, "global.json");
+        await File.WriteAllTextAsync(path, globalJson, context.CancellationToken);
+        var folder = Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "src")).FullName;
+
+        var result = await RunAsync(["sdk", folder, .. options]);
+
+        Assert.Contains($"{path} {reason}", result.Output.ReplaceLineEndings("\n").Split('\n'));
+    }
+
+    [TestMethod]
+    public async Task Sdk_OfAFolderWithoutAGlobalJson_SaysSoAndNothingElse()
+    {
+        var result = await RunAsync("sdk", Path.GetPathRoot(AppContext.BaseDirectory)!, "--json");
+
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreSequenceEqual(["No global.json here or above: dotnet takes the newest installed SDK."],
+            json.RootElement.GetProperty("data").GetProperty("notes").EnumerateArray().Select(note => note.GetString()));
+    }
+
+    [TestMethod]
+    public async Task Sdk_ThatWasNamedItself_NeedsNoReason()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(context.TestTempDirectory!, "11.0.100-named")).FullName;
+        Directory.CreateDirectory(Path.Combine(folder, "Sdks"));
+        await File.WriteAllTextAsync(Path.Combine(folder, "dotnet.dll"), "fixture", context.CancellationToken);
+
+        var result = await RunAsync("sdk", folder, "--json");
+
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.AreEqual(0, json.RootElement.GetProperty("data").GetProperty("notes").GetArrayLength());
+    }
+
+    [TestMethod]
+    [DataRow("dotnet", "Shop", "dotnet Shop")]
+    [DataRow("Shop", "Shop", "Shop")]
+    [DataRow("dotnet", null, "dotnet")]
+    public void Processes_TellOneDotnetFromTheNext(string name, string? entryAssembly, string shown)
+    {
+        using var writer = new StringWriter();
+
+        TerminalRenderer.Render("processes", new ProcessReport([new(4711, name, entryAssembly)]), writer);
+
+        Assert.Contains($"│ 4711 │ {shown,-7} │", writer.ToString().ReplaceLineEndings("\n").Split('\n'));
+    }
+
+    [TestMethod]
+    public async Task Runtime_AcceptsModulesOfOlderSkills_AndDoesNotOfferIt()
+    {
+        var help = await RunAsync("help", "runtime");
+        var result = await RunAsync("runtime", "--pid", "2147483647", "--modules", "--plain");
+
+        Assert.DoesNotContain("--modules", help.Output);
+        Assert.StartsWith("error [diagnostics-unavailable]", result.Error);
     }
 
     [TestMethod]

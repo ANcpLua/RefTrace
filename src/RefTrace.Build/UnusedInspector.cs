@@ -59,7 +59,7 @@ public static partial class UnusedInspector
         Task<ProcessResult> Start(string executable, IReadOnlyList<string> arguments, TimeSpan timeout)
             => host.Run(new(executable, arguments, root, timeout, environment), cancellationToken);
 
-        var projects = RuleInputs.Projects(target);
+        var projects = ProjectInputs.FindProjects(target);
         if (projects.Count == 0)
             throw new InspectionException("project-not-found", "No .NET project was found to inspect.", target);
 
@@ -100,9 +100,8 @@ public static partial class UnusedInspector
                     notes.Add($"skipped {shownProject} ({eval.Framework}): not built by the solution and not restored");
                     continue;
                 }
-                throw new InspectionException("restore-required",
-                    $"Project '{shownProject}' has no restored assets file. Run `dotnet restore` (or pass --build) before `ref unused`.",
-                    eval.AssetsPath);
+                throw ProjectInputs.Unrestored(eval.ProjectPath, eval.AssetsPath,
+                    $"Project '{shownProject}' has no restored assets file. Run `dotnet restore` (or pass --build) before `ref unused`.");
             }
 
             var assets = AssetsInspector.ReadTargetAssets(eval.AssetsPath, NonEmpty(eval.Framework), NonEmpty(eval.RuntimeIdentifier));

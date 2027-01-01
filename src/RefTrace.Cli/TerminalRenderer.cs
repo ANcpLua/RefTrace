@@ -9,10 +9,11 @@ namespace RefTrace.Cli;
 
 internal static class TerminalRenderer
 {
-    public static void Render(string kind, object data, TextWriter writer, bool modules = false)
+    public static void Render(string kind, object data, TextWriter writer)
     {
         var console = Create(writer);
-        console.Write(new Rule($"[bold cyan]REFTRACE[/] [dim]· {Markup.Escape(kind.ToUpperInvariant())}[/]").LeftJustified());
+        if (console.Profile.Out.IsTerminal) console.Write(new Rule($"[bold cyan]REFTRACE[/] [dim]· {Markup.Escape(kind.ToUpperInvariant())}[/]").LeftJustified());
+        else console.WriteLine("REFTRACE · " + kind.ToUpperInvariant());
         switch (data)
         {
             case PackageReleaseReport releases:
@@ -49,23 +50,29 @@ internal static class TerminalRenderer
                     console.Write(assets);
                 }
                 console.MarkupLine($"[dim]{packages.Packages.Count} resolved packages · exact selected target[/]");
+                if (packages.Hint is not null) Note(console, packages.Hint);
                 if (packages.Packages.Any(p => p.CompileAssets is not null) && !packages.AnalyzerAssetsRecorded)
                     Note(console, CliApplication.AnalyzerAssetsNotRecorded);
                 if (packages.UnresolvedDependencies.Count != 0)
                     Note(console, "Unresolved constraints: " + string.Join(", ", packages.UnresolvedDependencies));
                 break;
             case WhyReport why:
-                Evidence(console, why.SourcePath, why.Target);
-                if (why.Trace.Found) Path(console, why.Trace.Path);
-                else Note(console, $"No path to {why.Trace.Dependency} in the selected target.");
+                foreach (var report in why.Reports?.Where(report => report.Trace.Found) ?? [why])
+                {
+                    // Of several projects the tree below names the file, so the path of each assets file would only be one more line.
+                    Evidence(console, why.Reports is null ? report.SourcePath : null, CliApplication.WhyHeading(report));
+                    if (report.Trace.Found) Path(console, report.Trace.Path);
+                    if (CliApplication.AlsoThrough(report.Trace) is { } others) Note(console, others);
+                }
+                foreach (var note in CliApplication.WhyNotes(why)) Note(console, note);
                 break;
             case PolicyReport policy:
                 Evidence(console, policy.SourcePath, policy.Target);
-                console.Write(new Panel(Text(policy.Passed ? "PASS · no forbidden dependencies" : $"FAIL · {policy.Violations.Length} forbidden dependencies"))
+                console.Write(new Panel(Text(policy.Passed ? "PASS · " + policy.Summary : $"FAIL · {policy.Violations.Length} forbidden dependencies"))
                     .BorderColor(policy.Passed ? Color.Green : Color.Red));
                 foreach (var violation in policy.Violations)
                 {
-                    console.Write(Text($"Rule: {violation.Pattern}"));
+                    console.Write(Text($"Rule: {violation.Pattern}{(violation.Target is null ? "" : $" ({violation.Target})")}"));
                     console.WriteLine();
                     Path(console, violation.Path);
                 }
@@ -114,40 +121,11 @@ internal static class TerminalRenderer
                 }
                 break;
             case ProcessReport processes:
-                var processTable = Table("PID", "Process", "Discovery");
+                var processTable = Table("PID", "Process");
                 foreach (var process in processes.Processes)
-                    processTable.AddRow(Text(process.ProcessId.ToString(CultureInfo.InvariantCulture)), Text(process.Name), Text(".NET diagnostic port"));
+                    processTable.AddRow(Text(process.ProcessId.ToString(CultureInfo.InvariantCulture)), Text(CliApplication.DescribeProcess(process)));
                 console.Write(processTable);
                 Note(console, "Choose a PID with: ref runtime --pid <PID>");
-                break;
-            case RuntimeReport runtime:
-                Evidence(console, $"PID {runtime.ProcessId} · {runtime.ProcessName}", runtime.Mechanism);
-                console.Write(new Panel(Text(runtime.IsConclusive ? "Completed rundown · no reported event loss" : "INCONCLUSIVE · incomplete rundown or event loss"))
-                    .BorderColor(runtime.IsConclusive ? Color.Green : Color.Yellow));
-                console.MarkupLine($"[dim]{runtime.StartedAtUtc:O} → {runtime.FinishedAtUtc:O} · observer PID {runtime.ObserverProcessId}[/]");
-                var observed = Table("Observed assembly", "Version", "Evidence", "Modules");
-                foreach (var item in runtime.Assemblies)
-                {
-                    var evidence = item.SeenInRundown ? "rundown" : "load event";
-                    if (item.UnloadObserved) evidence += ", unload observed";
-                    var parts = item.FullName.Split(',');
-                    var version = parts.Select(p => p.Trim()).FirstOrDefault(p => p.StartsWith("Version=", StringComparison.Ordinal));
-                    observed.AddRow(Text(parts[0]), Text(version?["Version=".Length..] ?? "not recorded"),
-                        Text(evidence), Text(item.Modules.Count.ToString(CultureInfo.InvariantCulture)));
-                }
-                console.Write(observed);
-                if (modules)
-                    foreach (var item in runtime.Assemblies.Where(a => a.Modules.Count != 0))
-                    {
-                        var tree = new Tree(Text(item.FullName));
-                        foreach (var module in item.Modules)
-                        {
-                            tree.AddNode(Text("IL: " + (string.IsNullOrEmpty(module.IlPath) ? "not recorded" : module.IlPath)));
-                            if (!string.IsNullOrEmpty(module.NativePath)) tree.AddNode(Text("Native: " + module.NativePath));
-                        }
-                        console.Write(tree);
-                    }
-                foreach (var note in runtime.Notes) Note(console, note);
                 break;
             case SdkReport sdk:
                 Evidence(console, sdk.SdkDirectory, "SDK files · not Rider configuration");
@@ -194,21 +172,14 @@ internal static class TerminalRenderer
                 console.Write(new Panel(Text($"Publish {audit.Outcome} · exit code {audit.ExitCode}"))
                     .BorderColor(audit.Outcome == "succeeded" ? Color.Green : Color.Yellow));
                 Note(console, $"SDK {audit.SdkVersion} · {audit.Configuration} · environment {audit.EnvironmentMode}");
-                if (audit.Evaluation.Succeeded)
-                {
-                    var properties = Table(audit.Evaluation.Phase, "Value");
-                    foreach (var property in audit.Evaluation.Properties)
-                        properties.AddRow(Text(property.Key), Text(string.IsNullOrEmpty(property.Value) ? "(empty)" : property.Value));
-                    console.Write(properties);
-                }
-                else Note(console, "Property evaluation unavailable: " + audit.Evaluation.Message);
+                if (!audit.Evaluation.Succeeded) Note(console, "Property evaluation unavailable: " + audit.Evaluation.Message);
                 var diagnostics = Table("Level", "Code", "Compiler diagnostic");
                 foreach (var diagnostic in audit.Diagnostics.Take(40))
                     diagnostics.AddRow(Text(diagnostic.Severity), Text(diagnostic.Code), Text(diagnostic.Text));
                 if (audit.Diagnostics.Count != 0) console.Write(diagnostics);
                 if (audit.Diagnostics.Count > 40)
                     Note(console, $"Showing the first 40 of {audit.Diagnostics.Count} diagnostics; use --json for all.");
-                Note(console, $"Full diagnostics: {audit.Diagnostics.Count}; log: {audit.LogPath}");
+                Note(console, $"Full diagnostics: {audit.Diagnostics.Count}; log: {audit.LogPath}; the evaluated properties are in the --json report");
                 if (audit.BinlogPath is not null) Note(console, "MSBuild binary log: " + audit.BinlogPath);
                 foreach (var limit in audit.Limitations) Note(console, limit);
                 break;
@@ -235,15 +206,18 @@ internal static class TerminalRenderer
 
     private static IAnsiConsole Create(TextWriter writer)
     {
-        var terminal = ReferenceEquals(writer, Console.Out) && !Console.IsOutputRedirected
-            && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
+        var output = new AnsiConsoleOutput(writer);
+        var color = output.IsTerminal && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NO_COLOR"));
         var console = AnsiConsole.Create(new AnsiConsoleSettings
         {
-            Out = new AnsiConsoleOutput(writer), Ansi = terminal ? AnsiSupport.Detect : AnsiSupport.No,
-            ColorSystem = terminal ? ColorSystemSupport.Detect : ColorSystemSupport.NoColors,
-            Interactive = InteractionSupport.No
+            Out = output, Ansi = color ? AnsiSupport.Detect : AnsiSupport.No,
+            ColorSystem = color ? ColorSystemSupport.Detect : ColorSystemSupport.NoColors,
+            Interactive = InteractionSupport.No,
+            // By default Spectre turns escape codes on again under GitHub Actions and other CI, also for a file.
+            Enrichment = new() { UseDefaultEnrichers = false }
         });
-        if (!terminal) console.Profile.Width = 110;
+        // A pipe has no width. A break in the middle of a name or a path would hide it from grep.
+        if (!output.IsTerminal) console.Profile.Width = int.MaxValue;
         return console;
     }
 
@@ -256,10 +230,11 @@ internal static class TerminalRenderer
 
     private static Text Text(string text) => new(text);
 
-    private static void Evidence(IAnsiConsole console, string source, string target)
+    private static void Evidence(IAnsiConsole console, string? source, string target)
     {
         console.Write(new Text(target, new Style(foreground: Color.Cyan)));
         console.WriteLine();
+        if (source is null) return;
         var width = Math.Max(30, console.Profile.Width - 2);
         var displayed = source.Length <= width ? source : source[..20] + "…" + source[^(width - 21)..];
         console.Write(new Text(displayed, new Style(decoration: Decoration.Dim)));
@@ -289,7 +264,7 @@ internal static class TerminalRenderer
         Evidence(console, report.SourcePath, $"Static IL · {report.MethodBodiesScanned} method bodies · {written.Length} review points · {report.Findings.Count - written.Length} in source-generated code");
         var findings = Table("Caller / IL", "Target", "Category");
         foreach (var finding in written.Take(40))
-            findings.AddRow(Text($"{finding.Caller}\nIL_{finding.IlOffset:x4}" + (finding.DeclaredMethod is null ? "" : $"\ndeclared method {finding.DeclaredMethod}")),
+            findings.AddRow(Text($"{finding.Caller} IL_{finding.IlOffset:x4}" + (finding.DeclaredMethod is null ? "" : $", declared method {finding.DeclaredMethod}")),
                 Text($"{finding.TargetType}.{finding.TargetMember}"), Text(finding.Category));
         if (written.Length != 0) console.Write(findings);
         if (written.Length > 40) Note(console, "Showing the first 40 findings; use --json for all findings.");
@@ -391,7 +366,7 @@ internal static class TerminalRenderer
         {
             var table = Table("Caller / IL", "Gate", "Key");
             foreach (var gate in report.Gates.Take(40))
-                table.AddRow(Text($"{gate.Caller}\nIL_{gate.IlOffset:x4}"),
+                table.AddRow(Text($"{gate.Caller} IL_{gate.IlOffset:x4}"),
                     Text($"{gate.GateType}.{gate.GateMethod}"), Text(gate.Key));
             console.Write(table);
             if (report.Gates.Count > 40)

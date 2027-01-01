@@ -12,7 +12,7 @@ public static class AssemblyInspector
     public static AssemblyReport Read(string path, string? typePattern = null)
     {
         var fullPath = Path.GetFullPath(path);
-        using var stream = File.OpenRead(fullPath);
+        using var stream = PeMetadata.Open(fullPath);
         return Read(stream, fullPath, typePattern);
     }
 

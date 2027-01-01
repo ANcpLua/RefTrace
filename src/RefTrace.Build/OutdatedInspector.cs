@@ -274,6 +274,17 @@ public static partial class OutdatedInspector
             .Where(text => !text.Contains(NotAPackageReferenceProject, StringComparison.Ordinal)).ToArray();
     }
 
+    // An .esproj has no packages. An old project has, and dotnet says the same sentence about both.
+    private static string[] WithPackagesConfig(string json, string root)
+    {
+        using var document = JsonDocument.Parse(json);
+        return [.. SolutionFolder.Items(SolutionFolder.Child(document.RootElement, "problems"))
+            .Where(problem => SolutionFolder.Text(problem, "text")?.Contains(NotAPackageReferenceProject, StringComparison.Ordinal) == true)
+            .Select(problem => SolutionFolder.Text(problem, "project")).OfType<string>()
+            .Where(project => File.Exists(Path.Combine(Path.GetDirectoryName(project)!, "packages.config")))
+            .Select(project => DiagnosticSources.Relative(project, root))];
+    }
+
     // Tool manifests with tools that dotnet never reads, because one before them sets isRoot, and their tools:
     // whoever moves them into the manifest that is read needs to know their newest versions too.
     private static (List<UnreadManifest> Manifests, List<Pin> Tools) UnreadManifests(string root)
@@ -320,6 +331,8 @@ public static partial class OutdatedInspector
             var errors = PackageErrors(listing.Output);
             if (errors.Length != 0)
                 problems.Add($"the package check could not run: {errors[0]}" + (errors.Length > 1 ? $" (and {errors.Length - 1} more)" : ""));
+            if (WithPackagesConfig(listing.Output, root) is { Length: not 0 } old)
+                problems.Add("ref does not read packages.config, which these projects use: " + string.Join(", ", old));
             List<Row> rows = [];
             List<(string Id, string Resolved, string Latest, string Project)> unresolved = [];
             foreach (var item in ParsePackages(listing.Output, root))

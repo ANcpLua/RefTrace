@@ -3,7 +3,9 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.IO.Enumeration;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
+using NuGet.Versioning;
 using RefTrace.Core;
 using RefTrace.Metadata;
 
@@ -18,19 +20,25 @@ public static partial class CliApplication
         TextWriter output,
         TextWriter error,
         TextReader? input,
-        bool? isInteractive)
+        bool? isInteractive,
+        HttpMessageHandler? packageSource)
     {
-        var command = new Command("diff", "Compare two DLL/EXE assemblies, NuGet packages (.nupkg), files, or directories. Alias: dif.");
+        var command = new Command("diff", "Compare two DLL/EXE assemblies, NuGet packages (.nupkg), files, or directories, or two versions of a package: ref diff Serilog 4.3.0 4.4.2. Alias: dif.");
         command.Aliases.Add("dif");
         var oldPath = new Argument<string?>("old")
         {
             Arity = ArgumentArity.ZeroOrOne,
-            Description = "Old assembly, .nupkg, file, or directory."
+            Description = "Old assembly, .nupkg, file, or directory; or the ID of a package."
         };
         var newPath = new Argument<string?>("new")
         {
             Arity = ArgumentArity.ZeroOrOne,
-            Description = "New assembly, .nupkg, file, or directory."
+            Description = "New assembly, .nupkg, file, or directory; or the old version of the package."
+        };
+        var newVersion = new Argument<string?>("version")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            Description = "New version of the package (default: the newest listed stable version)."
         };
         var framework = new Option<string>("--framework", "-f")
         {
@@ -43,13 +51,19 @@ public static partial class CliApplication
         };
         command.Arguments.Add(oldPath);
         command.Arguments.Add(newPath);
+        command.Arguments.Add(newVersion);
         command.Options.Add(framework);
         command.Options.Add(type);
+        var source = new Option<string>("--source") { DefaultValueFactory = _ => PackageFeed.NuGetOrg, Description = "NuGet V3 service index of the package source." };
+        command.Options.Add(source);
         command.SetAction((parse, token) => ExecuteDiffAsync(
             parse.GetValue(json),
             parse.GetValue(plain),
             parse.GetValue(oldPath),
             parse.GetValue(newPath),
+            parse.GetValue(newVersion),
+            parse.GetValue(source)!,
+            packageSource,
             parse.GetValue(framework),
             parse.GetValue(type)!,
             output,
@@ -65,6 +79,9 @@ public static partial class CliApplication
         bool asPlain,
         string? oldArg,
         string? newArg,
+        string? newVersion,
+        string source,
+        HttpMessageHandler? packageSource,
         string? framework,
         string typePattern,
         TextWriter output,
@@ -75,10 +92,19 @@ public static partial class CliApplication
     {
         try
         {
-            var resolved = await DiffInputParser.ResolveArgsAsync(oldArg, newArg, input, error, interactive, token)
-                .ConfigureAwait(false);
-            var report = await DiffRunner.RunAsync(resolved.OldPath, resolved.NewPath, framework, typePattern, resolved.IgnoredInput, token)
-                .ConfigureAwait(false);
+            DiffReport report;
+            if (DiffRunner.IsPackageWithVersion(oldArg, newArg, newVersion))
+            {
+                using var feed = new PackageFeed(packageSource);
+                report = await DiffRunner.CompareVersionsAsync(feed, source, oldArg!, newArg!, newVersion, framework, typePattern, token).ConfigureAwait(false);
+            }
+            else
+            {
+                if (newVersion is not null)
+                    throw new InspectionException("invalid-argument", "Three arguments are the ID of a package, its old and its new version: ref diff Serilog 4.3.0 4.4.2.", newVersion);
+                var resolved = await DiffInputParser.ResolveArgsAsync(oldArg, newArg, input, error, interactive, token).ConfigureAwait(false);
+                report = await DiffRunner.RunAsync(resolved.OldPath, resolved.NewPath, framework, typePattern, resolved.IgnoredInput, token).ConfigureAwait(false);
+            }
             if (asJson) WriteJson(output, "diff", report);
             else if (asPlain) await output.WriteLineAsync(DiffText.Render(report).AsMemory(), token).ConfigureAwait(false);
             else TerminalRenderer.Render("diff", report, output);
@@ -235,7 +261,7 @@ internal static class DiffInputParser
     private static string Normalize(string path) => Path.GetFullPath(path);
 }
 
-internal static class DiffRunner
+internal static partial class DiffRunner
 {
     internal static async Task<DiffReport> RunAsync(
         string oldPath,
@@ -251,6 +277,8 @@ internal static class DiffRunner
             throw new InspectionException("invalid-argument", $"Cannot diff a directory with a file: '{oldPath}' vs '{newPath}'.");
         if (oldIsDir)
         {
+            if (PackageInCache(oldPath) is { } oldPackage && PackageInCache(newPath) is { } newPackage)
+                return await RunAsync(oldPackage, newPackage, framework, typePattern, ignoredInput, token).ConfigureAwait(false);
             if (framework is not null)
                 throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
             return await CompareDirectoriesAsync(oldPath, newPath, typePattern, ignoredInput, token).ConfigureAwait(false);
@@ -273,8 +301,8 @@ internal static class DiffRunner
 
         if (oldIsPkg && newIsPkg)
         {
-            var report = await ComparePackagesAsync(oldPath, newPath, framework, typePattern, ignoredInput, token).ConfigureAwait(false);
-            return report;
+            return ComparePackages(await ReadPackageAsync(oldPath, token).ConfigureAwait(false), await ReadPackageAsync(newPath, token).ConfigureAwait(false),
+                framework, typePattern, ignoredInput, token);
         }
 
         if (oldIsAsm || newIsAsm || oldIsPkg || newIsPkg)
@@ -284,6 +312,11 @@ internal static class DiffRunner
             throw new InspectionException("invalid-argument", "--framework applies only to .nupkg comparisons.");
         return await RunTextDiffAsync(oldPath, newPath, "file", ignoredInput, token).ConfigureAwait(false);
     }
+
+    // ~/.nuget/packages/serilog/4.3.0 holds the package and, once more, everything in it. NuGet puts .nupkg.metadata beside
+    // them, and a build directory that happens to hold a package has no such file.
+    private static string? PackageInCache(string directory)
+        => File.Exists(Path.Combine(directory, ".nupkg.metadata")) && Directory.GetFiles(directory, "*.nupkg") is [var package] ? package : null;
 
     // git says of two DLLs only that they differ, so the assemblies that both folders have are compared as well.
     private static async Task<DiffReport> CompareDirectoriesAsync(string oldPath, string newPath, string typePattern, Ward.EquatableArray<string> ignoredInput, CancellationToken token)
@@ -297,9 +330,11 @@ internal static class DiffRunner
             AssemblyFiles(oldRoot).Intersect(AssemblyFiles(newRoot), StringComparer.Ordinal).Order(StringComparer.Ordinal)
                 .Select(name => (name, Read(Path.Combine(oldRoot, name)), Read(Path.Combine(newRoot, name)))),
             typePattern, notes, token);
+        var (text, hidden) = WithoutAssemblies(report.TextDiff!, newRoot, [.. assemblies.Where(static assembly => !assembly.IdenticalBytes).Select(static assembly => assembly.Name)]);
+        if (hidden != 0) notes.Add($"Not shown: {hidden} .pdb and .xml files of the compared assemblies that differ too.");
         return report with
         {
-            Mode = "directory", Before = report.Before with { Path = oldPath }, After = report.After with { Path = newPath },
+            Mode = "directory", Before = report.Before with { Path = oldPath }, After = report.After with { Path = newPath }, TextDiff = text,
             Assemblies = assemblies, MethodBodyDiffStatus = status, Notes = [.. report.Notes, .. notes]
         };
 
@@ -308,6 +343,31 @@ internal static class DiffRunner
             => Path.GetRelativePath(other, directory) is var way && way != "." && !Path.IsPathRooted(way) && way.Split(Path.DirectorySeparatorChar)[0] != "..";
         static Func<DiffAssemblyInput> Read(string file) => () => new(File.ReadAllBytes(file), file, File.GetLastWriteTimeUtc(file).ToString("O"));
     }
+
+    // git has a block for each file. The assemblies that were compared need none. The symbols and the documentation that the
+    // compiler wrote beside them are only counted: every build has other symbols, and the documentation can be longer than
+    // all the rest.
+    private static (string Text, int Hidden) WithoutAssemblies(string text, string root, string[] assemblies)
+    {
+        var start = $" b/{root.Replace('\\', '/').Trim('/')}/";
+        var beside = assemblies.Select(static name => Path.ChangeExtension(name, ".pdb"))
+            .Concat(assemblies.Select(static name => Path.ChangeExtension(name, ".xml")).Where(name => IsDocumentation(Path.Combine(root, name)))).ToArray();
+        var blocks = FileBlock().Split(text).Where(block => !assemblies.Contains(File(block))).ToArray();
+        var shown = blocks.Where(block => !beside.Contains(File(block))).ToArray();
+        return (string.Concat(shown).TrimEnd(), blocks.Length - shown.Length);
+
+        // The path in the new directory, and none for a file that only the old one has.
+        string? File(string block)
+        {
+            var header = block.Split('\n')[0].TrimEnd('\r');
+            return header.LastIndexOf(start, StringComparison.Ordinal) is >= 0 and var at ? header[(at + start.Length)..] : null;
+        }
+
+        static bool IsDocumentation(string path) => System.IO.File.Exists(path) && System.IO.File.ReadLines(path).Take(2).Any(static line => line.Contains("<doc>", StringComparison.Ordinal));
+    }
+
+    [GeneratedRegex("^(?=diff --git )", RegexOptions.Multiline | RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex FileBlock();
 
     // A link to a file is followed, because its target is what runs. One to a directory isn't, as in git: it can lead
     // back to where it stands.
@@ -360,16 +420,36 @@ internal static class DiffRunner
         return (results.ToImmutable(), status);
     }
 
-    private static async Task<DiffReport> ComparePackagesAsync(
-        string oldPath,
-        string newPath,
+    private sealed record PackageInput(string Source, byte[] Bytes, string? TimestampUtc);
+
+    private static async Task<PackageInput> ReadPackageAsync(string path, CancellationToken token)
+        => new(path, await File.ReadAllBytesAsync(path, token).ConfigureAwait(false), File.GetLastWriteTimeUtc(path).ToString("O"));
+
+    // `Serilog 4.3.0`, also where a directory has the name of the package. Two arguments can be paths, three can't.
+    internal static bool IsPackageWithVersion(string? id, string? version, string? newVersion)
+        => id?.AsSpan().IndexOfAny('/', '\\') < 0 && NuGetVersion.TryParse(version, out _) && (newVersion is not null || !Path.Exists(version));
+
+    internal static async Task<DiffReport> CompareVersionsAsync(PackageFeed feed, string source, string id, string oldVersion, string? newVersion, string? framework, string typePattern, CancellationToken token)
+    {
+        var releases = await feed.ReleasesAsync(source, id, token).ConfigureAwait(false);
+        return ComparePackages(await DownloadAsync(oldVersion).ConfigureAwait(false), await DownloadAsync(newVersion).ConfigureAwait(false), framework, typePattern, [], token);
+
+        async Task<PackageInput> DownloadAsync(string? version)
+        {
+            var file = await feed.DownloadAsync(PackageFeed.Select(id, releases, version, prerelease: false), token).ConfigureAwait(false);
+            return new(file.Source, file.Bytes, file.Published);
+        }
+    }
+
+    private static DiffReport ComparePackages(
+        PackageInput before,
+        PackageInput after,
         string? framework,
         string typePattern,
         Ward.EquatableArray<string> ignoredInput,
         CancellationToken token)
     {
-        var oldBytes = await File.ReadAllBytesAsync(oldPath, token).ConfigureAwait(false);
-        var newBytes = await File.ReadAllBytesAsync(newPath, token).ConfigureAwait(false);
+        var ((oldPath, oldBytes, oldTime), (newPath, newBytes, newTime)) = (before, after);
         var oldSnap = PackageArchive.ReadForDiff(oldBytes, oldPath, framework);
         var newSnap = PackageArchive.ReadForDiff(newBytes, newPath, framework);
         var notes = ImmutableArray.CreateBuilder<string>();
@@ -392,8 +472,6 @@ internal static class DiffRunner
             }
         }
 
-        var oldTime = File.GetLastWriteTimeUtc(oldPath).ToString("O");
-        var newTime = File.GetLastWriteTimeUtc(newPath).ToString("O");
         var beforeSide = new DiffSide(oldPath, "package", oldSnap.Id, oldSnap.Version, null, oldSnap.SelectedFramework, null, oldTime, oldSnap.Sha256);
         var afterSide = new DiffSide(newPath, "package", newSnap.Id, newSnap.Version, null, newSnap.SelectedFramework, null, newTime, newSnap.Sha256);
 
@@ -492,16 +570,21 @@ internal static class DiffRunner
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
             UseShellExecute = false
         };
+        // Without this a name with an umlaut comes in quotes, as octal numbers.
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("core.quotePath=false");
         psi.ArgumentList.Add("--no-pager");
         psi.ArgumentList.Add("diff");
         psi.ArgumentList.Add("--no-index");
         psi.ArgumentList.Add("--no-color");
         psi.ArgumentList.Add("--no-ext-diff");
         psi.ArgumentList.Add("--");
-        psi.ArgumentList.Add(oldPath);
-        psi.ArgumentList.Add(newPath);
+        // With backslashes git puts each path in quotes and doubles them.
+        psi.ArgumentList.Add(oldPath.Replace(Path.DirectorySeparatorChar, '/'));
+        psi.ArgumentList.Add(newPath.Replace(Path.DirectorySeparatorChar, '/'));
 
         using var process = Process.Start(psi)
             ?? throw new InspectionException("tool-unavailable", "Could not start git for non-.NET diff.");
@@ -569,8 +652,10 @@ internal static partial class DiffText
         // A tool package brings dozens of DLLs along that nobody touched.
         var identical = report.Assemblies.Where(static asm => asm.IdenticalBytes).ToArray();
         if (identical.Length > 0) lines.Add(identical is [var only] ? $"Assembly {only.Name}: identical bytes" : $"{identical.Length} assemblies: identical bytes");
+        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var asm in report.Assemblies.Where(static asm => !asm.IdenticalBytes))
         {
+            var start = lines.Count + 1;
             var shorten = ShortenerFor(asm);
             lines.Add($"Assembly {asm.Name}: {Summary(asm)}");
             foreach (var api in asm.ApiChanges)
@@ -580,13 +665,17 @@ internal static partial class DiffText
                 foreach (var member in api.Removed) lines.Add($"    - {member}");
                 foreach (var member in api.Added) lines.Add($"    + {member}");
             }
-            foreach (var eff in asm.EffectChanges)
+            // What a method touches also changes with a method that it calls, and that one has a line of its own.
+            var itself = asm.AddedMethods.Concat(asm.RemovedMethods).Concat(asm.ChangedMethods).Select(static method => method.Split('(')[0]).ToHashSet(StringComparer.Ordinal);
+            var own = report.MethodBodyDiffStatus == DiffInspector.NormalizedIlStatus ? asm.EffectChanges.Where(eff => itself.Contains($"{eff.Type}.{eff.Method}")).ToArray() : [.. asm.EffectChanges];
+            foreach (var eff in own)
             {
                 var deltas = new List<string>(2);
                 if (!eff.Gained.IsEmpty) deltas.Add($"+{string.Join(",", eff.Gained)}");
                 if (!eff.Lost.IsEmpty) deltas.Add($"-{string.Join(",", eff.Lost)}");
                 lines.Add($"  effect {eff.Change} {shorten(eff.Signature)}: {string.Join(' ', deltas)}");
             }
+            if (own.Length < asm.EffectChanges.Length) lines.Add($"  effect: {asm.EffectChanges.Length - own.Length} more in members the compiler wrote or methods that did not change themselves; --json lists them");
             foreach (var shape in asm.ShapeChanges)
                 lines.Add($"  shape {shape.Kind} {shape.Change}: {shorten(shape.Name)}");
             foreach (var layer in asm.LayerChanges)
@@ -598,6 +687,13 @@ internal static partial class DiffText
                 lines.Add($"  attribute {attribute.Change} on {attribute.Kind} {shorten(attribute.Name)}: {string.Join(" -> ", new[] { attribute.Before, attribute.After }.OfType<string>())}");
             foreach (var item in asm.TypeChanges.Concat(asm.ResourceChanges))
                 lines.Add($"  {item.Kind} {item.Change} {item.Name}: {string.Join(" -> ", new[] { item.Before, item.After }.OfType<string>().Select(static text => text.Length == 0 ? "(none)" : text))}");
+            // An analyzer lies in a folder for each Roslyn version, with the same changes in every one.
+            if (lines.Count > start && !seen.TryAdd(string.Join('\n', lines[start..]), asm.Name))
+            {
+                var first = seen[string.Join('\n', lines[start..])];
+                lines.RemoveRange(start, lines.Count - start);
+                lines.Add($"  the same as in {first}");
+            }
         }
 
         if (report.IsEmpty) lines.Add(report.Assemblies.All(static asm => asm.IdenticalBytes) ? "No differences." : "No differences found, only other bytes.");

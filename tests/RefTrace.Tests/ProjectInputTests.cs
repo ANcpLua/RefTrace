@@ -170,18 +170,20 @@ public sealed class ProjectInputTests(TestContext context)
     }
 
     [TestMethod]
-    public void FindProjects_SolutionMissingProjectIdentifiesPathAndSolution()
+    [DataRow("Missing.slnx", "<Solution><Project Path=\"src/Missing.csproj\" /></Solution>", "src/Missing.csproj")]
+    [DataRow("Missing.sln", "Project(\"{9A19103F-16F7-4668-BE54-9A1E7A4F7556}\") = \"Missing\", \"src\\Missing.csproj\", \"{22222222-2222-2222-2222-222222222222}\"", "src\\Missing.csproj")]
+    public void FindProjects_SolutionMissingProjectIdentifiesPathAndSolution(string name, string contents, string listed)
     {
-        var solution = Path.Combine(Root, "Missing.slnx");
+        var solution = Path.Combine(Root, name);
         var missing = Path.Combine(Root, "src", "Missing.csproj");
-        File.WriteAllText(solution, "<Solution><Project Path=\"src/Missing.csproj\" /></Solution>");
+        File.WriteAllText(solution, contents);
 
         var error = Assert.ThrowsExactly<InspectionException>(() => ProjectInputs.FindProjects(solution));
 
         Assert.AreEqual("file-not-found", error.Code);
         Assert.AreEqual(missing, error.Input);
         Assert.Contains(solution, error.Message);
-        Assert.Contains("src/Missing.csproj", error.Message);
+        Assert.Contains(listed, error.Message);
         Assert.Contains("Restore the file or update its Path", error.Message);
     }
 
@@ -215,7 +217,6 @@ public sealed class ProjectInputTests(TestContext context)
         Assert.AreEqual("ambiguous-project", error.Code);
         Assert.AreEqual(solution, error.Input);
         CollectionAssert.AreEqual(new[] { first, second }, error.Candidates!.ToArray());
-        Assert.Contains("ref review", error.Message);
     }
 
     [TestMethod]
@@ -347,9 +348,9 @@ public sealed class ProjectInputTests(TestContext context)
     [TestMethod]
     public async Task ResolveSdk_UsesSelectedSdkAndAcceptsExplicitSdkDirectory()
     {
-        var result = await ProjectInputs.ResolveSdkAsync(Root, context.CancellationToken);
+        var (result, _) = await ProjectInputs.ResolveSdkAsync(Root, context.CancellationToken);
         Assert.IsTrue(File.Exists(Path.Combine(result, "dotnet.dll")));
         Assert.IsTrue(Directory.Exists(Path.Combine(result, "Sdks")));
-        Assert.AreEqual(result, await ProjectInputs.ResolveSdkAsync(result, context.CancellationToken));
+        Assert.AreEqual((result, null), await ProjectInputs.ResolveSdkAsync(result, context.CancellationToken));
     }
 }

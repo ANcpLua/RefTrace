@@ -46,8 +46,8 @@ public static class ShapesInspector
     // ASP.NET Core and the host create the type argument of these and call its public methods, so no call to them is in any IL.
     private static readonly HashSet<string> CreatesItsTypeArgument = new(StringComparer.Ordinal)
     {
-        "AddCheck", "AddDbContext", "AddDbContextFactory", "AddDbContextPool", "AddEndpointFilter", "AddExceptionHandler", "AddHostedService", "AddHttpClient",
-        "AddOptions", "AddTypeActivatedCheck", "Configure", "ConfigureOptions", "MapGrpcService", "MapHub", "UseMiddleware", "UseStartup"
+        "AddCheck", "AddEndpointFilter", "AddExceptionHandler", "AddHostedService", "AddOptions", "AddTypeActivatedCheck",
+        "Configure", "ConfigureOptions", "MapGrpcService", "MapHub", "UseMiddleware", "UseStartup"
     };
 
     private static readonly string[] BuiltInGatePatterns =
@@ -79,7 +79,7 @@ public static class ShapesInspector
             foreach (var path in paths)
             {
                 var fullPath = Path.GetFullPath(path);
-                opened.Add((File.OpenRead(fullPath), fullPath));
+                opened.Add((PeMetadata.Open(fullPath), fullPath));
                 PeMetadata.RequireCode(opened[^1].Stream, fullPath);
             }
             return ReadCore(opened.Select(item => ((Stream)item.Stream, item.Path)).ToArray(),
@@ -1434,8 +1434,8 @@ public static class ShapesInspector
         return methodName switch
         {
             "AddSingleton" or "TryAddSingleton" or "AddKeyedSingleton" or "TryAddKeyedSingleton" or "AddHostedService" => "singleton",
-            "AddScoped" or "TryAddScoped" or "AddKeyedScoped" or "TryAddKeyedScoped" => "scoped",
-            "AddTransient" or "TryAddTransient" or "AddKeyedTransient" or "TryAddKeyedTransient" => "transient",
+            "AddScoped" or "TryAddScoped" or "AddKeyedScoped" or "TryAddKeyedScoped" or "AddDbContext" or "AddDbContextFactory" or "AddDbContextPool" => "scoped",
+            "AddTransient" or "TryAddTransient" or "AddKeyedTransient" or "TryAddKeyedTransient" or "AddHttpClient" => "transient",
             _ => null
         };
     }

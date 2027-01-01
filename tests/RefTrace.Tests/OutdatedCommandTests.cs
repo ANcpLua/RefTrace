@@ -277,6 +277,30 @@ public sealed class OutdatedCommandTests(TestContext context)
         Assert.EndsWith("\nPASS  nothing is outdated\n", esproj.Output);
     }
 
+    // An .esproj has no packages. An old project has, and dotnet says the same sentence about both.
+    [TestMethod]
+    public async Task ProjectsWithPackagesConfig_AreNamedAsNotChecked()
+    {
+        var machine = new Machine(context);
+        machine.Write("Kunde/packages.config", "<packages/>");
+        machine.Write("Lager/packages.config", "<packages/>");
+        machine.Listing = JsonSerializer.Serialize(new
+        {
+            projects = Array.Empty<object>(),
+            problems = new[] { "Kunde/Kunde.csproj", "Lager/Lager.csproj", "Web/Web.esproj" }.Select(name => new
+            {
+                project = Path.Combine(machine.Root, name), level = "error",
+                text = $"The project '{Path.Combine(machine.Root, name)}' is not a PackageReference project. This command only supports NuGet PackageReference projects."
+            })
+        });
+
+        var result = await RunAsync(machine);
+
+        Assert.AreEqual(2, result.Exit, result.Output);
+        Assert.Contains("not checked: ref does not read packages.config, which these projects use: Kunde/Kunde.csproj, Lager/Lager.csproj\n", result.Output);
+        Assert.DoesNotContain("Web.esproj", result.Output);
+    }
+
     [TestMethod]
     public async Task OneVersionPinnedInSeveralFiles_IsOneRowThatNamesTheFiles()
     {

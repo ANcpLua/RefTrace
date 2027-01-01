@@ -21,7 +21,13 @@ public static class GraphQueries
         var outgoing = IndexOutgoing(graph.Edges);
         var (visited, previous) = BuildParents(graph.RootId, outgoing);
         var path = TraceBack(dependency, nodes, visited, previous);
-        return new(dependency, !path.IsEmpty, path);
+        // Along the reversed edges the dependency reaches everything that leads to it.
+        var (leading, _) = BuildParents(dependency, IndexOutgoing([.. graph.Edges.Select(static edge => edge with { From = edge.To, To = edge.From })]));
+        return new(dependency, !path.IsEmpty, path)
+        {
+            AlsoThrough = [.. outgoing.GetValueOrDefault(graph.RootId, []).Where(id => leading.Contains(id)
+                && !path.Any(node => string.Equals(node.Id, id, StringComparison.OrdinalIgnoreCase)))]
+        };
     }
 
     public static Result<PolicyReport, PolicyFailure> Check(
@@ -89,13 +95,18 @@ public static class GraphQueries
         return new Ok<PolicyReport>(new(graph.SourcePath, graph.Target, false, violations.ToImmutable(), unresolved));
     }
 
-    private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase) =>
-        FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true)
-        || (node is { Kind: "project", ProjectPath: not null }
-            && FileSystemName.MatchesSimpleExpression(
-                pattern.Replace('\\', '/'),
-                node.ProjectPath.Replace('\\', '/'),
-                ignoreCase: ignoreProjectPathCase));
+    // The ID of a project is its package ID, such as ANcpLua.Ward for Ward.Analyzers.csproj, so its file counts as well. A
+    // rule with a slash is about the path and one without about the file: Core* is not everything below a folder Core.
+    private static bool MatchesNode(DependencyNode node, string pattern, bool ignoreProjectPathCase)
+    {
+        if (FileSystemName.MatchesSimpleExpression(pattern, node.Id, ignoreCase: true)) return true;
+        if (node is not { Kind: "project", ProjectPath: not null }) return false;
+        var (rule, path) = (pattern.Replace('\\', '/'), node.ProjectPath.Replace('\\', '/'));
+        var file = path[(path.LastIndexOf('/') + 1)..];
+        return FileSystemName.MatchesSimpleExpression(rule, path, ignoreProjectPathCase)
+            || (rule.Contains('/') ? FileSystemName.MatchesSimpleExpression("*/" + rule, path, ignoreProjectPathCase)
+                : FileSystemName.MatchesSimpleExpression(rule, file, ignoreCase: true) || FileSystemName.MatchesSimpleExpression(rule + ".??proj", file, ignoreCase: true));
+    }
 
     private static Dictionary<string, DependencyNode> IndexNodes(EquatableArray<DependencyNode> nodes)
     {

@@ -19,7 +19,7 @@ internal static class PeMetadata
             foreach (var path in paths)
             {
                 var fullPath = Path.GetFullPath(path);
-                opened.Add((File.OpenRead(fullPath), fullPath));
+                opened.Add((Open(fullPath), fullPath));
                 RequireCode(opened[^1].Stream, fullPath);
             }
             return action(opened);
@@ -29,6 +29,10 @@ internal static class PeMetadata
             foreach (var (stream, _) in opened) stream.Dispose();
         }
     }
+
+    // Opening a directory is "access denied" on macOS and Linux, and sends people looking for permissions.
+    public static FileStream Open(string path)
+        => Directory.Exists(path) ? throw new InspectionException("invalid-argument", "This is a directory. Name the DLL in it.", path) : File.OpenRead(path);
 
     public static (MetadataReader Reader, MetadataNames Names) OpenMetadata(
         PEReader pe,

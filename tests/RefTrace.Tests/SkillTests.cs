@@ -43,6 +43,7 @@ public sealed partial class SkillTests(TestContext context)
     [GeneratedRegex(@"`(?:heavy )?ref (?<call>[a-z][^`…]*)`", RegexOptions.ExplicitCapture, 1000)]
     private static partial Regex Calls();
 
-    [GeneratedRegex(@"^  (?<name>[a-z]+)\s.*\s{2,}\S", RegexOptions.ExplicitCapture | RegexOptions.Multiline, 1000)]
+    // Blanks and not \s, which runs over the end of a line and saw every second command only.
+    [GeneratedRegex(@"^  (?<name>[a-z]+) .* {2,}\S", RegexOptions.ExplicitCapture | RegexOptions.Multiline, 1000)]
     private static partial Regex HelpLine();
 }

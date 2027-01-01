@@ -138,21 +138,21 @@ internal static class SolutionFolder
         return null;
     }
 
-    // global.json and tool manifests; the SDK accepts comments and trailing commas in them.
-    internal static JsonDocument ReadJson(string path) => JsonDocument.Parse(File.ReadAllText(path),
-        new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+    // global.json and tool manifests. Both can hold comments, and dotnet ignores a global.json with a trailing comma.
+    internal static JsonDocument ReadJson(string path, bool allowTrailingCommas = true) => JsonDocument.Parse(File.ReadAllText(path),
+        new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = allowTrailingCommas });
 
-    // The global.json the SDK uses for root, as the report names it, and the SDK version it pins.
-    internal static (string? Path, string? Version) GlobalJson(string root)
+    // The global.json the SDK uses for root, as the report names it, and the SDK version and roll-forward policy it asks for.
+    internal static (string? Path, string? Version, string? RollForward) GlobalJson(string root)
     {
-        if (GlobalJsonPath(root) is not { } path) return (null, null);
+        if (GlobalJsonPath(root) is not { } path) return (null, null, null);
         try
         {
-            using var document = ReadJson(path);
-            return (Shown(path, root), document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("sdk", out var sdk) ? Text(sdk, "version") : null);
+            using var document = ReadJson(path, allowTrailingCommas: false);
+            var sdk = Child(document.RootElement, "sdk").GetValueOrDefault();
+            return (Shown(path, root), Text(sdk, "version"), Text(sdk, "rollForward"));
         }
-        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { return (Shown(path, root), null); }
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { return (Shown(path, root), null, null); }
     }
 
     internal static string? Text(JsonElement element, string name)

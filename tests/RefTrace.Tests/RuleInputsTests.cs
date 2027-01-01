@@ -131,7 +131,7 @@ public sealed class RuleInputsTests(TestContext context)
             Project("{54A90642-561A-4BB1-A94E-469ADEE60C69}") = "web", "web\web.esproj", "{44444444-4444-4444-4444-444444444444}"
             EndProject
             """);
-        CollectionAssert.AreEqual(new[] { Path.Combine(solution.Root, "lib", "Lib.fsproj"), Path.Combine(solution.Root, "src", "App", "App.csproj") }, RuleInputs.Projects(solution.Target).ToArray());
+        CollectionAssert.AreEqual(new[] { Path.Combine(solution.Root, "lib", "Lib.fsproj"), Path.Combine(solution.Root, "src", "App", "App.csproj") }, ProjectInputs.FindProjects(solution.Target).ToArray());
 
         solution.EvaluationFails = true;
         var failed = await Assert.ThrowsExactlyAsync<InspectionException>(() => solution.KeyAsync());

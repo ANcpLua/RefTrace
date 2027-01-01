@@ -60,7 +60,7 @@ public static partial class AotPublishInspector
         }
         var binlog = Path.Combine(output, $"aot-publish-{Guid.NewGuid():N}.binlog");
         var arguments = new List<string> { "publish", project, "-c", "Release", "-r", rid,
-            "-p:PublishAot=true", "-p:TreatWarningsAsErrors=true", "-p:TrimmerSingleWarn=false",
+            "-p:PublishAot=true", "-p:TreatWarningsAsErrors=true",
             "--artifacts-path", artifacts, "-o", Path.Combine(output, "native"), "--nologo",
             $"-bl:{binlog};ProjectImports=None" };
         if (!string.IsNullOrWhiteSpace(targetFramework)) arguments.AddRange(["--framework", targetFramework]);
@@ -112,6 +112,7 @@ public static partial class AotPublishInspector
         var diagnostics = ParseDiagnostics(text);
         if (outcome == "succeeded" && diagnostics.Any(d => d.Severity.Equals("error", StringComparison.OrdinalIgnoreCase)))
             outcome = "failed";
+        if (outcome == "failed") diagnostics = WithReason(diagnostics, text);
         return new(project, rid, "Release", workingDirectory, dotnet, arguments, output, log,
             process.ExitCode, outcome, diagnostics,
             ["This command executed the project's restore, build and publish targets.",
@@ -164,6 +165,13 @@ public static partial class AotPublishInspector
         catch (JsonException) { return new(phase, false, new Dictionary<string, string>(), "MSBuild evaluation output was not valid JSON."); }
     }
 
+    // The linker and most errors of the Native AOT targets have no code, and MSB3073 says only that a command failed. Then
+    // the end of the log is the reason.
+    public static IReadOnlyList<PublishDiagnostic> WithReason(IReadOnlyList<PublishDiagnostic> diagnostics, string log)
+        => diagnostics.Any(static one => one.Severity.Equals("error", StringComparison.OrdinalIgnoreCase) && one.Code != "MSB3073") ? diagnostics
+            : [.. diagnostics, .. SolutionFolder.LastLines(log, 15).Split('\n').Select(static line => line.Trim())
+                .Where(line => diagnostics.All(one => one.Text != line)).Select(static line => new PublishDiagnostic("log", "", line))];
+
     public static IReadOnlyList<PublishDiagnostic> ParseDiagnostics(string text)
         => text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
             .Select(line => (Line: line, Match: DiagnosticPattern().Match(line)))
@@ -172,6 +180,7 @@ public static partial class AotPublishInspector
                 pair.Match.Groups["code"].Value, pair.Line.Trim()))
             .Distinct().ToArray();
 
-    [GeneratedRegex(@"(?:^|:\s*)(?<severity>warning|error)\s+(?<code>(?:IL|CS|BC|FS|CA|IDE|SYSLIB|MSB)\d{4}|NETSDK\d+|NU\d{4})\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // The compiler sums up a package in one line (IL2104, IL3053) and writes "AOT analysis error IL3050" for your own code.
+    [GeneratedRegex(@"(?:^|:\s*)(?:(?:Trim|AOT) analysis )?(?<severity>warning|error)\s+(?<code>(?:IL|CS|BC|FS|CA|IDE|SYSLIB|MSB)\d{4}|NETSDK\d+|NU\d{4})\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DiagnosticPattern();
 }

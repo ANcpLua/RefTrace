@@ -103,7 +103,7 @@ public static partial class SuppressionsInspector
         if (options is { Measure: true, Gate: true } && pin is null)
             throw new InspectionException("tool-not-pinned",
                 $"--gate with --measure needs the jb version in the repository: no tool manifest dotnet reads for this folder pins {InspectCodeNotes.ToolPackage}.", root);
-        var (globalJson, pinnedSdk) = SolutionFolder.GlobalJson(root);
+        var (globalJson, pinnedSdk, _) = SolutionFolder.GlobalJson(root);
         var top = SolutionFolder.FindRepositoryRoot(root) ?? root;
         var inventory = Inventory(root, top);
 

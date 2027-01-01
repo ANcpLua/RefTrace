@@ -17,9 +17,6 @@ public static class SdkInspector
         var compilerPath = Path.Combine(fullPath, "Roslyn", "bincore", "Microsoft.CodeAnalysis.CSharp.dll");
         var compiler = File.Exists(compilerPath) ? AssemblyInspector.Read(compilerPath) : null;
         return new(fullPath, Path.GetFileName(fullPath), native.Length != 0, native,
-            compiler?.Identity.Version, compiler?.InformationalVersion,
-            ["Presence of a native CLI payload does not prove that a particular invocation used it.",
-             "This inspects the supplied SDK directory; it does not establish Rider's selected toolset.",
-             "NativeAOT compilation of your own tool requires separate compatibility and publish checks."]);
+            compiler?.Identity.Version, compiler?.InformationalVersion, []);
     }
 }

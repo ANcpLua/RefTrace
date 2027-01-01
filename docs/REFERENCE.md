@@ -29,16 +29,17 @@ ref api Some.Package 2.0.0 --since 1.4.0
 ref api path/to/Some.Package.2.0.0.nupkg --framework netstandard2.0 --type 'Some.Namespace.*'
 ref diff path/to/old.dll path/to/new.dll
 ref dif path/to/old.nupkg path/to/new.nupkg --framework net10.0
+ref diff Serilog 4.3.0 4.4.2
 ref diff
 ref sdk path/to/App.csproj
 ref review . --catalog-only
 ref review path/to/App.csproj --refresh --package 'NuGet.*'
 ref review path/to/App.slnx --catalog-only --refresh
-ref versions path/to/index.json --current 1.2.3
+ref versions path/to/index.json --current 1.2.3    # for scripts; the list of `ref help` leaves it out
 ref help update
 ref update --json
 ref processes
-ref runtime --pid 12345 --seconds 1 --timeout 30 --modules
+ref runtime --pid 12345 --seconds 1 --timeout 30
 ref reflection path/to/library.dll --json
 ref reflection path/to/library.dll --fail-on-findings
 ref layers path/to/library.dll --forbid 'MyApp.Domain.*=>MyApp.Infrastructure.*' --cycles
@@ -63,12 +64,14 @@ ref unused --gate -c Release --json
 ```
 
 The default terminal view uses Spectre.Console tables, trees and status panels. ANSI is
-disabled for redirected output and `NO_COLOR`; `--plain` gives compact unstyled text.
+disabled for redirected output and `NO_COLOR`. A terminal's width breaks long lines; a pipe or a file
+has no width, so there each name, path and table row stays on one line. `--plain` gives compact unstyled text.
 Add `--json` to any command for structured output; it contains no presentation markup.
 `--plain` and `--json` are mutually exclusive. Quote wildcard patterns so the shell
-passes them to RefTrace. Package/project library IDs match case-insensitively; recorded
-project paths are compared by their real on-disk path (resolving symlinks and the file
-system's case sensitivity). `--type` takes a type's own name, `Scaffold` or `List`, or its full
+passes them to RefTrace. Package and project library IDs match case-insensitively. The ID of a
+project is its package ID, such as `ANcpLua.Ward` for `Ward.Analyzers.csproj`, so `why` and
+`--forbid-project` also find it by its file, `Ward.Analyzers` or `Ward.Analyzers.csproj`, and
+`--forbid-project` by its path, `src/Ward.Analyzers/*`. On Linux the case of the path counts. `--type` takes a type's own name, `Scaffold` or `List`, or its full
 metadata name, with `+` for nesting and a backtick followed by the generic parameter count:
 `Ward.Cli.Scaffold`, ``System.Collections.Generic.List`1``. Case counts. A pattern with `*` or `?` is
 about the full name: `*Client*`, `Ward.*`. A `--type` that matches nothing ends with exit 2, because
@@ -76,7 +79,7 @@ an empty answer reads as a clean one.
 
 `ref api` prints its Markdown document in the terminal view and with `--plain` alike; it has no table view.
 The document is written with line feeds on every platform. `ref warnings`, `ref outdated`, `ref cleanup`,
-`ref suppressions` and `ref unused` print their text reports the same way.
+`ref suppressions`, `ref unused` and `ref runtime` print their text reports the same way.
 
 `--seconds` and `--timeout` accept a decimal point in every locale, as well as the local
 decimal separator. For example, under `de_AT`, `0.25` and `0,25` both mean a quarter
@@ -95,26 +98,49 @@ after the shim exits and the SDK finishes. It contains the final outcome, exit c
 Read it, check `ref version`, and discard it when done.
 
 `--framework` accepts an exact recorded target name, a TFM, or a TFM/RID such as
-`net10.0/linux-x64`. If an artifact has more than one matching target, selection is required.
-The `why` command takes the dependency first and shows one deterministic shortest path,
-including the root project. `assets`, `packages`, `why` and `check` accept an optional input:
-project file, `.slnx` solution containing one .NET project, directory containing one
-project, or explicit assets JSON. Omission means `.`. Directory discovery excludes
-build outputs, version-control folders and symlinked
-subdirectories. Multiple projects produce `ambiguous-project` with candidate paths;
-`review` intentionally includes all discovered projects. MSBuild's evaluated
-`ProjectAssetsFile` is honored, and its recorded project identity must match the input.
-Missing or mismatched restore evidence requires the caller to restore the project. A
+`net10.0/linux-x64`. Without it, `why` and `check` read every framework of a project, while
+`assets` and `packages` return `ambiguous-target` when there are several. A restore for a
+runtime identifier records `net10.0/linux-x64` beside `net10.0`. `why` and `check` read that target too,
+and `why` shows it where it alone has the package, such as
+`runtime.linux-x64.Microsoft.DotNet.ILCompiler`. `assets` and `packages` read it only when `--framework`
+names it. `--framework net10.0` means its runtime identifiers too in `why` and `check`, and leaves out
+the projects of a solution or directory that are not for it.
+
+`assets`, `packages`, `why` and `check` accept an optional project: project file, `.slnx` or
+`.sln` solution, directory, or explicit assets JSON. Omission means `.`. A directory with one
+`.slnx`, or with one `.sln` and no `.slnx`, means that solution, and an answer about it says so
+(`in 18 projects of Shop.slnx`), because a project that it doesn't list is not read. In any other, discovery
+excludes build outputs, version-control folders and symlinked subdirectories. `assets` and
+`packages` need a single project; several produce `ambiguous-project` with candidate paths.
+`why` and `check` read all of them, four at a time, and `review` includes all of them too.
+MSBuild's evaluated `ProjectAssetsFile` is honored, and its recorded project identity must match
+the project. Missing or mismatched restore evidence requires the caller to restore the project. A
 multi-targeted project gets `ProjectAssetsFile` only from the props file that restore writes;
 before its first restore RefTrace names `project.assets.json` in `MSBuildProjectExtensionsPath`
-and returns `restore-required`.
+and returns `restore-required`. A project in the old format with a `packages.config` never gets this file and
+returns `unsupported-project`.
 
-Explicit `.slnx` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
-it does not scan the solution's directory. `review` evaluates all selected projects,
-while graph commands require exactly one and report the listed candidate paths
-otherwise. Paths resolve relative to the solution file, including entries in logical
-solution folders. Both slash styles are accepted, repeated normalized paths are
-selected once, and non-.NET projects and solution items are ignored. Malformed XML,
+The restore leaves out a project reference with `ReferenceOutputAssembly="false"`, as analyzers and source
+generators are referenced, and so `why` and `check --forbid-project` don't see it.
+
+The `why` command takes the dependency first and shows one deterministic shortest path for each
+project that has it, including the root project. The other direct dependencies that lead to it
+stand below the path (`Also through:`), because removing the one shown would not remove the
+package. The last lines name the projects without it (`Not in:`) and those that gave no answer
+(`Not restored:`, or `Not read:` with the reason), with their paths. It ends with exit 0 when a project has it, 1 when
+none has it and all were read, and 2 when none has it and one could not be read. When nothing has
+the name but some IDs contain it, `why` and `packages --package` name up to five of them.
+`check` puts the violations of all projects into one report, a violation that several frameworks
+share once, with the targets that have it. A project that cannot be read ends it with exit 2 and is named, and a
+pass says what it looked at: `PASS: none of 214 packages in 4 projects matches Newtonsoft.Json.` A
+`--forbid-package` that no package ID can match is `invalid-argument`, because it would pass whatever `check` reads:
+`A,B`, `ID@version`, or `--json` where the variable in `--forbid-package $RULE --json` was empty. `--forbid-project`
+refuses an empty value and one that begins with `-`.
+
+Explicit `.slnx` or `.sln` input selects only listed `.csproj`, `.fsproj` and `.vbproj` entries;
+it does not scan the solution's directory. Paths resolve relative to the solution file,
+including entries in logical solution folders. Both slash styles are accepted, repeated normalized paths are
+selected once, and non-.NET projects and solution items are ignored. In a `.slnx`, malformed XML,
 an invalid root, or a project without a Path returns `invalid-solution`; a missing
 listed .NET project returns `file-not-found` with its resolved path. An empty solution
 or one with no .NET projects returns `project-not-found`. Solutions are never read as
@@ -138,8 +164,8 @@ method (C# 15, `runtime-async=on`) has no state machine: its calls have the meth
 `caller` and no `declaredMethod`. Lambdas and local functions are reported under their
 compiler-generated names only. A call in a type with `[GeneratedCode]` has `isGenerated` in the JSON.
 The text counts these and lists the others, and `--fail-on-findings` leaves them out: the JSON source
-generator writes hundreds of them so that a program can be trimmed. `reflection`, `effects`, `layers`
-and `shapes` refuse a reference assembly, which has no code to read.
+generator writes hundreds of them so that a program can be trimmed. `reflection`, `effects`, `layers`,
+`shapes` and `aot inspect` refuse a reference assembly, which has no code to read.
 
 `layers` reads managed metadata and IL across one or more DLL/EXE files without loading them
 to build the static type and namespace dependency graph. Every edge records its source type,
@@ -249,10 +275,12 @@ What is reported although it can't happen:
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
 constructors, types that ASP.NET Core or the host creates and calls (`UseMiddleware<T>`,
-`AddHostedService<T>`, `MapGrpcService<T>` and a dozen more, by name), test/initializer attributes and
-`--entry` globs; DI constructor cycles and captive dependencies (`Singleton` depending directly or transitively on `Scoped` or `Transient` services
-registered via `Add*`/`TryAdd*`); decorator and composite wrapper shapes (implements `T`, stores
-`T` or a collection of `T`, accepts it in a constructor, and delegates to `T` in IL); and string
+`AddHostedService<T>`, `MapGrpcService<T>` and others, by name), test/initializer attributes and
+`--entry` globs; DI constructor cycles and captive dependencies (`Singleton` depending directly or
+transitively on `Scoped` or `Transient` services registered via `Add*`/`TryAdd*`; a hosted service is a
+singleton, a context of `AddDbContext<T>` scoped and a client of `AddHttpClient<T>` transient);
+decorator and composite wrapper shapes (implements `T`, stores `T` or a collection of `T`, accepts it
+in a constructor, and delegates to `T` in IL); and string
 literals (`ldstr`) passed to built-in feature-flag/configuration/`AppContext`/environment gates
 or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-cycle`,
 `unreachable`) enforces an exit-1 policy. Known limit: generic interface or base-class dispatch is
@@ -269,7 +297,9 @@ ReadyToRun is not treated as Native AOT.
 `aot publish` explicitly runs the project's restore/build/publish targets with Native AOT
 enabled and warnings as errors. It requires a dedicated output directory and records the
 selected SDK version, exact arguments, working directory, RID, UTC interval, exit code,
-compiler diagnostics, unique text log and binary log. Each run gets a new subdirectory
+compiler diagnostics, unique text log and binary log. The linker and most errors of the Native AOT
+targets have no code, so a failure without a coded reason ends with the last 15 lines of the log
+(`severity` is `log`). Each run gets a new subdirectory
 under `--output`, so older outputs cannot be mistaken for the latest audit. `--framework`
 selects the inner target of a multi-targeted project. The report also contains a labeled
 MSBuild property snapshot from evaluation before publish; targets may change values later.
@@ -653,7 +683,7 @@ same input as `warnings` and runs in the solution's folder.
   version and answer across the projects that hit them. An error-level problem in the answer, such as a restore that failed inside
   the command, is a check that could not run; the answer still is valid JSON without projects, and would
   otherwise read as "nothing outdated". `is not a PackageReference project`, which every `.esproj` gets, is
-  no failure.
+  no failure, but a project with a `packages.config` gets it too, and those are named as not checked.
 * **Pins.** What that command leaves out: the local tools that `dotnet tool list --local` resolves, the
   `msbuild-sdks` of the `global.json` the SDK uses (the first one up the folders, comments allowed), and the
   tools of a manifest that dotnet never reads. dotnet looks for `.config/dotnet-tools.json`, then
@@ -934,7 +964,7 @@ configuration, and `-f` restricts inspection to one target framework.
      `ref check --forbid-package` to fail on a specific package). `<PrunePackageReference>` is recommended only
      for `Microsoft.Testing.Extensions.Telemetry`.
 
-`unused` exits 2 with `restore-required`, `build-required`, `evaluation-failed`, `build-failed`, or
+`unused` exits 2 with `restore-required`, `unsupported-project` (`packages.config`), `build-required`, `evaluation-failed`, `build-failed`, or
 `mismatched-assets` when required artifacts are missing or unreadable. It also exits 2, with
 `unreadable-source`, instead of calling a package unused when only the source could show its use, because the
 compiler strips its `[Conditional]` attributes, and a source file could not be read. Otherwise it exits 1 when any finding has
@@ -947,7 +977,7 @@ Exit codes:
 | --- | --- |
 | 0 | Successful inspection, dependency path found, policy passed, no warning or error from `warnings`, nothing listed by `outdated`, a `cleanup` during which no other file changed, no suppression that fails, or no failing dependency finding from `unused` |
 | 1 | Forbidden dependency found, no path to the requested dependency, reflection findings with `--fail-on-findings`, `layers` boundary violations or cycles under `--cycles`, `effects` that `--pure` or `--forbid` forbids (with `--since`, gained ones), `shapes` hazards matching `--fail-on`, a warning or an error from `warnings`, something listed by `outdated`, another file changed while `cleanup` ran, a suppression that fails, or a failing dependency finding from `unused` |
-| 2 | Invalid input, unsupported artifact, failed restore, missing build output (`build-required`), ambiguous target, inconclusive policy, an engine of `warnings`, `cleanup`, `suppressions` or `unused` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
+| 2 | Invalid input, unsupported artifact, failed restore, missing build output (`build-required`), ambiguous target, inconclusive policy, a project that `check` could not read, or that `why` could not read when no other has the dependency, an engine of `warnings`, `cleanup`, `suppressions` or `unused` that could not run, or a check of `outdated` or an issue of `suppressions --online` that could not be checked |
 
 For `runtime`, exit 0 additionally requires completed CLR rundown with no reported lost
 events and at least one assembly identity. Partial observations are returned with exit 2.
@@ -997,18 +1027,23 @@ does not establish AOT compatibility.
   matching types that an assembly forwards, with the assembly each is in. When `--type` matches nothing but forwarded
   types, both commands end with exit 2 and name the first one and its assembly. Two versions are compared in the
   framework folder each of them selects; pass `--framework` to compare the same folder on both sides.
-* **Packages in `ref diff`:** Of `lib/` and `ref/` one framework folder is compared: the newest that both packages have,
-  or the one of `--framework`. When they share none, a note says which two were taken. An assembly that lies in both is
-  taken from `lib/`, because one in `ref/` has no method bodies. Every other DLL or EXE of the package (`analyzers/`,
-  `tools/`, build tasks) is compared with the one at the same path, so an analyzer that lies in the folders of three
-  Roslyn versions is compared three times. Native DLLs and satellite assemblies are compared by the hash of the file, as
-  every file of the package is. Of the `.nuspec` the ID, the version, the description, the tags and the dependencies are
-  compared, and any other change in it shows as another hash.
-* **Directories in `ref diff`:** Each managed DLL and EXE that both directories have at the same path is compared,
-  except satellite assemblies. `git diff --no-index` then compares both directories as a whole, so its part also lists
-  files that only one of them has, native DLLs, and each DLL that was built again as a binary file that differs, also
-  when nothing in it changed. A directory can be given as a link (`current -> v2`). In it, links to files are followed
-  and links to directories aren't. An assembly that can't be read is named in a note.
+* **Packages in `ref diff`:** `ref diff Serilog 4.3.0 4.4.2` downloads both versions from `--source`, and without the
+  second version it takes the newest listed stable one. Of `lib/` and `ref/` one framework folder is compared: the
+  newest that both packages have, or the one of `--framework`. When they share none, a note says which two were taken.
+  An assembly that lies in both is taken from `lib/`, because one in `ref/` has no method bodies. Every other DLL or EXE
+  of the package (`analyzers/`, `tools/`, build tasks) is compared with the one at the same path, so an analyzer that
+  lies in the folders of three Roslyn versions is compared three times. Native DLLs and satellite assemblies are
+  compared by the hash of the file, as every file of the package is. Of the `.nuspec` the ID, the version, the
+  description, the tags and the dependencies are compared, and any other change in it shows as another hash.
+* **Effects in `ref diff`:** The text names an effect only for a method that is new, gone or changed itself, and counts
+  the others: members that the compiler wrote, such as the setter of an auto-property, and methods that did not change
+  themselves, because the effect came through a method they call or a field that changed. `effectChanges` in the JSON has all of them, and so has the text when method bodies are not compared.
+* **Directories in `ref diff`:** Two version directories of the NuGet cache (`~/.nuget/packages/serilog/4.3.0`) are compared as packages. Else each managed
+  DLL and EXE that both directories have at the same path is compared, except satellite assemblies. `git diff
+  --no-index` then compares both directories as a whole, so its part also lists files that only one of them has and
+  native DLLs. The compared assemblies are left out of it. So are the `.pdb` and the documentation (`<doc>`) `.xml` of the
+  same name beside an assembly that differs, which every build writes anew; a note says how many. A directory can be given as a link (`current -> v2`). In it, links to files are
+  followed and links to directories aren't. An assembly that can't be read is named in a note.
 * **`--type` in `ref diff`:** Only the matching types are compared, and the layers, which are about namespaces, are left
   out.
 * **Method bodies in `ref diff`:** A method is changed when its compiled body does something else, and a rebuild of the
@@ -1118,13 +1153,20 @@ does not establish AOT compatibility.
     does not print it.
   * A method that is virtual and final in metadata, such as an implicit interface
     implementation, is not printed as `virtual`.
-* **Runtime observation:** `processes` lists processes advertising .NET diagnostics.
+* **Runtime observation:** `processes` lists processes advertising .NET diagnostics. It asks each one for its
+  entry assembly (`entryAssembly` in `--json`) and shows it where it differs from the process name, as in
+  `dotnet Shop`. A process that doesn't answer within 500 ms keeps its plain name. One whose port refuses the
+  connection is left out: a killed process leaves its socket behind, and another program can have its number.
   `runtime` attaches to an explicitly chosen PID, observes loader events for `--seconds`,
   then requests CLR rundown so previously loaded assemblies can also be reported.
   The report includes target and observer PIDs, UTC interval, assembly identities,
   module paths, load/unload evidence, rundown status and event loss. This is an observed
   interval, not an atomic memory snapshot. It does not infer AssemblyLoadContext names
   or a dependency graph between the observed assemblies.
+  The text has one line per assembly, `<name> <assembly version>`, under the directory it was loaded
+  from: the app's directories, then assemblies without a file, then the shared frameworks. A line
+  appears twice when the process loaded that DLL twice, and `(unloaded)` marks one that was unloaded
+  meanwhile. Its second line is the verdict, `COMPLETE` or `INCONCLUSIVE` (exit 2). `--json` has the rest.
 * **Diagnostics availability:** live observation needs an accessible diagnostic port and
   compatible EventPipe protocol. It has been exercised with .NET 10 and .NET 11 CoreCLR.
   Native AOT processes, disabled diagnostics, permissions and container boundaries can
@@ -1133,8 +1175,9 @@ does not establish AOT compatibility.
   the observer's Spectre.Console/diagnostics dependencies into that process.
 * **SDK files:** `sdk` locates the SDK selected in the supplied project/directory context
   using `dotnet --version` and `dotnet --list-sdks`, or reads an explicit SDK installation
-  directory. It reports known native CLI
-  payload files and the bundled Roslyn compiler's assembly/informational version.
+  directory. It says why `dotnet` takes this one (`notes` in `--json`): what the `global.json` it found asks for,
+  or that there is none, or none that names a version in valid JSON, and the newest installed SDK is taken. An explicit directory has no such line. It reports
+  known native CLI payload files and the bundled Roslyn compiler's assembly/informational version.
   Presence does not prove activation for a particular invocation or Rider's toolset choice.
 * **Artifact limits:** neither static artifact proves dynamic loads, the SDK that performed
   a historical build, the runtime binding of every reference, or the target of dynamically
@@ -1170,8 +1213,16 @@ a stable machine-readable identifier. Optional `input` identifies the input that
 `restore-required`, `build-required`, `mismatched-assets`, `unreadable-source`, `restore-failed`, `evaluation-failed`,
 `sdk-unavailable`, `ambiguous-sdk`, `tool-unavailable`, `output-exists`, `review-failed`,
 `package-not-found`, `version-not-found`, `feed-unavailable`, `build-failed`, `inspection-failed`, `cleanup-failed`, `tool-not-pinned`, `cache-lock-timeout`,
-`invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `inconclusive-policy`, `diagnostics-unavailable`,
+`invalid-artifact`, `unsupported-artifact`, `unsupported-installation`, `unsupported-project`, `inconclusive-policy`, `diagnostics-unavailable`,
 `access-denied`, `io-error`, `timeout` and `cancelled`. Absolute paths are machine-specific.
+
+Asked of several projects or frameworks, `why` returns the report of the first one that has the
+dependency, or of the first one, and adds `reports`, the report of each with its `project`, and
+`unreadProjects`, an error for each project that could not be read. `trace.alsoThrough` holds the other
+direct dependencies that lead to it. The one report of `check` then has the solution or directory as
+`sourcePath` and all frameworks in `target`, and each violation has a `target` with those it is in. `summary` says what a passed `check` looked at, and
+`hint`, in `why` and `packages --package`, names up to five IDs that contain a name nothing has. When a
+solution, several projects or several targets were asked, `input` in `why` is that solution, directory or project.
 
 Schema 2 removes the old compact member-name records, omits unrequested package asset
 arrays, and replaces the generic `invalid-input` code with specific errors. JSON is

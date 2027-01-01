@@ -1,6 +1,6 @@
 namespace RefTrace.Runtime;
 
-public sealed record DiagnosticProcess(int ProcessId, string Name);
+public sealed record DiagnosticProcess(int ProcessId, string Name, string? EntryAssembly = null);
 public sealed record RuntimeModule(long ModuleId, string IlPath, string NativePath);
 public sealed record ObservedAssembly(int ClrInstanceId, long AssemblyId, long AppDomainId,
     string FullName, bool SeenInRundown, bool LoadObserved, bool UnloadObserved,
