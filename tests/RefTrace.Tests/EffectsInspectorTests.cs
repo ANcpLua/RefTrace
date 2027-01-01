@@ -598,6 +598,16 @@ namespace RefTrace.Tests
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return output.ToArray();
         }
+
+        [TestMethod]
+        public void Read_SealedDelegateInInteriorBucket_IsExcludedFromNonDelegateReturnType()
+        {
+            var report = EffectsInspector.Read(
+                [TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.DelegateInteriorCaller"], Forbidden = ["mutable-static"] });
+
+            Assert.IsTrue(report.Passed, string.Join("; ", report.Methods.SelectMany(m => m.Findings).Select(f => f.Evidence.Reason)));
+        }
     }
 }
 
@@ -752,5 +762,31 @@ namespace RefTrace.EffectFixtures
     {
         public static string CallInt(DualHandler handler) => ((IDualHandler<int>)handler).Handle(1);
         public static string CallString(DualHandler handler) => ((IDualHandler<string>)handler).Handle("x");
+    }
+
+    public sealed class DelegateInteriorQueue<T>
+    {
+        public delegate bool ItemHandler(T item);
+
+        private static readonly ItemHandler DefaultHandler = static _ => true;
+        private readonly List<object> _entries = [];
+
+        public T Take(T fallback) => Take(fallback, DefaultHandler);
+
+        private T Take(T fallback, ItemHandler handler)
+        {
+            _entries.Add(fallback!);
+            _entries.Add(handler);
+            return (T)_entries[0];
+        }
+    }
+
+    public static class DelegateInteriorCaller
+    {
+        public static void MutateStream(DelegateInteriorQueue<Stream> queue, Stream fallback)
+        {
+            var stream = queue.Take(fallback);
+            stream.SetLength(0);
+        }
     }
 }
