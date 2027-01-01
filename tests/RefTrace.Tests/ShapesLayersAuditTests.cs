@@ -5,6 +5,7 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using RefTrace.AuditFixtures.Shapes;
 using RefTrace.Core;
 using RefTrace.Metadata;
@@ -278,6 +279,16 @@ namespace RefTrace.Tests
 
             Assert.IsNotNull(method.Location);
             Assert.Contains("int Forgotten()", File.ReadLines(method.Location.File).ElementAt(method.Location.Line - 1));
+        }
+
+        [TestMethod]
+        public void Shapes_AKeyedService_GoesOnlyToWhoAsksForItsKey()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.AuditFixtures.Shapes.Keyed*");
+
+            Assert.IsEmpty(report.ConstructorCycles);
+            Assert.AreSequenceEqual(["KeyedSession -> IKeyedClock (KeyedRequestClock)"],
+                report.CaptiveDependencies.Select(c => string.Join(" -> ", c.Chain).Replace("RefTrace.AuditFixtures.Shapes.", "", StringComparison.Ordinal)));
         }
 
         [TestMethod]
@@ -1020,6 +1031,7 @@ namespace RefTrace.AuditFixtures.Shapes
         public static Type AddSingleton(Type serviceType, object instance) => serviceType;
         public static Type AddSingleton(Type serviceType, Func<object, object> factory) => serviceType;
         public static Type AddKeyedSingleton<TImpl>(object key) => typeof(TImpl);
+        public static (Type, Type) AddKeyedSingleton<TService, TImpl>(object key) => (typeof(TService), typeof(TImpl));
         public static (Type, Type) AddKeyedScoped<TService, TImpl>(object key) => (typeof(TService), typeof(TImpl));
         public static Type AddScoped<TService>(Func<object, TService> factory) => typeof(TService);
         public static Type AddSingletonCacheEntry<T>() => typeof(T);
@@ -1046,6 +1058,41 @@ namespace RefTrace.AuditFixtures.Shapes
             => (DiAuditContainer.AddDbContext<CapturedContext>(), DiAuditContainer.AddHttpClient<ICapturedClient, CapturedClient>(), DiAuditContainer.AddSingleton<CapturingCache>());
     }
 
+    public interface IKeyedStore;
+
+    public sealed class KeyedSqlStore : IKeyedStore;
+
+    // A cache in front of the store with the key "sql". It is registered without a key and with another one, and never gets itself.
+    public sealed class KeyedCachingStore([FromKeyedServices("sql")] IKeyedStore inner) : IKeyedStore
+    {
+        public IKeyedStore Inner { get; } = inner;
+    }
+
+    public interface IKeyedClock;
+
+    public sealed class KeyedSystemClock : IKeyedClock;
+
+    public sealed class KeyedRequestClock : IKeyedClock;
+
+    public sealed class KeyedReport(IKeyedClock clock)
+    {
+        public IKeyedClock Clock { get; } = clock;
+    }
+
+    public sealed class KeyedSession([FromKeyedServices("request")] IKeyedClock clock)
+    {
+        public IKeyedClock Clock { get; } = clock;
+    }
+
+    public static class KeyedBootstrapper
+    {
+        public static object Register() => (
+            DiAuditContainer.AddKeyedSingleton<IKeyedStore, KeyedSqlStore>("sql"), DiAuditContainer.AddSingleton<IKeyedStore, KeyedCachingStore>(),
+            DiAuditContainer.AddKeyedSingleton<IKeyedStore, KeyedCachingStore>("cached"),
+            DiAuditContainer.AddSingleton<IKeyedClock, KeyedSystemClock>(), DiAuditContainer.AddKeyedScoped<IKeyedClock, KeyedRequestClock>("request"),
+            DiAuditContainer.AddSingleton<KeyedReport>(), DiAuditContainer.AddSingleton<KeyedSession>());
+    }
+
     public interface IDiAuditKeyedDep
     {
         int Read();
@@ -1056,7 +1103,7 @@ namespace RefTrace.AuditFixtures.Shapes
         public int Read() => 1;
     }
 
-    public sealed class DiAuditKeyedRoot(IDiAuditKeyedDep dep)
+    public sealed class DiAuditKeyedRoot([FromKeyedServices("k")] IDiAuditKeyedDep dep)
     {
         public int Run() => dep.Read();
     }

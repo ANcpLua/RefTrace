@@ -13,6 +13,8 @@ public static class ShapesInspector
 {
     private const string FactoryImplementationMarker = "<factory>";
     private const string InstanceImplementationMarker = "<instance>";
+    // The key of a keyed service that is no string literal. A literal stands in quotes, and null is a service without a key.
+    private const string SomeKey = "?";
 
     public static IReadOnlyList<string> PolicyKinds { get; } =
     [
@@ -126,13 +128,14 @@ public static class ShapesInspector
         bool IsAbstractOrInterface,
         IReadOnlyList<(string Assembly, string Type)> BaseAndInterfaces,
         IReadOnlyList<(string Name, string FieldAssembly, string FieldType, string? ElementAssembly, string? ElementType)> InstanceFields,
-        IReadOnlyList<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType)>> Constructors);
+        IReadOnlyList<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType, string? Key)>> Constructors);
 
     private sealed record DiRegistrationEntry(
         DiRegistration Report,
         string ServiceAssembly,
         string ImplementationAssembly,
-        bool IsConstructedByDi);
+        bool IsConstructedByDi,
+        string? Key);
 
     private static ShapesReport ReadCore(
         IReadOnlyList<(Stream Stream, string SourcePath)> inputs,
@@ -224,8 +227,8 @@ public static class ShapesInspector
                         fields.Add((reader.GetString(field.Name), decoded.Assembly, decoded.Name, decoded.ElementAssembly, decoded.ElementName));
                     }
 
-                    var publicCtors = new List<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType)>>();
-                    var internalCtors = new List<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType)>>();
+                    var publicCtors = new List<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType, string? Key)>>();
+                    var internalCtors = new List<IReadOnlyList<(string ParamAssembly, string ParamType, string? ElementAssembly, string? ElementType, string? Key)>>();
                     foreach (var methodHandle in typeDef.GetMethods())
                     {
                         var method = reader.GetMethodDefinition(methodHandle);
@@ -235,7 +238,8 @@ public static class ShapesInspector
                         if (access is not (MethodAttributes.Public or MethodAttributes.Assembly or MethodAttributes.FamORAssem))
                             continue;
                         var sig = method.DecodeSignature(sigTypes, null);
-                        var paramList = sig.ParameterTypes.Select(p => (p.Assembly, p.Name, p.ElementAssembly, p.ElementName)).ToArray();
+                        var keys = ServiceKeys(reader, names, sigTypes, method);
+                        var paramList = sig.ParameterTypes.Select((p, i) => (p.Assembly, p.Name, p.ElementAssembly, p.ElementName, keys.GetValueOrDefault(i + 1))).ToArray();
                         if (access == MethodAttributes.Public)
                             publicCtors.Add(paramList);
                         else
@@ -775,6 +779,10 @@ public static class ShapesInspector
         List<DiRegistrationEntry> registrations)
     {
         var hasFactoryParam = callSig.ParameterTypes.Any(p => IsFactoryDelegateType(p.Name));
+        // The first parameter that takes an object takes the key.
+        var key = !methodName.Contains("Keyed", StringComparison.Ordinal) ? null
+            : callSig.ParameterTypes.Zip(popped.Skip(argOffset)).FirstOrDefault(static p => p.First.Name == "Object").Second is { Kind: StackValueKind.StringLiteral } literal
+                ? $"\"{literal.StringValue}\"" : SomeKey;
 
         if (targetHandle.Kind == HandleKind.MethodSpecification)
         {
@@ -784,7 +792,7 @@ public static class ShapesInspector
             {
                 registrations.Add(new(
                     new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, typeArgs[1].Name),
-                    typeArgs[0].Assembly, typeArgs[1].Assembly, IsConstructedByDi: !hasFactoryParam));
+                    typeArgs[0].Assembly, typeArgs[1].Assembly, IsConstructedByDi: !hasFactoryParam, key));
             }
             else if (typeArgs.Length == 1)
             {
@@ -792,19 +800,19 @@ public static class ShapesInspector
                 {
                     registrations.Add(new(
                         new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, FactoryImplementationMarker),
-                        typeArgs[0].Assembly, "", IsConstructedByDi: false));
+                        typeArgs[0].Assembly, "", IsConstructedByDi: false, key));
                 }
                 else if (callSig.ParameterTypes.Any(p => p.Name == "!!0"))
                 {
                     registrations.Add(new(
                         new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, InstanceImplementationMarker),
-                        typeArgs[0].Assembly, "", IsConstructedByDi: false));
+                        typeArgs[0].Assembly, "", IsConstructedByDi: false, key));
                 }
                 else
                 {
                     registrations.Add(new(
                         new(callerLocation, ilOffset, lifetime, typeArgs[0].Name, typeArgs[0].Name),
-                        typeArgs[0].Assembly, typeArgs[0].Assembly, IsConstructedByDi: true));
+                        typeArgs[0].Assembly, typeArgs[0].Assembly, IsConstructedByDi: true, key));
                 }
             }
             return;
@@ -826,7 +834,7 @@ public static class ShapesInspector
             {
                 registrations.Add(new(
                     new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, implVal.TypeValue.Name),
-                    svcVal.TypeValue.Assembly, implVal.TypeValue.Assembly, IsConstructedByDi: !hasFactoryParam));
+                    svcVal.TypeValue.Assembly, implVal.TypeValue.Assembly, IsConstructedByDi: !hasFactoryParam, key));
             }
             return;
         }
@@ -840,7 +848,7 @@ public static class ShapesInspector
             {
                 registrations.Add(new(
                     new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, FactoryImplementationMarker),
-                    svcVal.TypeValue.Assembly, "", IsConstructedByDi: false));
+                    svcVal.TypeValue.Assembly, "", IsConstructedByDi: false, key));
                 return;
             }
 
@@ -851,13 +859,13 @@ public static class ShapesInspector
             {
                 registrations.Add(new(
                     new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, InstanceImplementationMarker),
-                    svcVal.TypeValue.Assembly, "", IsConstructedByDi: false));
+                    svcVal.TypeValue.Assembly, "", IsConstructedByDi: false, key));
                 return;
             }
 
             registrations.Add(new(
                 new(callerLocation, ilOffset, lifetime, svcVal.TypeValue.Name, svcVal.TypeValue.Name),
-                svcVal.TypeValue.Assembly, svcVal.TypeValue.Assembly, IsConstructedByDi: true));
+                svcVal.TypeValue.Assembly, svcVal.TypeValue.Assembly, IsConstructedByDi: true, key));
         }
     }
 
@@ -1288,10 +1296,19 @@ public static class ShapesInspector
             if (!list.Any(r => r.ImplementationAssembly == entry.ImplementationAssembly
                 && r.Report.ImplementationType == entry.Report.ImplementationType
                 && r.Report.Lifetime == entry.Report.Lifetime
-                && r.IsConstructedByDi == entry.IsConstructedByDi))
+                && r.IsConstructedByDi == entry.IsConstructedByDi
+                && r.Key == entry.Key))
             {
                 list.Add(entry);
             }
+        }
+
+        // What the container hands to a parameter: the services of the key in its [FromKeyedServices], else the ones without a key.
+        List<DiRegistrationEntry> RegistrationsFor(string assembly, string type, string? serviceKey)
+        {
+            List<DiRegistrationEntry> Of(string service) => regsByService.GetValueOrDefault((assembly, service), [])
+                .FindAll(r => r.Key == serviceKey || r.Key is not null && serviceKey is not null && (r.Key == SomeKey || serviceKey == SomeKey));
+            return Of(type) is { Count: > 0 } exact ? exact : Of(StripGenericArgs(type));
         }
 
         var collidingTypeNames = typeInfosByKey.Keys
@@ -1320,12 +1337,11 @@ public static class ShapesInspector
             ctorNodes.Add(fromNode);
             // Select the constructor with the most parameters (standard DI greedy constructor selection).
             var selectedCtor = info.Constructors.OrderByDescending(c => c.Count).First();
-            foreach (var (paramAsm, paramType, elemAsm, elemType) in selectedCtor)
+            foreach (var (paramAsm, paramType, elemAsm, elemType, serviceKey) in selectedCtor)
             {
                 var depAsm = elemType is not null ? elemAsm! : paramAsm;
                 var depType = elemType ?? paramType;
-                if (regsByService.TryGetValue((depAsm, depType), out var impls)
-                    || regsByService.TryGetValue((depAsm, StripGenericArgs(depType)), out impls))
+                if (RegistrationsFor(depAsm, depType, serviceKey) is { Count: > 0 } impls)
                 {
                     foreach (var impl in impls)
                     {
@@ -1372,12 +1388,11 @@ public static class ShapesInspector
                 if (!TryGetTypeInfo(typeInfosByKey, currentImpl.Assembly, currentImpl.Type, out var info) || info.Constructors.Count == 0) continue;
                 var selectedCtor = info.Constructors.OrderByDescending(c => c.Count).First();
 
-                foreach (var (paramAsm, paramType, elemAsm, elemType) in selectedCtor)
+                foreach (var (paramAsm, paramType, elemAsm, elemType, serviceKey) in selectedCtor)
                 {
                     var depAsm = elemType is not null ? elemAsm! : paramAsm;
                     var depService = elemType ?? paramType;
-                    if (regsByService.TryGetValue((depAsm, depService), out var depRegs)
-                        || regsByService.TryGetValue((depAsm, StripGenericArgs(depService)), out depRegs))
+                    if (RegistrationsFor(depAsm, depService, serviceKey) is { Count: > 0 } depRegs)
                     {
                         foreach (var depEntry in depRegs)
                         {
@@ -1570,6 +1585,35 @@ public static class ShapesInspector
         {
             // The size of an enum is a guess (int), and a wrong one ends here.
             return [];
+        }
+    }
+
+    // What [FromKeyedServices("sql")] asks for, by the number of the parameter. With null for the key it asks for a service without one.
+    private static Dictionary<int, string> ServiceKeys(MetadataReader reader, MetadataNames names, TypeArgSignatureProvider types, MethodDefinition constructor)
+    {
+        Dictionary<int, string> keys = [];
+        foreach (var parameter in constructor.GetParameters().Select(reader.GetParameter))
+            foreach (var attribute in parameter.GetCustomAttributes().Select(reader.GetCustomAttribute))
+                if (names.Method(attribute.Constructor).Type == "Microsoft.Extensions.DependencyInjection.FromKeyedServicesAttribute" && KeyIn(attribute) is { } key)
+                    keys[parameter.SequenceNumber] = key;
+        return keys;
+
+        string? KeyIn(CustomAttribute attribute)
+        {
+            try
+            {
+                return attribute.DecodeValue(types).FixedArguments switch
+                {
+                    [{ Value: string key }] => $"\"{key}\"",
+                    [{ Value: null }] => null,
+                    _ => SomeKey
+                };
+            }
+            catch (BadImageFormatException)
+            {
+                // An enum that is no int.
+                return SomeKey;
+            }
         }
     }
 

@@ -317,7 +317,9 @@ or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-c
 matched by method name and parameter-shape arity without comparing closed type arguments, so a call
 through `IHandler<Order>` treats every `IHandler<T>` implementation's matching override (such as
 `IHandler<Invoice>`, even if never constructed) as reachable. A constructor that takes its own type,
-as a copy constructor or a linked list does, is a cycle only when the container creates that type.
+as a copy constructor or a linked list does, is a cycle only when the container creates that type. A parameter with
+`[FromKeyedServices("sql")]` gets only the services registered with that key, and every other one only those without a key. A
+key that is no string literal stands for any.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
