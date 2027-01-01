@@ -174,7 +174,7 @@ namespace RefTrace.Tests
                     ns.RefTrace.PictureFixtures.Api -->|1| ns.RefTrace.PictureFixtures.Domain.Stock
                     linkStyle 0,1 stroke:red,stroke-width:3px
 
-                """, text, ignoreCase: false);
+                """, text.ReplaceLineEndings("\n"), ignoreCase: false);
         }
 
         [TestMethod]
@@ -188,7 +188,7 @@ namespace RefTrace.Tests
                     ns.RefTrace.PictureFixtures.Domain["RefTrace.PictureFixtures.Domain"]
                     ns.RefTrace.PictureFixtures.Api -->|2| ns.RefTrace.PictureFixtures.Domain
 
-                """, text, ignoreCase: false);
+                """, text.ReplaceLineEndings("\n"), ignoreCase: false);
         }
 
         // Written as they are, these names end in a parse error. Mermaid 10.9, 11.17 and 13.0 read this text.
@@ -204,7 +204,7 @@ namespace RefTrace.Tests
                     ns.end["end"]
                     ns.R_xE4_ume._x22_A_x22__x20__x23_1["Räume.#34;A#34; #35;1"]
                     ns -->|3| ns._x3C_Impl_x3E_.List_x60_1
-                """, text);
+                """, text.ReplaceLineEndings("\n"));
         }
 
         [TestMethod]
