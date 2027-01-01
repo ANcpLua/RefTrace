@@ -104,7 +104,12 @@ internal sealed partial class MethodEffects
                 isCertain ? null : called.DisplayName));
         }
         if (!isComplete) returned = NodeSets.Union(returned, External(called, on, arguments, receiverIsStruct));
-        return new(Matching(returned, called.Return), called.Return);
+        AwaitedCheck? awaitedTest = definition is null && _method.IsAsyncStateMachineBody
+            && EffectCatalog.IsAwaiterIsCompleted(on.Name, called.Name)
+            && arguments.Length > 0 && arguments[0].Nodes is [var awaiterId]
+            && _nodes[awaiterId] is { Kind: EffectNodeKind.Variable, Variable: var awaitedVariable }
+                ? new(awaitedVariable, TrueWhenCompleted: true) : null;
+        return new(Matching(returned, called.Return), called.Return, AwaitedTest: awaitedTest);
     }
 
     // The scanned methods a call can reach, whether that is certain, and whether code outside the scan is no target.
@@ -180,8 +185,10 @@ internal sealed partial class MethodEffects
         var instruction = _operations[_index].Code.ToString();
         var knownCall = KnownOf(called, on);
         var known = knownCall.Effect;
-        // The generated MoveNext takes the result of a task that has completed; what it hides is asked for again.
-        if (known is { Kind: EffectKind.SyncOverAsync } && _method.StateMachineOwner is not null) known = EffectCatalog.Classify(called, on, isStateMachineBody: true);
+        // The generated MoveNext takes the result of a task that has completed; manual GetAwaiter().GetResult() on an
+        // un-awaited task, or inside a synchronous iterator, still blocks and must be reported.
+        if (known is { Kind: EffectKind.SyncOverAsync } && _method.IsAsyncStateMachineBody && IsAwaitedReceiver(arguments))
+            known = EffectCatalog.Classify(called, on, isStateMachineBody: true);
         if ((known ?? (_cultureIsFixed ? null : EffectCatalog.ClassifyCulture(called, on, arguments))) is { } effect)
         {
             var isSettled = effect.Kind == EffectKind.Reflection && _program.WrittenIn(_method.Type).IsSerializerContext
@@ -206,6 +213,19 @@ internal sealed partial class MethodEffects
         if (isBoxedFormat || isInterpolated)
             _facts.Add(new DirectFact(EffectKind.CultureRead, null, _offset, instruction, target,
                 "Formats a number or a date in the current culture; pass one, for example string.Create(CultureInfo.InvariantCulture, $\"…\")."));
+    }
+
+    private bool IsAwaitedReceiver(EffectValue[] arguments)
+    {
+        if (arguments.Length == 0) return false;
+        if (arguments[0].IsAwaited) return true;
+        if (arguments[0].Nodes is not [var id]) return false;
+        return _nodes[id] switch
+        {
+            { Kind: EffectNodeKind.Variable, Variable: var v } => _frame.VariableAwaited[v],
+            { Kind: EffectNodeKind.Cell, Field: var f } => f.StartsWith("<>u__", StringComparison.Ordinal),
+            _ => false
+        };
     }
 
     // Applies a scanned method to the arguments: what it writes to becomes a write of this method when the memory is

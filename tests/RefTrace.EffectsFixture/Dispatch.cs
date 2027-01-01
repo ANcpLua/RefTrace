@@ -74,6 +74,29 @@ public static class Hazards
     [Effects("sync-over-async")] public static int BlockOnTask(Task<int> task) => task.GetAwaiter().GetResult();
     [Effects] public static async Task<int> Await(Task<int> task) => await task;
     [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> AwaitInStateMachine(Task<int> task) => await task;
+    [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> AwaitMultipleInStateMachine(Task<int> first, Task<int> second)
+        => await first.ConfigureAwait(false) + await second.ConfigureAwait(false);
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockInsideAsyncStateMachine(Task<int> awaited, Task<int> blocked)
+    {
+        var value = await awaited.ConfigureAwait(false);
+#pragma warning disable WD2002, MA0042 // fixture: intentional sync-over-async inside async state machine read by EffectsInspectorTests
+        return value + blocked.GetAwaiter().GetResult();
+#pragma warning restore WD2002, MA0042
+    }
+    [Effects("sync-over-async")] public static IEnumerable<int> BlockInsideIterator(Task<int> blocked)
+    {
+        yield return blocked.GetAwaiter().GetResult();
+    }
+    [Effects] public static async IAsyncEnumerable<int> AwaitInsideAsyncIterator(Task<int> awaited)
+    {
+        yield return await awaited.ConfigureAwait(false);
+    }
+    [Effects("sync-over-async")] public static async IAsyncEnumerable<int> BlockInsideAsyncIterator(Task<int> awaited, Task<int> blocked)
+    {
+#pragma warning disable WD2002, MA0042 // fixture: intentional sync-over-async inside async iterator state machine read by EffectsInspectorTests
+        yield return await awaited.ConfigureAwait(false) + blocked.GetAwaiter().GetResult();
+#pragma warning restore WD2002, MA0042
+    }
     [Effects("unsafe")] public static unsafe int Pointer(int* number) => *number;
     [Effects("unsafe")] public static unsafe int StackPointer()
     {

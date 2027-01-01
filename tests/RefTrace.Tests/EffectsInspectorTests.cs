@@ -598,6 +598,30 @@ namespace RefTrace.Tests
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return output.ToArray();
         }
+
+        [TestMethod]
+        public void Read_DetectsManualGetAwaiterGetResultInsideAsyncAndIteratorMethods()
+        {
+            var report = EffectsInspector.Read(
+                [typeof(RefTrace.EffectsFixture.Hazards).Assembly.Location],
+                new() { Types = ["RefTrace.EffectsFixture.Hazards"] });
+
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "BlockInsideAsyncStateMachine")
+                .DirectCategories.Contains("sync-over-async"),
+                "Manual GetAwaiter().GetResult() inside an AsyncStateMachine must be reported as sync-over-async.");
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "BlockInsideIterator")
+                .DirectCategories.Contains("sync-over-async"),
+                "Manual GetAwaiter().GetResult() inside a synchronous iterator must be reported as sync-over-async.");
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "BlockInsideAsyncIterator")
+                .DirectCategories.Contains("sync-over-async"),
+                "Manual GetAwaiter().GetResult() inside an async iterator must be reported as sync-over-async.");
+            Assert.IsFalse(report.Methods.Single(m => m.Method == "AwaitMultipleInStateMachine")
+                .Findings.Any(f => f.Category == "sync-over-async"),
+                "Compiler-generated awaits in an AsyncStateMachine must not be reported as sync-over-async.");
+            Assert.IsFalse(report.Methods.Single(m => m.Method == "AwaitInsideAsyncIterator")
+                .Findings.Any(f => f.Category == "sync-over-async"),
+                "Compiler-generated awaits in an async iterator must not be reported as sync-over-async.");
+        }
     }
 }
 

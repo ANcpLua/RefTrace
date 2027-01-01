@@ -4,7 +4,7 @@ using System.Reflection.Metadata;
 
 namespace RefTrace.Metadata;
 
-internal sealed record StateMachineOwner(string Type, string MethodName, MethodDefinitionHandle Handle)
+internal sealed record StateMachineOwner(string Type, string MethodName, MethodDefinitionHandle Handle, bool IsAsync = false)
 {
     public string QualifiedMethod => Type + "." + MethodName;
 }
@@ -41,14 +41,17 @@ internal static class MetadataOwners
             foreach (var attributeHandle in reader.GetMethodDefinition(handle).GetCustomAttributes())
             {
                 var attribute = reader.GetCustomAttribute(attributeHandle);
-                if (names.Method(attribute.Constructor).Type is not ("System.Runtime.CompilerServices.AsyncStateMachineAttribute"
+                var attributeType = names.Method(attribute.Constructor).Type;
+                if (attributeType is not ("System.Runtime.CompilerServices.AsyncStateMachineAttribute"
                     or "System.Runtime.CompilerServices.IteratorStateMachineAttribute"
                     or "System.Runtime.CompilerServices.AsyncIteratorStateMachineAttribute")) continue;
                 var stateMachine = PeMetadata.ReadFirstStringArgument(reader, attribute, "Invalid state-machine attribute prolog.");
                 if (stateMachine is not null)
                 {
                     var owner = names.Method(handle);
-                    owners.TryAdd(stateMachine, new(owner.Type, owner.Member, handle));
+                    var isAsync = attributeType is "System.Runtime.CompilerServices.AsyncStateMachineAttribute"
+                        or "System.Runtime.CompilerServices.AsyncIteratorStateMachineAttribute";
+                    owners.TryAdd(stateMachine, new(owner.Type, owner.Member, handle, isAsync));
                 }
             }
         }

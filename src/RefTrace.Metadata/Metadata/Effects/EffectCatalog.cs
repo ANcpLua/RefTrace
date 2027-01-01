@@ -26,6 +26,9 @@ internal enum EffectKind
 // A null comparison stored in a boolean value: whether a truthy (non-zero) result means Variable is null.
 internal readonly record struct NullCheck(int Variable, bool TrueWhenNull);
 
+// An awaiter IsCompleted check stored in a boolean value: whether a truthy result means Variable completed.
+internal readonly record struct AwaitedCheck(int Variable, bool TrueWhenCompleted);
+
 // A value on the evaluation stack: which objects it can be, its declared type, and the constant or function it holds.
 internal readonly record struct EffectValue(
     int[] Nodes,
@@ -36,7 +39,9 @@ internal readonly record struct EffectValue(
     bool MayBeNull = false,
     bool IsNullLiteral = false,
     int SourceVariable = -1,
-    NullCheck? NullTest = null)
+    NullCheck? NullTest = null,
+    bool IsAwaited = false,
+    AwaitedCheck? AwaitedTest = null)
 {
     public static EffectValue None { get; } = new([], null);
     public static EffectValue Of(EffectType? type) => new([], type);
@@ -175,8 +180,8 @@ internal static class EffectCatalog
         => type == "System.Threading.Tasks.Task" && member is "Wait" or "WaitAll" or "WaitAny"
            || type is "System.Threading.Tasks.Task`1" or "System.Threading.Tasks.ValueTask`1" && member == "get_Result";
 
-    private static bool IsAwaiterGetResult(string type, string member)
-        => member == "GetResult" && type is "System.Runtime.CompilerServices.TaskAwaiter"
+    private static bool IsAwaiterType(string type)
+        => type is "System.Runtime.CompilerServices.TaskAwaiter"
                or "System.Runtime.CompilerServices.TaskAwaiter`1"
                or "System.Runtime.CompilerServices.ValueTaskAwaiter"
                or "System.Runtime.CompilerServices.ValueTaskAwaiter`1"
@@ -184,6 +189,12 @@ internal static class EffectCatalog
                or "System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1+ConfiguredTaskAwaiter"
                or "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable+ConfiguredValueTaskAwaiter"
                or "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1+ConfiguredValueTaskAwaiter";
+
+    private static bool IsAwaiterGetResult(string type, string member)
+        => member == "GetResult" && IsAwaiterType(type);
+
+    public static bool IsAwaiterIsCompleted(string type, string member)
+        => member == "get_IsCompleted" && IsAwaiterType(type);
 
     // String hashes are seeded per process, and the identity hash of an object is too.
     private static bool IsSeededHash(EffectMethodReference called, EffectType on)

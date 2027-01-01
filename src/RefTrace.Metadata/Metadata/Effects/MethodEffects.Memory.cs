@@ -205,6 +205,8 @@ internal sealed partial class MethodEffects
                     var v = node.Variable;
                     _frame.Variables[v] = addresses.Length == 1 && replaces ? values : NodeSets.Union(_frame.Variables[v], values);
                     _frame.VariableNullTest[v] = null;
+                    _frame.VariableAwaited[v] = false;
+                    _frame.VariableAwaitedTest[v] = null;
                     InvalidateNullTestsFor(v);
                     if (!_variableTypes[v].IsValueType && !(replaces && values.Length > 0 && AllExactMade(values)))
                         _frame.VariableMayBeNull[v] = true;

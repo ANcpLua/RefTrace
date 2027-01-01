@@ -12,13 +12,17 @@ internal sealed partial class MethodEffects
     private const int MaxPasses = 12;
     private const int MaxReadDepth = 8;
 
-    private sealed class Frame(int[][] variables, List<EffectValue> stack, bool[]? variableMayBeNull = null, NullCheck?[]? variableNullTest = null)
+    private sealed class Frame(int[][] variables, List<EffectValue> stack, bool[]? variableMayBeNull = null, NullCheck?[]? variableNullTest = null,
+        bool[]? variableAwaited = null, AwaitedCheck?[]? variableAwaitedTest = null)
     {
         public int[][] Variables { get; } = variables;
         public bool[] VariableMayBeNull { get; } = variableMayBeNull ?? new bool[variables.Length];
         public NullCheck?[] VariableNullTest { get; } = variableNullTest ?? new NullCheck?[variables.Length];
+        public bool[] VariableAwaited { get; } = variableAwaited ?? new bool[variables.Length];
+        public AwaitedCheck?[] VariableAwaitedTest { get; } = variableAwaitedTest ?? new AwaitedCheck?[variables.Length];
         public List<EffectValue> Stack { get; } = stack;
-        public Frame Copy() => new((int[][])Variables.Clone(), [.. Stack], (bool[])VariableMayBeNull.Clone(), (NullCheck?[])VariableNullTest.Clone());
+        public Frame Copy() => new((int[][])Variables.Clone(), [.. Stack], (bool[])VariableMayBeNull.Clone(), (NullCheck?[])VariableNullTest.Clone(),
+            (bool[])VariableAwaited.Clone(), (AwaitedCheck?[])VariableAwaitedTest.Clone());
     }
 
     private readonly EffectProgram _program;
@@ -166,6 +170,16 @@ internal sealed partial class MethodEffects
                 entry.VariableNullTest[i] = null;
                 changed = true;
             }
+            if (entry.VariableAwaited[i] && !from.VariableAwaited[i])
+            {
+                entry.VariableAwaited[i] = false;
+                changed = true;
+            }
+            if (entry.VariableAwaitedTest[i] is not null && entry.VariableAwaitedTest[i] != from.VariableAwaitedTest[i])
+            {
+                entry.VariableAwaitedTest[i] = null;
+                changed = true;
+            }
         }
         for (var i = 0; i < Math.Min(entry.Stack.Count, from.Stack.Count); i++)
         {
@@ -180,13 +194,16 @@ internal sealed partial class MethodEffects
             var isNullLiteral = left.IsNullLiteral && right.IsNullLiteral;
             var sourceVariable = left.SourceVariable == right.SourceVariable ? left.SourceVariable : -1;
             var nullTest = left.NullTest == right.NullTest ? left.NullTest : null;
+            var isAwaited = left.IsAwaited && right.IsAwaited;
+            var awaitedTest = left.AwaitedTest == right.AwaitedTest ? left.AwaitedTest : null;
             if (ReferenceEquals(nodes, left.Nodes) && ReferenceEquals(type, left.Type)
                 && string.Equals(literal, left.Literal, StringComparison.Ordinal)
                 && ReferenceEquals(function, left.Function) && functionIsVirtual == left.FunctionIsVirtual
                 && mayBeNull == left.MayBeNull && isNullLiteral == left.IsNullLiteral
-                && sourceVariable == left.SourceVariable && nullTest == left.NullTest)
+                && sourceVariable == left.SourceVariable && nullTest == left.NullTest
+                && isAwaited == left.IsAwaited && awaitedTest == left.AwaitedTest)
                 continue;
-            entry.Stack[i] = new(nodes, type, literal, function, functionIsVirtual, mayBeNull, isNullLiteral, sourceVariable, nullTest);
+            entry.Stack[i] = new(nodes, type, literal, function, functionIsVirtual, mayBeNull, isNullLiteral, sourceVariable, nullTest, isAwaited, awaitedTest);
             changed = true;
         }
         if (changed) EnqueuePending(target);
@@ -196,7 +213,8 @@ internal sealed partial class MethodEffects
     {
         if (index >= _handlersAt.Length || _handlersAt[index] is not { } handlers) return;
         foreach (var handler in handlers)
-            Flow(handler, new(_frame.Variables, [new([Unknown.Id], _caught[handler])], (bool[])_frame.VariableMayBeNull.Clone()));
+            Flow(handler, new(_frame.Variables, [new([Unknown.Id], _caught[handler])],
+                (bool[])_frame.VariableMayBeNull.Clone(), variableAwaited: (bool[])_frame.VariableAwaited.Clone()));
     }
 
     private EffectNode Unknown => _nodes[0];
@@ -245,13 +263,15 @@ internal sealed partial class MethodEffects
         var assigned = new int[_frame.Variables.Length][];
         Array.Fill(assigned, []);
         var assignedMayBeNull = new bool[_frame.Variables.Length];
+        var assignedAwaited = (bool[])_frame.VariableAwaited.Clone();
         for (var i = start; i < _operations.Count && _operations[i].Offset < region.HandlerOffset + region.HandlerLength; i++)
             if (AssignedVariable(_operations[i]) is >= 0 and var variable)
             {
                 assigned[variable] = _frame.Variables[variable];
                 assignedMayBeNull[variable] = _frame.VariableMayBeNull[variable];
+                assignedAwaited[variable] = _frame.VariableAwaited[variable];
             }
-        foreach (var target in targets) Flow(target, new(assigned, [], assignedMayBeNull));
+        foreach (var target in targets) Flow(target, new(assigned, [], assignedMayBeNull, variableAwaited: assignedAwaited));
     }
 
     private int AssignedVariable(IlOperation operation) => operation.Code switch
@@ -268,7 +288,9 @@ internal sealed partial class MethodEffects
         Push(new(type.IsImmutableLeaf ? [] : VariableValue(variable), type,
             MayBeNull: _frame.VariableMayBeNull[variable],
             SourceVariable: variable,
-            NullTest: _frame.VariableNullTest[variable]));
+            NullTest: _frame.VariableNullTest[variable],
+            IsAwaited: _frame.VariableAwaited[variable],
+            AwaitedTest: _frame.VariableAwaitedTest[variable]));
     }
 
     private void StoreVariable(int variable)
@@ -277,6 +299,8 @@ internal sealed partial class MethodEffects
         _frame.Variables[variable] = _variableTypes[variable].IsImmutableLeaf ? [] : value.Nodes;
         _frame.VariableMayBeNull[variable] = value.MayBeNull;
         _frame.VariableNullTest[variable] = value.NullTest;
+        _frame.VariableAwaited[variable] = value.IsAwaited;
+        _frame.VariableAwaitedTest[variable] = value.AwaitedTest;
         InvalidateNullTestsFor(variable);
         FlowToHandlers(_index);
     }
@@ -284,17 +308,23 @@ internal sealed partial class MethodEffects
     private void InvalidateNullTestsFor(int variable)
     {
         for (var i = 0; i < _frame.VariableNullTest.Length; i++)
+        {
             if (_frame.VariableNullTest[i]?.Variable == variable)
                 _frame.VariableNullTest[i] = null;
+            if (_frame.VariableAwaitedTest[i]?.Variable == variable)
+                _frame.VariableAwaitedTest[i] = null;
+        }
         for (var i = 0; i < _frame.Stack.Count; i++)
         {
             var item = _frame.Stack[i];
             var clearNullTest = item.NullTest?.Variable == variable;
+            var clearAwaitedTest = item.AwaitedTest?.Variable == variable;
             var clearSource = item.SourceVariable == variable;
-            if (clearNullTest || clearSource)
+            if (clearNullTest || clearAwaitedTest || clearSource)
                 _frame.Stack[i] = item with
                 {
                     NullTest = clearNullTest ? null : item.NullTest,
+                    AwaitedTest = clearAwaitedTest ? null : item.AwaitedTest,
                     SourceVariable = clearSource ? -1 : item.SourceVariable
                 };
         }
@@ -315,6 +345,8 @@ internal sealed partial class MethodEffects
         {
             branch.VariableMayBeNull[nonNull.Variable] = false;
         }
+        if (condition.AwaitedTest is { } awaited && awaited.TrueWhenCompleted == truthyBranch)
+            branch.VariableAwaited[awaited.Variable] = true;
     }
 
     // Returns whether the next instruction follows.
@@ -432,7 +464,9 @@ internal sealed partial class MethodEffects
             case ILOpCode.Ldfld or ILOpCode.Ldflda:
                 var read = FieldAt(operation.Operand);
                 var from = Pop();
-                if (code == ILOpCode.Ldfld) Push(Load(from.Nodes, EffectFields.Normalize(read.Name), read.Type), read.Type);
+                if (code == ILOpCode.Ldfld)
+                    Push(new(Load(from.Nodes, EffectFields.Normalize(read.Name), read.Type), read.Type,
+                        IsAwaited: _method.IsAsyncStateMachineBody && read.IsGenerated && read.Name.StartsWith("<>u__", StringComparison.Ordinal)));
                 else Push(CellsOf(from.Nodes, EffectFields.Normalize(read.Name), read.Type), EffectType.ReferenceTo(read.Type));
                 return true;
             case ILOpCode.Stfld:
@@ -549,7 +583,7 @@ internal sealed partial class MethodEffects
 
             case ILOpCode.Neg or ILOpCode.Not:
                 var unary = Pop();
-                Push(unary with { Literal = null, IsNullLiteral = false, NullTest = null });
+                Push(unary with { Literal = null, IsNullLiteral = false, NullTest = null, IsAwaited = false, AwaitedTest = null });
                 return true;
             case ILOpCode.Mkrefany or ILOpCode.Refanyval or ILOpCode.Refanytype or ILOpCode.Ckfinite:
             case >= ILOpCode.Conv_i1 and <= ILOpCode.Conv_u8:
@@ -562,6 +596,7 @@ internal sealed partial class MethodEffects
                 var eqSecond = Pop();
                 var eqFirst = Pop();
                 NullCheck? nullCheck = null;
+                AwaitedCheck? awaitedCheck = null;
                 if (code == ILOpCode.Ceq && eqFirst.IsNullLiteral && eqSecond.SourceVariable >= 0)
                     nullCheck = new(eqSecond.SourceVariable, TrueWhenNull: true);
                 else if (eqSecond.IsNullLiteral && eqFirst.SourceVariable >= 0)
@@ -570,7 +605,11 @@ internal sealed partial class MethodEffects
                     nullCheck = firstTest with { TrueWhenNull = !firstTest.TrueWhenNull };
                 else if (code == ILOpCode.Ceq && eqSecond.NullTest is { } secondTest && eqFirst.Literal == "0")
                     nullCheck = secondTest with { TrueWhenNull = !secondTest.TrueWhenNull };
-                Push(new([], EffectType.Primitive("System.Int32"), NullTest: nullCheck));
+                if (code == ILOpCode.Ceq && eqFirst.AwaitedTest is { } firstAwaited && eqSecond.Literal == "0")
+                    awaitedCheck = firstAwaited with { TrueWhenCompleted = !firstAwaited.TrueWhenCompleted };
+                else if (code == ILOpCode.Ceq && eqSecond.AwaitedTest is { } secondAwaited && eqFirst.Literal == "0")
+                    awaitedCheck = secondAwaited with { TrueWhenCompleted = !secondAwaited.TrueWhenCompleted };
+                Push(new([], EffectType.Primitive("System.Int32"), NullTest: nullCheck, AwaitedTest: awaitedCheck));
                 return true;
             case ILOpCode.Cgt or ILOpCode.Clt or ILOpCode.Clt_un:
                 Pop();

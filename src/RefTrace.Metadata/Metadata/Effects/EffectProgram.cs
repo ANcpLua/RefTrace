@@ -247,6 +247,7 @@ internal sealed partial class EffectMethod(int index, EffectTypeDefinition type,
     // The generated MoveNext that holds this method's body, and the other way round.
     public EffectMethod? StateMachineBody { get; set; }
     public EffectMethod? StateMachineOwner { get; set; }
+    public bool IsAsyncStateMachineBody { get; set; }
 
     public int ArgumentCount => Parameters.Length + (HasThis ? 1 : 0);
 
@@ -441,6 +442,7 @@ internal sealed class EffectProgram : IDisposable
         {
             if (FindType(assembly.Name, stateMachine)?.Methods.Find(m => m.Name == "MoveNext") is not { } body) continue;
             body.StateMachineOwner = assembly.Methods[owner.Handle];
+            body.IsAsyncStateMachineBody = owner.IsAsync;
             body.StateMachineOwner.StateMachineBody = body;
         }
     }
