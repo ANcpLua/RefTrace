@@ -16,6 +16,8 @@
 * **`ref layers` sees the type in `[JsonConverter(typeof(Converter))]`**, in `[ServiceFilter(typeof(Filter))]` and in every
   other attribute of a type or member. It stood only in the attribute's value, so a domain class that names a class of the
   infrastructure there passed `--forbid`. Where the converter needs the class as well, the two namespaces are now a cycle.
+* **`ref diff` of two reference assemblies** lists what they declare and nothing about code they don't have. Between
+  Microsoft.Build.Framework 18.0.2 and 18.13.1 it had 1,465 lines about unreachable methods.
 
 ## 0.30.1
 

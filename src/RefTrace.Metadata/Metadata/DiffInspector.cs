@@ -115,10 +115,11 @@ public static class DiffInspector
         var newPkgAsm = new PackageAssembly(after.SourcePath, newReport.Identity, newReport.TargetFramework,
             newReport.InformationalVersion, newReport.IsReferenceAssembly, newReport.Types) { Forwards = newReport.Forwards };
         var apiChanges = ApiComparison.Compare([oldPkgAsm], [newPkgAsm]);
-        var effectChanges = CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
-        var shapeChanges = CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern);
+        var hasCode = !IsReference(beforeSide, afterSide);
+        var effectChanges = hasCode ? CompareEffects(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern) : [];
+        var shapeChanges = hasCode ? CompareShapes(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath, typePattern) : [];
         // A layer is about namespaces, so it says nothing about the types that were asked for.
-        var layerChanges = typePattern == "*" ? CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath) : [];
+        var layerChanges = hasCode && typePattern == "*" ? CompareLayers(before.Bytes, before.SourcePath, after.Bytes, after.SourcePath) : [];
 
         var methods = CompareMethods(before.Bytes, after.Bytes, typePattern, MethodBodyStatus(beforeSide, afterSide) == NormalizedIlStatus);
         return new(
@@ -132,10 +133,12 @@ public static class DiffInspector
             methods.Notes);
     }
 
+    private static bool IsReference(DiffSide before, DiffSide after) => before.IsReferenceAssembly == true || after.IsReferenceAssembly == true;
+
     // Debug and Release write other IL for the same source, nine methods in ten, and a reference assembly has no bodies.
     // A list of changed methods would then name nearly all of them.
     public static string MethodBodyStatus(DiffSide before, DiffSide after)
-        => before.IsDebugBuild != after.IsDebugBuild || before.IsReferenceAssembly == true || after.IsReferenceAssembly == true ? NotComparedStatus : NormalizedIlStatus;
+        => before.IsDebugBuild != after.IsDebugBuild || IsReference(before, after) ? NotComparedStatus : NormalizedIlStatus;
 
     public static Ward.EquatableArray<string> BuildNotes(DiffSide before, DiffSide after)
     {
@@ -146,8 +149,8 @@ public static class DiffInspector
             var right = after.IsDebugBuild.Value ? "Debug" : "Release";
             notes.Add($"Debug vs Release ({left} vs {right}): the compiler writes other IL for the same source, so changed method bodies are not listed.");
         }
-        if (before.IsReferenceAssembly == true || after.IsReferenceAssembly == true)
-            notes.Add("A reference assembly has no method bodies, so changed method bodies are not listed.");
+        if (IsReference(before, after))
+            notes.Add("A reference assembly has no method bodies, so changed method bodies, effects, shapes and layers are not listed.");
         return notes.ToImmutable();
     }
 

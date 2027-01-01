@@ -1086,7 +1086,7 @@ does not establish AOT compatibility.
   `Equals`. A changed method of a type with `[GeneratedCode]` is counted in a note, and the effects of such a type are
   left out. Of the same source, only 1 to 10 % of the bodies are equal between Debug and Release (three projects,
   2026-12-31), and a reference assembly has none. Changed bodies are then not listed, `methodBodyDiffStatus` is
-  `not-compared`, and a note says why. An async method that one build compiles to a state machine and the other with
+  `not-compared`, and a note says why. Of a reference assembly the effects, shapes and layers are left out as well. An async method that one build compiles to a state machine and the other with
   `runtime-async=on` is counted in a note as well. Another version of the compiler can write other IL for the same
   source, and the report can't tell. Checked on 2026-12-31 on three pairs of `ANcpLua.Ward` packages (1.0.1 to 1.0.4):
   the 18 types it named are those of the 18 files that git shows as changed.
