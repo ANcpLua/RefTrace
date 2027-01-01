@@ -20,6 +20,8 @@
   Microsoft.Build.Framework 18.0.2 and 18.13.1 it had 1,465 lines about unreachable methods.
 * **`ref diff`** also names a struct with `LayoutKind.Explicit` or `[ExtendedLayout]` when a private field of it has another
   type. It could say "No differences found, only other bytes."
+* **`ref api`, `ref assembly` and `ref diff` write `in` and `out`:** `<in T>` and `<out T>`. An interface that lost its
+  `out` breaks its callers, and `ref api --since` listed no change. In JSON it is `variance`, left out where there is none.
 
 ## 0.30.1
 

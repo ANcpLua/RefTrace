@@ -1044,7 +1044,7 @@ does not establish AOT compatibility.
   (`[obsolete error: ...]` when a use is an error) in front, and repeats a type's marker on its members and
   nested types. The `[Obsolete]` that the compiler adds together with `[CompilerFeatureRequired]`, for ref
   structs and required members, is left out. Other attributes are not shown. `--since` matches types by name across the assemblies of
-  a version and members by their whole signature, so a changed signature is one removed and one added line,
+  a version and members by their whole signature, so a changed signature is one removed and one added line; the `in` or `out` of a type parameter belongs to the type's line,
   and a type that moved to another assembly of the same package is no change. One that the
   newer assembly forwards to another assembly is `moved` (with `movedTo`) and not `removed`: code that uses it still finds
   it. Its members are not compared. In the JSON of `api`, and of `assembly` with `--type`, `forwards` lists the
@@ -1123,7 +1123,7 @@ does not establish AOT compatibility.
   Public/protected declared signatures are available with `--type`. Each member includes
   kind, accessibility, static status, value/return type, parameter names/types/ref-kinds,
   optional/default constants, generic constraints, visible accessors and a readable
-  `signature`. Types include kind, base type, interfaces and generic constraints.
+  `signature`. Types include kind, base type, interfaces, generic constraints and the `variance` of a type parameter.
   Parameter `passing` describes the outer parameter as `value`, `ref`, `out`, `in`, or
   `ref readonly`. A function pointer passed by value can itself return a reference. The
   report preserves that distinction and the recorded custom modifiers. For interop
