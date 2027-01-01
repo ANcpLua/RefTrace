@@ -82,6 +82,11 @@ public static class Arguments
         lookup[word] = 1;
     }
 
+    [Effects("mutates-argument")] public static void TryWriteByAlternateKey(Dictionary<string, int> counts, ReadOnlySpan<char> word)
+    {
+        if (counts.TryGetAlternateLookup<ReadOnlySpan<char>>(out var lookup)) lookup[word] = 1;
+    }
+
     [Effects("mutates-argument")] public static bool AddByAlternateKey(HashSet<string> words, ReadOnlySpan<char> word)
         => words.GetAlternateLookup<ReadOnlySpan<char>>().Add(word);
     [Effects] public static bool ReadByAlternateKey(Dictionary<string, int> counts, ReadOnlySpan<char> word)

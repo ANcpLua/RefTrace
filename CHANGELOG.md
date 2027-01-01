@@ -11,6 +11,7 @@
   the field's delegate lies in the same list as the stream. A delegate that the scanned code declares is no stream.
 * **`ref effects` missed writes through a view:** `segment[0] = 1` on an `ArraySegment<T>` changes the array behind it, and
   `dictionary.GetAlternateLookup<ReadOnlySpan<char>>()[word] = 1` the dictionary, as the sets and `ConcurrentDictionary` have it.
+  The lookup of `TryGetAlternateLookup` is such a view too.
 * **`ref effects` missed `task.GetAwaiter().GetResult()` inside an `async` method or an iterator**, where it blocks as it does
   anywhere else, for example in Npgsql's `NpgsqlDataReader.Cleanup` and Azure.Core's `MultipartResponse.GetNextSectionAsync`.
   An `await` is none, as before.
