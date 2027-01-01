@@ -93,6 +93,7 @@ public sealed class RuleInputsTests(TestContext context)
         var assets = solution.Write("obj/project.assets.json", """{"libraries": {"Meziantou.Analyzer/3.0.317": {}}}""");
         await Changes("the restore appears", () => solution.AssetsFile = assets);
         await Changes("an analyzer package's resolved version", () => solution.Write("obj/project.assets.json", """{"libraries": {"Meziantou.Analyzer/3.0.318": {}}}"""));
+        await Changes("a NoWarn with a condition on the configuration", () => solution.NoWarn[""] = "1701;1702;CA1822");
 
         // What is no rule leaves the key alone: source files, build output and personal settings.
         solution.Write("src/App/A.cs", "class A;");

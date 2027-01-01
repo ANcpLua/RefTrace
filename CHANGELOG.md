@@ -29,6 +29,8 @@
 * **`ref unused --framework net10.0` called a central pin unused** that only another framework of the project needs
   (`CentralPackageTransitivePinningEnabled`), and without `--framework` one that only a runtime identifier needs. Deleting it
   changes the version of the package.
+* **`ref warnings -c Release` could answer from Debug:** jb keeps what a `NoWarn` left out, and one with a condition on the
+  configuration didn't empty its cache. Now it does.
 
 ## 0.30.1
 

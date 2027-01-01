@@ -484,7 +484,8 @@ its folder can ignore `.editorconfig` sections.
   as `.git` left out); `.editorconfig`, `.globalconfig`, `global.json` and the `Directory.*` files of the
   folders above it; and, read from an MSBuild evaluation of every project, the files its `EditorConfigFiles`
   and `GlobalAnalyzerConfigFiles` items name, which is where a package or an SDK brings rule files in from
-  its own folder, and its `project.assets.json`, which names every analyzer package's resolved version.
+  its own folder, its `project.assets.json`, which names every analyzer package's resolved version, and its `NoWarn`,
+  which a condition can give another value in Release than in Debug.
 * **The join.** A build diagnostic and a Rider finding are one row when they have the same ID at the same
   file and line: Rider repeats compiler diagnostics in its own implementation (`CSharpWarnings::CS8600`, or
   an inspection whose documentation is the compiler's page, such as `UnusedVariable.Compiler` for CS0168) and
