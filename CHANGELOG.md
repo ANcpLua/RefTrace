@@ -14,6 +14,10 @@
     also an empty private one, is reported as before.
 * **`ref shapes` says where an unreachable method stands,** file and line, also in a `.cshtml`. In `--json` it is `location`,
   as in `effects`, and it needs the portable PDB.
+* **`ref layers --mermaid` draws the namespaces** of the named files as a Mermaid flowchart, for a Markdown file or
+  mermaid.live, with the number of references on each arrow and the arrows of a cycle first, thick and red. `--depth 2` takes
+  `Shop.Domain` for all that lies below it.
+* **`ref layers --json --namespaces-only`** leaves `edges` empty, each single reference, which made 55 MB for one application.
 
 ## 0.29.0
 

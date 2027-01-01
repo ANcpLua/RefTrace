@@ -3,6 +3,7 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
+using RefTrace.Cli;
 using RefTrace.Core;
 using RefTrace.Metadata;
 
@@ -157,6 +158,86 @@ namespace RefTrace.Tests
         }
 
         [TestMethod]
+        public async Task Cli_Layers_Mermaid_DrawsTheNamespacesOfTheScannedFiles_CyclesFirst()
+        {
+            var (exit, text, _) = await Fixtures.RunCliAsync(context, "layers", TestAssemblyPath, "--namespace", "RefTrace.PictureFixtures", "--mermaid");
+
+            Assert.AreEqual(0, exit);
+            Assert.AreEqual("""
+                flowchart LR
+                    ns.RefTrace.PictureFixtures.Api["RefTrace.PictureFixtures.Api"]
+                    ns.RefTrace.PictureFixtures.Domain.Orders["RefTrace.PictureFixtures.Domain.Orders"]
+                    ns.RefTrace.PictureFixtures.Domain.Stock["RefTrace.PictureFixtures.Domain.Stock"]
+                    ns.RefTrace.PictureFixtures.Domain.Orders ==>|1| ns.RefTrace.PictureFixtures.Domain.Stock
+                    ns.RefTrace.PictureFixtures.Domain.Stock ==>|2| ns.RefTrace.PictureFixtures.Domain.Orders
+                    ns.RefTrace.PictureFixtures.Api -->|1| ns.RefTrace.PictureFixtures.Domain.Orders
+                    ns.RefTrace.PictureFixtures.Api -->|1| ns.RefTrace.PictureFixtures.Domain.Stock
+                    linkStyle 0,1 stroke:red,stroke-width:3px
+
+                """, text, ignoreCase: false);
+        }
+
+        [TestMethod]
+        public async Task Cli_Layers_MermaidWithDepth_AddsUpWhatLiesBelow()
+        {
+            var (_, text, _) = await Fixtures.RunCliAsync(context, "layers", TestAssemblyPath, "--namespace", "RefTrace.PictureFixtures", "--mermaid", "--depth", "3");
+
+            Assert.AreEqual("""
+                flowchart LR
+                    ns.RefTrace.PictureFixtures.Api["RefTrace.PictureFixtures.Api"]
+                    ns.RefTrace.PictureFixtures.Domain["RefTrace.PictureFixtures.Domain"]
+                    ns.RefTrace.PictureFixtures.Api -->|2| ns.RefTrace.PictureFixtures.Domain
+
+                """, text, ignoreCase: false);
+        }
+
+        // Written as they are, these names end in a parse error. Mermaid 10.9, 11.17 and 13.0 read this text.
+        [TestMethod]
+        public void RenderLayersMermaid_NamesThatMeanSomethingToMermaid_StayNames()
+        {
+            var text = CliApplication.RenderLayersMermaid(new(["", "<Impl>.List`1", "end", "Räume.\"A\" #1"], [new("", "<Impl>.List`1", 3, IsInCycle: false)]));
+
+            Assert.AreEqual("""
+                flowchart LR
+                    ns["(global)"]
+                    ns._x3C_Impl_x3E_.List_x60_1["#60;Impl#62;.List#96;1"]
+                    ns.end["end"]
+                    ns.R_xE4_ume._x22_A_x22__x20__x23_1["Räume.#34;A#34; #35;1"]
+                    ns -->|3| ns._x3C_Impl_x3E_.List_x60_1
+                """, text);
+        }
+
+        [TestMethod]
+        public async Task Cli_Layers_NamespacesOnly_LeavesOutTheEdgesAndNothingElse()
+        {
+            string[] command = ["layers", TestAssemblyPath, "--namespace", "RefTrace.PictureFixtures", "--json"];
+            using var full = JsonDocument.Parse((await Fixtures.RunCliAsync(context, command)).Output);
+            using var brief = JsonDocument.Parse((await Fixtures.RunCliAsync(context, [.. command, "--namespaces-only"])).Output);
+            var (whole, part) = (full.RootElement.GetProperty("data"), brief.RootElement.GetProperty("data"));
+
+            Assert.AreNotEqual(0, whole.GetProperty("edges").GetArrayLength());
+            Assert.AreEqual(0, part.GetProperty("edges").GetArrayLength());
+            Assert.AreSequenceEqual(
+                whole.EnumerateObject().Where(static p => p.Name != "edges").Select(static p => p.ToString()),
+                part.EnumerateObject().Where(static p => p.Name != "edges").Select(static p => p.ToString()));
+        }
+
+        [TestMethod]
+        [DataRow("--mermaid only draws", "--mermaid", "--json")]
+        [DataRow("--mermaid only draws", "--mermaid", "--cycles")]
+        [DataRow("--mermaid only draws", "--mermaid", "--types")]
+        [DataRow("--mermaid only draws", "--mermaid", "--forbid", "RefTrace=>System")]
+        [DataRow("--depth belongs to --mermaid", "--depth", "2")]
+        [DataRow("--depth belongs to --mermaid", "--mermaid", "--depth", "0")]
+        public async Task Cli_Layers_RefusesWhatThePictureCannotShow(string reason, params string[] options)
+        {
+            var (exit, text, error) = await Fixtures.RunCliAsync(context, ["layers", TestAssemblyPath, .. options]);
+
+            Assert.AreEqual(2, exit);
+            Assert.Contains(reason, text + error);
+        }
+
+        [TestMethod]
         public void Read_IncludesFileLocalTypesAndLdtokenFieldMemberReferences()
         {
             RefTrace.LayerFixtures.Domain.FileScopedDomainLeak.Run();
@@ -226,6 +307,37 @@ namespace RefTrace.Tests
                 new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return new(output.ToArray());
         }
+    }
+}
+
+// Interfaces have no IL, so the numbers in the picture are the same in Debug and Release.
+namespace RefTrace.PictureFixtures.Api
+{
+    public interface IPage
+    {
+        Domain.Orders.IOrder Order();
+
+        Domain.Stock.IItem Item();
+
+        Uri Link();
+    }
+}
+
+namespace RefTrace.PictureFixtures.Domain.Orders
+{
+    public interface IOrder
+    {
+        Stock.IItem Item();
+    }
+}
+
+namespace RefTrace.PictureFixtures.Domain.Stock
+{
+    public interface IItem
+    {
+        Orders.IOrder Order();
+
+        Orders.IOrder LastOrder();
     }
 }
 

@@ -44,6 +44,8 @@ ref reflection path/to/library.dll --json
 ref reflection path/to/library.dll --fail-on-findings
 ref layers path/to/library.dll --forbid 'MyApp.Domain.*=>MyApp.Infrastructure.*' --cycles
 ref layers path/to/a.dll path/to/b.dll --types --json
+ref layers path/to/a.dll path/to/b.dll --namespaces-only --json
+ref layers path/to/App.dll --mermaid --depth 2
 ref effects path/to/library.dll --type 'MyApp.Domain.*' --pure
 ref effects path/to/new/library.dll --since path/to/old/library.dll
 ref effects path/to/library.dll --forbid filesystem --forbid network --json
@@ -182,6 +184,17 @@ that nothing matches the right side is what a kept rule looks like. Namespace cy
 cycles with `--types`) are computed via iterative Tarjan strongly connected components; `--cycles` turns any
 detected cycle into an exit-1 policy failure. Reflection, dynamic loading, and string-based DI
 lookups are outside static metadata and IL evidence.
+
+`--mermaid` writes the graph of the namespaces as a [Mermaid](https://mermaid.js.org) flowchart and nothing else, for a
+Markdown file or mermaid.live. It draws only what lies in the named files; the number on an arrow counts the references. The
+arrows of a cycle come first, thick and red. `--depth 2` takes `Shop.Domain.Orders` and `Shop.Domain.Stock` for
+`Shop.Domain` and adds their references up, and a cycle that is left then is one between those. A node is called after its
+namespace, so a new namespace adds lines to a diff and changes no other. Mermaid draws fewer than 500 arrows unless its
+configuration says otherwise, and from there on `ref` says so on standard error. `--mermaid` ends with 0 and takes no
+`--json`, `--forbid`, `--cycles` or `--types`, which are for the report.
+
+In the JSON report `edges` holds every single reference and grows to many megabytes for a large application.
+`--namespaces-only` leaves it empty; `namespaceDependencies`, `cycles` and `violations` stay as they are.
 
 `effects` says for each method what it touches, from the IL of one or more managed DLL/EXE files. It follows every
 value of a method body back to its owner: a parameter, `this`, a static field, or an object the method made itself.
