@@ -1,4 +1,8 @@
 using System.IO.Compression;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
 using RefTrace.Cli;
@@ -606,6 +610,57 @@ public sealed class DiffTests(TestContext context)
         Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", dir, file, "--json")).Exit);
         Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", s_fixture, pkg, "--json")).Exit);
         Assert.AreEqual(2, (await Fixtures.RunCliAsync(context, "diff", file, file, "--framework", "net11.0", "--json")).Exit);
+    }
+
+    [TestMethod]
+    public void CompareAssemblyPair_ExplicitAndExtendedLayoutStruct_DetectsNonPublicFieldTypeChange()
+    {
+        var oldExplicit = CreateStructLayoutPe(TypeAttributes.ExplicitLayout, includeFieldOffset: true, fieldType: static f => f.Int32());
+        var newExplicit = CreateStructLayoutPe(TypeAttributes.ExplicitLayout, includeFieldOffset: true, fieldType: static f => f.Single());
+
+        var explicitDiff = DiffInspector.CompareAssemblyPair(new(oldExplicit, "old.dll", null), new(newExplicit, "new.dll", null)).Result;
+
+        Assert.IsFalse(explicitDiff.IsEmpty, "Changing a non-public field type in an ExplicitLayout struct must not report no differences.");
+        var explicitChange = Assert.ContainsSingle(explicitDiff.TypeChanges);
+        Assert.AreEqual("struct", explicitChange.Kind);
+        Assert.AreEqual("Sample.LayoutValue", explicitChange.Name);
+
+        var oldExtended = CreateStructLayoutPe((TypeAttributes)0x18, includeFieldOffset: false, fieldType: static f => f.Int32());
+        var newExtended = CreateStructLayoutPe((TypeAttributes)0x18, includeFieldOffset: false, fieldType: static f => f.Single());
+
+        var extendedDiff = DiffInspector.CompareAssemblyPair(new(oldExtended, "old.dll", null), new(newExtended, "new.dll", null)).Result;
+
+        Assert.IsFalse(extendedDiff.IsEmpty, "Changing a non-public field type in an ExtendedLayout struct must not report no differences.");
+        var extendedChange = Assert.ContainsSingle(extendedDiff.TypeChanges);
+        Assert.AreEqual("struct", extendedChange.Kind);
+        Assert.AreEqual("Sample.LayoutValue", extendedChange.Name);
+    }
+
+    private static byte[] CreateStructLayoutPe(TypeAttributes layout, bool includeFieldOffset, Action<SignatureTypeEncoder> fieldType)
+    {
+        var metadata = new MetadataBuilder();
+        metadata.AddModule(0, metadata.GetOrAddString("Sample.dll"),
+            metadata.GetOrAddGuid(new Guid("66666666-7777-8888-9999-aaaaaaaaaaaa")), default, default);
+        metadata.AddAssembly(metadata.GetOrAddString("Sample"), new Version(1, 0, 0, 0),
+            default, default, 0, AssemblyHashAlgorithm.None);
+        var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0),
+            default, default, 0, default);
+        metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+            MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        var valueType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("ValueType"));
+        var fieldSig = new BlobBuilder();
+        fieldType(new BlobEncoder(fieldSig).FieldSignature());
+        var field = metadata.AddFieldDefinition(FieldAttributes.Private, metadata.GetOrAddString("_value"), metadata.GetOrAddBlob(fieldSig));
+        var addOffset = includeFieldOffset ? new Action<FieldDefinitionHandle>(f => metadata.AddFieldLayout(f, 0)) : static _ => { };
+        addOffset(field);
+        metadata.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Sealed | layout,
+            metadata.GetOrAddString("Sample"), metadata.GetOrAddString("LayoutValue"),
+            valueType, field, MetadataTokens.MethodDefinitionHandle(1));
+
+        var output = new BlobBuilder();
+        new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll),
+            new MetadataRootBuilder(metadata), new BlobBuilder(), flags: CorFlags.ILOnly).Serialize(output);
+        return output.ToArray();
     }
 
     private static void WritePackage(
