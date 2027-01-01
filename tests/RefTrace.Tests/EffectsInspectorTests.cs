@@ -598,6 +598,28 @@ namespace RefTrace.Tests
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return output.ToArray();
         }
+
+        [TestMethod]
+        public void Read_DetectsMutationThroughArraySegmentAndAlternateLookup()
+        {
+            var report = EffectsInspector.Read(
+                [TestAssemblyPath],
+                new() { Types = ["RefTrace.EffectFixtures.WrapperMutations"] });
+
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "MutateViaArraySegment")
+                .DirectCategories.Contains("mutates-argument"),
+                "Writing through ArraySegment<T> must report mutates-argument.");
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "MutateViaDictionaryAlternateLookup")
+                .DirectCategories.Contains("mutates-argument"),
+                "Writing through Dictionary<K, V>.AlternateLookup must report mutates-argument.");
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "MutateViaHashSetAlternateLookup")
+                .DirectCategories.Contains("mutates-argument"),
+                "Adding through HashSet<T>.AlternateLookup must report mutates-argument.");
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "ReadViaArraySegment").PureInScannedAssemblies,
+                "Reading through ArraySegment<T> must remain pure.");
+            Assert.IsTrue(report.Methods.Single(m => m.Method == "ReadViaDictionaryAlternateLookup").PureInScannedAssemblies,
+                "Reading through Dictionary<K, V>.AlternateLookup must remain pure.");
+        }
     }
 }
 
@@ -752,5 +774,35 @@ namespace RefTrace.EffectFixtures
     {
         public static string CallInt(DualHandler handler) => ((IDualHandler<int>)handler).Handle(1);
         public static string CallString(DualHandler handler) => ((IDualHandler<string>)handler).Handle("x");
+    }
+
+    public static class WrapperMutations
+    {
+        public static void MutateViaArraySegment(int[] values)
+        {
+            var segment = new ArraySegment<int>(values);
+            segment[0] = 1;
+        }
+
+        public static int ReadViaArraySegment(int[] values)
+        {
+            var segment = new ArraySegment<int>(values);
+            return segment[0];
+        }
+
+        public static void MutateViaDictionaryAlternateLookup(Dictionary<string, int> values, ReadOnlySpan<char> key)
+        {
+            var lookup = values.GetAlternateLookup<ReadOnlySpan<char>>();
+            lookup[key] = 1;
+        }
+
+        public static int ReadViaDictionaryAlternateLookup(Dictionary<string, int> values, ReadOnlySpan<char> key)
+        {
+            var lookup = values.GetAlternateLookup<ReadOnlySpan<char>>();
+            return lookup[key];
+        }
+
+        public static bool MutateViaHashSetAlternateLookup(HashSet<string> values, ReadOnlySpan<char> key)
+            => values.GetAlternateLookup<ReadOnlySpan<char>>().Add(key);
     }
 }

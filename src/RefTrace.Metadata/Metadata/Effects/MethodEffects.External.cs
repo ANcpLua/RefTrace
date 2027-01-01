@@ -23,6 +23,8 @@ internal sealed partial class MethodEffects
         if (receiverIsStruct && known.MutatesThroughStruct)
         {
             Changed(receiver, in write);
+            if (!known.MutatesStruct && (on.Name == "System.Span`1" || ExternalCalls.IsContainerViewStruct(on.Name)))
+                Store(receiver, EffectFields.Contents, NodeSets.Union(Contributed(called, arguments, first), projected), default);
             // s_spin.SpinOnce() may change the struct in the field as well.
             foreach (var id in arguments[0].Nodes)
                 if (OwnerOf(_nodes[id]) is { } owner && IsReported(owner)) NoteStaticWrite(_nodes[id]);

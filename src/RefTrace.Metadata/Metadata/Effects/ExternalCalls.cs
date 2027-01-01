@@ -171,12 +171,25 @@ internal static class ExternalCalls
         => called.Return.IsVoid || called.Return.Name is "System.Threading.Tasks.Task" or "System.Threading.Tasks.ValueTask"
             && !on.Name.StartsWith("System.Threading.", Ordinal);
 
+    // Struct views that mutate an underlying array or collection through their methods or indexers.
+    public static bool IsContainerViewStruct(string type)
+        => type is "System.ArraySegment`1"
+            or "System.Collections.Generic.Dictionary`2+AlternateLookup`1"
+            or "System.Collections.Generic.HashSet`1+AlternateLookup`1"
+            or "System.Collections.Concurrent.ConcurrentDictionary`2+AlternateLookup`1";
+
     // A method of a struct that changes what the struct holds and not the struct: Fill and Clear of a span write to
     // the memory it covers, context.ReportDiagnostic(…) hands the diagnostic to whoever made the context.
     public static bool MutatesThroughStruct(EffectMethodReference called, EffectType on)
-        => on.Name == "System.Span`1" ? called.Name is "Fill" or "Clear"
-            : ReturnsNothing(called, on) && !IsImmutable(on.Name) && !LeavesReceiver(called.Name) && !called.Name.StartsWith("set_", Ordinal)
-              && !MutatesReceiver(called, on, receiverIsStruct: true) && !called.Parameters.Any(p => WritesTo(called, on, p, called.Name));
+    {
+        var member = called.Name[(called.Name.LastIndexOf('.') is > 0 and var dot ? dot + 1 : 0)..];
+        if (on.Name == "System.Span`1") return member is "Fill" or "Clear";
+        if (IsContainerViewStruct(on.Name))
+            return member.StartsWith("set_", Ordinal) || IsCollectionVerb(member)
+                || (member.StartsWith("Try", Ordinal) && IsAttempt(member[3..]));
+        return ReturnsNothing(called, on) && !IsImmutable(on.Name) && !LeavesReceiver(called.Name) && !called.Name.StartsWith("set_", Ordinal)
+            && !MutatesReceiver(called, on, receiverIsStruct: true) && !called.Parameters.Any(p => WritesTo(called, on, p, called.Name));
+    }
 
     // Indexes into the declared parameters whose target the call writes to.
     public static IEnumerable<int> MutatedParameters(EffectMethodReference called, EffectType on)
@@ -249,6 +262,7 @@ internal static class ExternalCalls
         if (member is "AsSpan" or "AsMemory" or "Slice" or "ConfigureAwait" or "GetAwaiter" or "AsTask" or "AsEnumerable" or "AsReadOnly" or "op_Implicit"
                 or "op_Explicit" or "AsRef" or "AsBytes" or "AsArray" or "CreateSpan" or "CreateReadOnlySpan" or "WithCancellation" or "Preserve"
                 or "GetReference" or "GetArrayDataReference" or "get_Span" or "get_Memory" or "get_Keys" or "get_Values" or "AsQueryable"
+                or "GetAlternateLookup"
             || type == "System.Runtime.CompilerServices.Unsafe" || type == "System.Runtime.InteropServices.MemoryMarshal"
             || type == "System.MemoryExtensions" && member.StartsWith("Trim", Ordinal)
             || type == "System.Text.StringBuilder" && called.HasThis)
