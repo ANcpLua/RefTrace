@@ -276,6 +276,25 @@ public sealed class ApiSignatureTests
         Assert.Contains("TypedReference", note);
         Assert.Contains("TypeLoadException", note);
     }
+
+    [TestMethod]
+    public void Read_PreservesGenericParameterVarianceInMetadataAndDeclaration()
+    {
+        var type = AssemblyInspector.Read(typeof(IVariantPipe<,>).Assembly.Location,
+            "RefTrace.Tests.IVariantPipe`2").Types.Single();
+
+        Assert.AreSequenceEqual(["in", "out"], type.GenericParameters.Select(p => p.Variance).ToArray());
+        Assert.AreEqual("interface RefTrace.Tests.IVariantPipe`2<in TIn, out TOut>", ApiText.Declaration(type));
+
+        var invariant = Read();
+        Assert.IsNull(invariant.GenericParameters.Single().Variance);
+        Assert.StartsWith("class RefTrace.Tests.SignatureFixture`1<T>", ApiText.Declaration(invariant));
+    }
+}
+
+public interface IVariantPipe<in TIn, out TOut>
+{
+    TOut Map(TIn input);
 }
 
 public class SignatureFixture<T> where T : class, new()

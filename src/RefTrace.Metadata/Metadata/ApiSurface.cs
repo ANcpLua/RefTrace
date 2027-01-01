@@ -809,7 +809,13 @@ internal sealed class ApiSurface(MetadataReader reader) : ISignatureTypeProvider
             constraints.AddRange(parameter.GetConstraints().Select(h => Type(reader.GetGenericParameterConstraint(h).Type, context)));
             if ((parameter.Attributes & GenericParameterAttributes.DefaultConstructorConstraint) != 0) constraints.Add("new()");
             if ((parameter.Attributes & GenericParameterAttributes.AllowByRefLike) != 0) constraints.Add("allows ref struct");
-            return new ApiGenericParameter(reader.GetString(parameter.Name), constraints.ToImmutable());
+            var variance = (parameter.Attributes & GenericParameterAttributes.VarianceMask) switch
+            {
+                GenericParameterAttributes.Covariant => "out",
+                GenericParameterAttributes.Contravariant => "in",
+                _ => null
+            };
+            return new ApiGenericParameter(reader.GetString(parameter.Name), constraints.ToImmutable()) { Variance = variance };
         }).ToImmutableArray();
 
     private void AddAccessor(List<string> result, MethodDefinitionHandle handle, string name, Context context)
