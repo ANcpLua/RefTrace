@@ -39,6 +39,9 @@
 * **`ref outdated` said that MSTest.Sdk has no newer release** when its lookup had failed. Now it says that.
 * **`ref shapes` called a constructor with `[JsonConstructor]` dead** when the code creates the class with another one, and the
   accessors of a property with `[JsonInclude]`. The serializer calls both.
+* **`ref suppressions` overlooked a `NoWarn` in a property of its own:** of `<SharedNoWarn>CS1591</SharedNoWarn>` and
+  `<NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>` it listed nothing and said PASS. Now CS1591 is in the list, at the line of
+  `SharedNoWarn`, also when that stands in another file.
 * **`ref suppressions` names the rule files whose keys it doesn't list:** an `.editorconfig` at the top of the repository counts
   for a solution in `src/` unless one below it has `root = true`, and what it turns off is not in the report. A note says so now.
 

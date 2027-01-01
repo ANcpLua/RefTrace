@@ -216,6 +216,10 @@ public sealed class SuppressionsBuildTests(TestContext context)
     public async Task OneBuild_MeasuresPragmasAttributesAndNoWarn_AndNamesEachCategory()
     {
         var sample = new Sample(context);
+        // The NoWarn of Lib takes this ID from a property of another file.
+        sample.Write("Directory.Packages.props", "<Project><PropertyGroup><SharedNoWarn>CS0414</SharedNoWarn></PropertyGroup></Project>");
+        sample.Write("Lib/Directory.Build.targets", "<Project><PropertyGroup><NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn></PropertyGroup></Project>");
+        sample.Write("Lib/Assigned.cs", "namespace Lib;\n\npublic class Assigned\n{\n    private int _value = 1;\n}\n");
         var before = sample.Files();
         var (exit, output) = await RunAsync(sample, "--json");
 
@@ -243,6 +247,7 @@ public sealed class SuppressionsBuildTests(TestContext context)
             ["Lib/Lib.csproj:9 CA1050"] = "unannotated - not measured: no project of the build has this ID in NoWarn: a Condition that does not hold here, or a project the build does not compile",
             // NuGet's audit is off in the measuring build.
             ["Lib/Lib.csproj:10 NU1903"] = "unannotated - not measured: NuGet's audit IDs, which the measuring build switches off (NuGetAudit=false)",
+            ["Directory.Packages.props:1 CS0414"] = "fixable 1",
             [".editorconfig:4 CA1822"] = "unannotated - not measured: --measure removes them in a copy and runs the build and Rider there",
             [".editorconfig:6 redundant_cast"] = "refactor - not measured: --measure removes them in a copy and runs the build and Rider there",
             ["eng/accepted-warnings.json:3 IL2104"] = "ready - not measured: lines of a step after the build, such as a publish",

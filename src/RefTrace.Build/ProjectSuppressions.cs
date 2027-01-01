@@ -32,10 +32,26 @@ public static partial class ProjectSuppressions
     public const string Accepted = "accepted";
     public const string AcceptedFile = "accepted-warnings.json";
 
+    // NoWarn, and each property whose IDs it takes up, as SharedNoWarn in <NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>,
+    // whichever of the files sets it.
+    public static IReadOnlySet<string> NoWarnProperties(IEnumerable<string> files)
+    {
+        var values = files.SelectMany(static file => SolutionFolder.TryLoadXml(file)?.Descendants() ?? []).Where(IsProperty)
+            .ToLookup(static element => element.Name.LocalName, static element => element.Value, StringComparer.OrdinalIgnoreCase);
+        HashSet<string> found = [with(StringComparer.OrdinalIgnoreCase)];
+        Stack<string> pending = new(["NoWarn"]);
+        while (pending.TryPop(out var name))
+            if (found.Add(name))
+                foreach (var property in values[name].SelectMany(NoWarnIds.Properties)) pending.Push(property);
+        return found;
+    }
+
+    private static bool IsProperty(XElement element) => element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true;
+
     // Each ID that a NoWarn property of an MSBuild file names, at the line of its element. The annotation is the
     // XML comment directly above the element, or one that follows it on its last line. Text, when given, is what the
-    // file held at another commit.
-    public static IEnumerable<Suppression> NoWarnEntries(string file, string root, string? text = null)
+    // file held at another commit; properties are the ones that count as NoWarn.
+    public static IEnumerable<Suppression> NoWarnEntries(string file, string root, string? text = null, IReadOnlySet<string>? properties = null)
     {
         XDocument document;
         try
@@ -46,20 +62,18 @@ public static partial class ProjectSuppressions
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { yield break; }
         var shown = SolutionFolder.Shown(file, root);
         var project = SolutionFolder.IsProject(file);
-        foreach (var element in document.Descendants().Where(element =>
-                     element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase)
-                     && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true))
+        foreach (var element in document.Descendants().Where(element => IsProperty(element)
+                     && (properties?.Contains(element.Name.LocalName) ?? element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase))))
         {
             var line = ((IXmlLineInfo)element).LineNumber;
             var annotation = CommentAbove(element) ?? CommentAfter(element);
             foreach (var id in NoWarnIds.Normalized(element.Value, project ? file : ".cs").Distinct(StringComparer.Ordinal))
-                yield return new(NoWarn, shown, line, id, $"<NoWarn> {id}") { Annotation = annotation, InProjectFile = project };
+                yield return new(NoWarn, shown, line, id, $"<{element.Name.LocalName}> {id}") { Annotation = annotation, InProjectFile = project };
         }
         // MSBuild turns the IDs of MSBuildWarningsAsMessages into messages while it evaluates the project, and NuGet
         // leaves out the IDs of an item's NoWarn for that package during restore: no build RefTrace runs can see either.
-        foreach (var element in document.Descendants().Where(element =>
-                     element.Name.LocalName.Equals("MSBuildWarningsAsMessages", StringComparison.OrdinalIgnoreCase)
-                     && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true))
+        foreach (var element in document.Descendants().Where(element => IsProperty(element)
+                     && element.Name.LocalName.Equals("MSBuildWarningsAsMessages", StringComparison.OrdinalIgnoreCase)))
         {
             var annotation = CommentAbove(element) ?? CommentAfter(element);
             foreach (var id in NoWarnIds.Normalized(element.Value, project ? file : ".cs").Distinct(StringComparer.Ordinal))

@@ -184,7 +184,7 @@ public static partial class SuppressionsInspector
             }
 
             var facts = Facts.Of(measured, sdkVersion, tools, root, inventory.Conditions, inventory.Types);
-            var compared = await SuppressionBaseline.CompareAsync(root, all, Start).ConfigureAwait(false);
+            var compared = await SuppressionBaseline.CompareAsync(root, all, Start, inventory.NoWarnProperties).ConfigureAwait(false);
             List<SuppressionRow> rows = [];
             var incomplete = false;
             foreach (var suppression in all.OrderBy(item => item.Path, StringComparer.Ordinal).ThenBy(item => item.Line).ThenBy(item => item.Id, StringComparer.Ordinal))
@@ -305,15 +305,16 @@ public static partial class SuppressionsInspector
                 types.AddRange(declared);
                 if (lines.Count != 0) conditions[shown] = lines;
             }
-            else if (extension is ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj") noWarn.AddRange(ProjectSuppressions.NoWarnEntries(file, root));
+            else if (extension is ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj") buildFiles.Add(file);
             else if (name.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase) || extension == ".globalconfig") ruleFiles.Add(file);
             else if (name.Equals(ProjectSuppressions.AcceptedFile, StringComparison.OrdinalIgnoreCase)) accepted.AddRange(ProjectSuppressions.AcceptedLines(file, root));
         }
         if (!string.Equals(top, root, SolutionFolder.PathComparison))
             for (var folder = Path.GetDirectoryName(root); folder is not null && SolutionFolder.IsWithin(folder, top); folder = Path.GetDirectoryName(folder))
                 foreach (var name in (string[])["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props"])
-                    if (File.Exists(Path.Combine(folder, name))) noWarn.AddRange(ProjectSuppressions.NoWarnEntries(Path.Combine(folder, name), root));
-        return new(source, types, noWarn, accepted, ruleFiles, conditions);
+                    if (File.Exists(Path.Combine(folder, name))) buildFiles.Add(Path.Combine(folder, name));
+        var properties = ProjectSuppressions.NoWarnProperties(buildFiles);
+        return new(source, types, [.. buildFiles.SelectMany(file => ProjectSuppressions.NoWarnEntries(file, root, properties: properties))], accepted, ruleFiles, conditions, properties);
     }
 
     private static IEnumerable<string> Files(string root)

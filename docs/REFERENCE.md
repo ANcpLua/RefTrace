@@ -782,7 +782,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   type). `// ReSharper disable once` covers the next statement or declaration header, up to the first `;`,
   `{` or `}` outside parentheses; `// ReSharper disable` a region up to a restore of the ID or of `All`. `NoWarn`
   entries come from the MSBuild files of the solution's folder and the `Directory.*` files above it up to the
-  Git repository's folder, at the line of their element. Rule keys come from the repository's `.editorconfig`
+  Git repository's folder, at the line of their element. An ID that `NoWarn` takes from another property of these files, as in
+  `<NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>`, stands at the line of that property. Rule keys come from the repository's `.editorconfig`
   and `.globalconfig` files: `dotnet_diagnostic.<ID>.severity` and `resharper_<inspection>_highlighting`, when
   they set a severity lower than a global rule file (`is_global = true`) that reaches the build from outside the
   solution's folder does (`none` < `silent`/`hint` < `suggestion` < `warning` < `error`; where two such files set
