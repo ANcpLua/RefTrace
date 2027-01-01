@@ -307,6 +307,47 @@ namespace RefTrace.Tests
                 new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return new(output.ToArray());
         }
+
+        [TestMethod]
+        public void Read_DetectsTypeofAndBoxedEnumArgumentsInCustomAttributes()
+        {
+            var report = LayersInspector.Read(
+                [TestAssemblyPath],
+                forbidRules: ["RefTrace.LayerFixtures.Domain.*=>RefTrace.LayerFixtures.Infrastructure.*"]);
+
+            Assert.IsFalse(report.Passed);
+            Assert.IsTrue(report.Violations.Any(v => v is
+            {
+                SourceType: "RefTrace.LayerFixtures.Domain.AttributeTypeofLeak",
+                TargetType: "RefTrace.LayerFixtures.Infrastructure.SqlToken",
+                Kind: "attribute"
+            }), "Fixed typeof(...) custom attribute argument must be recorded as an attribute edge.");
+            Assert.IsTrue(report.Violations.Any(v => v is
+            {
+                SourceType: "RefTrace.LayerFixtures.Domain.AttributeTypeofLeak",
+                TargetType: "RefTrace.LayerFixtures.Infrastructure.SqlDialect",
+                Kind: "attribute"
+            }), "Boxed enum custom attribute argument must be recorded as an attribute edge.");
+            Assert.IsTrue(report.Violations.Any(v => v is
+            {
+                SourceType: "RefTrace.LayerFixtures.Domain.AttributeTypeofLeak",
+                TargetType: "RefTrace.LayerFixtures.Infrastructure.SqlRecord",
+                Kind: "attribute"
+            }), "Named typeof(...) custom attribute property must be recorded as an attribute edge.");
+            Assert.IsTrue(report.Violations.Any(v => v is
+            {
+                SourceType: "RefTrace.LayerFixtures.Domain.AttributeTypeofLeak",
+                SourceMember: "Run",
+                TargetType: "RefTrace.LayerFixtures.Infrastructure.SqlGateway",
+                Kind: "attribute"
+            }), "Method custom attribute typeof(...) argument must be recorded as an attribute edge.");
+            Assert.IsTrue(report.Violations.Any(v => v is
+            {
+                SourceType: "RefTrace.LayerFixtures.Domain.AttributeByteEnumTypeofLeak",
+                TargetType: "RefTrace.LayerFixtures.Infrastructure.SqlToken",
+                Kind: "attribute"
+            }), "Custom attribute with same-assembly non-Int32 enum before typeof(...) must still decode the typeof edge.");
+        }
     }
 }
 
@@ -347,12 +388,33 @@ namespace RefTrace.LayerFixtures.Pure
     {
         public static int Add(int a, int b) => a + b;
     }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+    public sealed class TargetTypeAttribute(Type target, object? tag = null) : Attribute
+    {
+        public Type Target { get; } = target;
+        public object? Tag { get; } = tag;
+        public Type? Secondary { get; init; }
+    }
+}
+
+namespace RefTrace.LayerFixtures.Attributes
+{
+    [AttributeUsage(AttributeTargets.Class)]
+    public sealed class ByteEnumAndTypeAttribute(Infrastructure.ByteSqlDialect dialect, Type target) : Attribute
+    {
+        public Infrastructure.ByteSqlDialect Dialect { get; } = dialect;
+        public Type Target { get; } = target;
+    }
 }
 
 namespace RefTrace.LayerFixtures.Infrastructure
 {
     [AttributeUsage(AttributeTargets.Class)]
     public sealed class SqlMarkerAttribute : Attribute;
+
+    public enum SqlDialect { Postgres = 1 }
+    public enum ByteSqlDialect : byte { Postgres = 1 }
 
     public sealed class SqlToken;
     public sealed class SqlRecord;
@@ -378,6 +440,16 @@ namespace RefTrace.LayerFixtures.Domain
             return typeof(SqlRecord);
         }
     }
+
+    [Pure.TargetType(typeof(SqlToken), SqlDialect.Postgres, Secondary = typeof(SqlRecord))]
+    public sealed class AttributeTypeofLeak
+    {
+        [Pure.TargetType(typeof(SqlGateway))]
+        public static void Run() { }
+    }
+
+    [Attributes.ByteEnumAndType(ByteSqlDialect.Postgres, typeof(SqlToken[,]))]
+    public sealed class AttributeByteEnumTypeofLeak;
 
     public sealed class AsyncAndClosureLeak
     {

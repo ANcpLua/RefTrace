@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -131,6 +132,7 @@ public static class LayersInspector
             var names = new MetadataNames(reader);
             assemblies.Add(names.AssemblyName);
             var collector = new TypeCollector(reader, names);
+            var attributeTypes = new AttributeTypeProvider(reader, names);
             var stateMachines = MetadataOwners.StateMachineOwners(reader, names);
 
             // Map every TypeDefinition in this assembly to its logical declared type (folding nested closures/state machines).
@@ -208,10 +210,10 @@ public static class LayersInspector
                             foreach (var (asm, tgt) in collector.CollectFromHandle(constraint.Type))
                                 Record(sourceType, null, asm, tgt, "signature");
                         }
-                        RecordAttributes(reader, names, collector, gp.GetCustomAttributes(), sourceType, null, Record);
+                        RecordAttributes(reader, names, collector, attributeTypes, gp.GetCustomAttributes(), sourceType, null, Record);
                     }
 
-                    RecordAttributes(reader, names, collector, typeDef.GetCustomAttributes(), sourceType, null, Record);
+                    RecordAttributes(reader, names, collector, attributeTypes, typeDef.GetCustomAttributes(), sourceType, null, Record);
                 }
 
                 foreach (var fieldHandle in typeDef.GetFields())
@@ -221,7 +223,7 @@ public static class LayersInspector
                     foreach (var (asm, tgt) in collector.CollectFromField(field))
                         Record(sourceType, fieldName, asm, tgt, "field");
                     if (isDeclaredType)
-                        RecordAttributes(reader, names, collector, field.GetCustomAttributes(), sourceType, fieldName, Record);
+                        RecordAttributes(reader, names, collector, attributeTypes, field.GetCustomAttributes(), sourceType, fieldName, Record);
                 }
 
                 if (isDeclaredType)
@@ -229,12 +231,12 @@ public static class LayersInspector
                     foreach (var propHandle in typeDef.GetProperties())
                     {
                         var prop = reader.GetPropertyDefinition(propHandle);
-                        RecordAttributes(reader, names, collector, prop.GetCustomAttributes(), sourceType, reader.GetString(prop.Name), Record);
+                        RecordAttributes(reader, names, collector, attributeTypes, prop.GetCustomAttributes(), sourceType, reader.GetString(prop.Name), Record);
                     }
                     foreach (var eventHandle in typeDef.GetEvents())
                     {
                         var evt = reader.GetEventDefinition(eventHandle);
-                        RecordAttributes(reader, names, collector, evt.GetCustomAttributes(), sourceType, reader.GetString(evt.Name), Record);
+                        RecordAttributes(reader, names, collector, attributeTypes, evt.GetCustomAttributes(), sourceType, reader.GetString(evt.Name), Record);
                     }
                 }
 
@@ -259,14 +261,14 @@ public static class LayersInspector
                                 foreach (var (asm, tgt) in collector.CollectFromHandle(constraint.Type))
                                     Record(sourceType, memberName, asm, tgt, "signature");
                             }
-                            RecordAttributes(reader, names, collector, gp.GetCustomAttributes(), sourceType, memberName, Record);
+                            RecordAttributes(reader, names, collector, attributeTypes, gp.GetCustomAttributes(), sourceType, memberName, Record);
                         }
                         foreach (var paramHandle in method.GetParameters())
                         {
                             var param = reader.GetParameter(paramHandle);
-                            RecordAttributes(reader, names, collector, param.GetCustomAttributes(), sourceType, memberName, Record);
+                            RecordAttributes(reader, names, collector, attributeTypes, param.GetCustomAttributes(), sourceType, memberName, Record);
                         }
-                        RecordAttributes(reader, names, collector, method.GetCustomAttributes(), sourceType, memberName, Record);
+                        RecordAttributes(reader, names, collector, attributeTypes, method.GetCustomAttributes(), sourceType, memberName, Record);
                     }
 
                     if (method.RelativeVirtualAddress == 0
@@ -410,6 +412,7 @@ public static class LayersInspector
         MetadataReader reader,
         MetadataNames names,
         TypeCollector collector,
+        AttributeTypeProvider attributeTypes,
         CustomAttributeHandleCollection attributes,
         string sourceType,
         string? sourceMember,
@@ -434,6 +437,188 @@ public static class LayersInspector
                 foreach (var (asm, tgt) in collector.CollectFromMethodSignature(def))
                     record(sourceType, sourceMember, asm, tgt, "attribute");
             }
+
+            try
+            {
+                var decoded = attribute.DecodeValue(attributeTypes);
+                foreach (var arg in decoded.FixedArguments)
+                    RecordAttributeValue(arg, sourceType, sourceMember, record);
+                foreach (var arg in decoded.NamedArguments)
+                    RecordAttributeValue(new(arg.Type, arg.Value), sourceType, sourceMember, record);
+            }
+            catch (BadImageFormatException)
+            {
+                // An external enum whose underlying type is not Int32 cannot be decoded without its defining assembly.
+            }
+        }
+    }
+
+    private static void RecordAttributeValue(
+        CustomAttributeTypedArgument<AttributeArgType> arg,
+        string sourceType,
+        string? sourceMember,
+        Action<string, string?, string, string, string> record)
+    {
+        if (!arg.Type.IsSystemType && !arg.Type.Types.IsDefaultOrEmpty)
+        {
+            foreach (var (asm, tgt) in arg.Type.Types)
+                record(sourceType, sourceMember, asm, tgt, "attribute");
+        }
+
+        switch (arg.Value)
+        {
+            case AttributeArgType typeArg when !typeArg.Types.IsDefaultOrEmpty:
+                foreach (var (asm, tgt) in typeArg.Types)
+                    record(sourceType, sourceMember, asm, tgt, "attribute");
+                break;
+            case ImmutableArray<CustomAttributeTypedArgument<AttributeArgType>> items:
+                foreach (var item in items)
+                    RecordAttributeValue(item, sourceType, sourceMember, record);
+                break;
+        }
+    }
+
+    private readonly struct AttributeArgType(ImmutableArray<(string Assembly, string Type)> types, bool isSystemType = false)
+    {
+        public ImmutableArray<(string Assembly, string Type)> Types { get; } = types;
+        public bool IsSystemType { get; } = isSystemType;
+    }
+
+    private sealed class AttributeTypeProvider(MetadataReader reader, MetadataNames names) : ICustomAttributeTypeProvider<AttributeArgType>
+    {
+        private Dictionary<string, PrimitiveTypeCode>? _enums;
+
+        public AttributeArgType GetPrimitiveType(PrimitiveTypeCode typeCode) => new([]);
+        public AttributeArgType GetSystemType() => new([], isSystemType: true);
+        public bool IsSystemType(AttributeArgType type) => type.IsSystemType;
+        public AttributeArgType GetSZArrayType(AttributeArgType elementType) => elementType;
+
+        public AttributeArgType GetTypeFromDefinition(MetadataReader metadataReader, TypeDefinitionHandle handle, byte rawTypeKind)
+        {
+            var typeName = names.GetTypeFromDefinition(metadataReader, handle, rawTypeKind);
+            return new([(names.AssemblyName, typeName)], isSystemType: typeName == "System.Type");
+        }
+
+        public AttributeArgType GetTypeFromReference(MetadataReader metadataReader, TypeReferenceHandle handle, byte rawTypeKind)
+        {
+            var typeName = names.GetTypeFromReference(metadataReader, handle, rawTypeKind);
+            return new([(names.Scope(handle), typeName)], isSystemType: typeName == "System.Type");
+        }
+
+        public AttributeArgType GetTypeFromSerializedName(string name)
+        {
+            var collected = ImmutableArray.CreateBuilder<(string Assembly, string Type)>();
+            CollectSerializedType(name.AsSpan().Trim(), collected);
+            return new(collected.ToImmutable());
+        }
+
+        public PrimitiveTypeCode GetUnderlyingEnumType(AttributeArgType type)
+        {
+            if (type.Types.IsDefaultOrEmpty || !string.Equals(type.Types[0].Assembly, names.AssemblyName, StringComparison.Ordinal))
+                return PrimitiveTypeCode.Int32;
+            var target = type.Types[0].Type;
+            if (_enums is null)
+            {
+                _enums = new(StringComparer.Ordinal);
+                foreach (var handle in reader.TypeDefinitions)
+                {
+                    var def = reader.GetTypeDefinition(handle);
+                    if (def.BaseType.IsNil || names.Type(def.BaseType) != "System.Enum") continue;
+                    foreach (var fieldHandle in def.GetFields())
+                    {
+                        var field = reader.GetFieldDefinition(fieldHandle);
+                        if (field.Attributes.HasFlag(FieldAttributes.Static) || !reader.StringComparer.Equals(field.Name, "value__")) continue;
+                        if (Enum.TryParse<PrimitiveTypeCode>(field.DecodeSignature(names, null), ignoreCase: false, out var code))
+                            _enums[names.Type(handle)] = code;
+                        break;
+                    }
+                }
+            }
+            return _enums.GetValueOrDefault(target, PrimitiveTypeCode.Int32);
+        }
+
+        private void CollectSerializedType(ReadOnlySpan<char> spec, ImmutableArray<(string Assembly, string Type)>.Builder collected)
+        {
+            if (spec.IsEmpty) return;
+            var bracketStart = spec.IndexOf('[');
+            ReadOnlySpan<char> typePart;
+            ReadOnlySpan<char> tail;
+            if (bracketStart >= 0 && bracketStart + 1 < spec.Length && spec[bracketStart + 1] == '[')
+            {
+                typePart = spec[..bracketStart].Trim();
+                var depth = 0;
+                var bracketEnd = -1;
+                for (var i = bracketStart; i < spec.Length; i++)
+                {
+                    if (spec[i] == '[') depth++;
+                    else if (spec[i] == ']' && --depth == 0)
+                    {
+                        bracketEnd = i;
+                        break;
+                    }
+                }
+                if (bracketEnd > bracketStart)
+                {
+                    var argsSpan = spec[(bracketStart + 1)..bracketEnd];
+                    var argDepth = 0;
+                    var argStart = -1;
+                    for (var i = 0; i < argsSpan.Length; i++)
+                    {
+                        if (argsSpan[i] == '[')
+                        {
+                            if (argDepth++ == 0) argStart = i + 1;
+                        }
+                        else if (argsSpan[i] == ']' && --argDepth == 0 && argStart >= 0)
+                        {
+                            CollectSerializedType(argsSpan[argStart..i].Trim(), collected);
+                            argStart = -1;
+                        }
+                    }
+                    tail = spec[(bracketEnd + 1)..];
+                }
+                else
+                {
+                    tail = [];
+                }
+            }
+            else
+            {
+                var comma = TopLevelComma(spec);
+                typePart = (comma >= 0 ? spec[..comma] : spec).Trim();
+                tail = comma >= 0 ? spec[comma..] : [];
+            }
+
+            while (typePart.EndsWith("[]", StringComparison.Ordinal) || typePart.EndsWith("*", StringComparison.Ordinal) || typePart.EndsWith("&", StringComparison.Ordinal))
+            {
+                typePart = typePart.EndsWith("[]", StringComparison.Ordinal) ? typePart[..^2] : typePart[..^1];
+            }
+            var arrayRank = typePart.IndexOf('[');
+            if (arrayRank >= 0) typePart = typePart[..arrayRank];
+            typePart = typePart.Trim();
+            if (typePart.IsEmpty) return;
+
+            var asmName = names.AssemblyName;
+            var asmComma = TopLevelComma(tail);
+            if (asmComma >= 0)
+            {
+                var afterComma = tail[(asmComma + 1)..];
+                var nextComma = afterComma.IndexOf(',');
+                var candidate = (nextComma >= 0 ? afterComma[..nextComma] : afterComma).Trim();
+                if (!candidate.IsEmpty) asmName = candidate.ToString();
+            }
+            collected.Add((asmName, typePart.ToString()));
+        }
+
+        private static int TopLevelComma(ReadOnlySpan<char> span)
+        {
+            var depth = 0;
+            for (var i = 0; i < span.Length; i++)
+            {
+                if (span[i] == '[') depth++;
+                else if (span[i] == ']' && depth > 0) depth--;
+                else if (span[i] == ',' && depth == 0) return i;
+            }
+            return -1;
         }
     }
 
