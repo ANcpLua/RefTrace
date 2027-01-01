@@ -1,9 +1,10 @@
-using RefTrace.Core;
-using RefTrace.Metadata;
+using System.Diagnostics;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
+using RefTrace.Core;
+using RefTrace.Metadata;
 
 namespace RefTrace.Tests;
 
@@ -13,12 +14,14 @@ public sealed class AssemblyInspectorTests
     [TestMethod]
     public void Read_Assembly_SeparatesIdentityFrameworkAndInformationalVersions()
     {
-        var report = AssemblyInspector.Read(typeof(AssemblyInspector).Assembly.Location);
+        // The runtime reads the same assembly in its own way, so this holds for every version of RefTrace.
+        var assembly = typeof(AssemblyInspector).Assembly;
+        var report = AssemblyInspector.Read(assembly.Location);
         Assert.AreEqual("RefTrace.Metadata", report.Identity.Name);
-        Assert.AreEqual("0.30.0.0", report.Identity.Version);
+        Assert.AreEqual(assembly.GetName().Version!.ToString(), report.Identity.Version);
         Assert.AreEqual(".NETCoreApp,Version=v11.0", report.TargetFramework);
-        Assert.AreEqual("0.30.0.0", report.FileVersion);
-        Assert.StartsWith("0.30.0", report.InformationalVersion);
+        Assert.AreEqual(FileVersionInfo.GetVersionInfo(assembly.Location).FileVersion, report.FileVersion);
+        Assert.AreEqual(assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion, report.InformationalVersion);
         Assert.IsNull(report.Identity.PublicKeyToken);
         Assert.IsFalse(report.IsReferenceAssembly);
         Assert.IsTrue(Guid.TryParse(report.ModuleVersionId, out _));
