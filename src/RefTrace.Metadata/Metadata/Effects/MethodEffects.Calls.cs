@@ -181,7 +181,7 @@ internal sealed partial class MethodEffects
         var knownCall = KnownOf(called, on);
         var known = knownCall.Effect;
         // The generated MoveNext takes the result of a task that has completed; what it hides is asked for again.
-        if (known is { Kind: EffectKind.SyncOverAsync } && _method.StateMachineOwner is not null) known = EffectCatalog.Classify(called, on, isStateMachineBody: true);
+        if (known is { Kind: EffectKind.SyncOverAsync } && _method.StateMachineOwner is not null && !IsTakenUnasked()) known = EffectCatalog.Classify(called, on, isStateMachineBody: true);
         if ((known ?? (_cultureIsFixed ? null : EffectCatalog.ClassifyCulture(called, on, arguments))) is { } effect)
         {
             var isSettled = effect.Kind == EffectKind.Reflection && _program.WrittenIn(_method.Type).IsSerializerContext
@@ -206,6 +206,15 @@ internal sealed partial class MethodEffects
         if (isBoxedFormat || isInterpolated)
             _facts.Add(new DirectFact(EffectKind.CultureRead, null, _offset, instruction, target,
                 "Formats a number or a date in the current culture; pass one, for example string.Create(CultureInfo.InvariantCulture, $\"…\")."));
+    }
+
+    // task.GetAwaiter().GetResult() blocks. An await asks the awaiter for IsCompleted in between.
+    private bool IsTakenUnasked()
+    {
+        for (var i = _index - 1; i >= 0; i--)
+            if (_operations[i].Code is ILOpCode.Call or ILOpCode.Callvirt && MethodAt(_operations[i].Operand).Name is ("GetAwaiter" or "get_IsCompleted") and var name)
+                return name == "GetAwaiter";
+        return false;
     }
 
     // Applies a scanned method to the arguments: what it writes to becomes a write of this method when the memory is

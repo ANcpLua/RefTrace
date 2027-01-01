@@ -92,6 +92,20 @@ public static class Hazards
     [Effects("sync-over-async")] public static int BlockOnTask(Task<int> task) => task.GetAwaiter().GetResult();
     [Effects] public static async Task<int> Await(Task<int> task) => await task;
     [RuntimeAsyncMethodGeneration(false), Effects] public static async Task<int> AwaitInStateMachine(Task<int> task) => await task;
+    [RuntimeAsyncMethodGeneration(false), Effects] public static async IAsyncEnumerable<int> AwaitInAsyncIterator(Task<int> first, Task<int> second)
+    {
+        yield return await first + await second.ConfigureAwait(false);
+    }
+
+    [Effects("sync-over-async")] public static IEnumerable<int> BlockInIterator(Task<int> task)
+    {
+        yield return task.GetAwaiter().GetResult();
+    }
+
+#pragma warning disable WD2002, MA0042 // fixture: a method that waits for one task and blocks on the other
+    [RuntimeAsyncMethodGeneration(false), Effects("sync-over-async")] public static async Task<int> BlockInStateMachine(Task<int> first, Task<int> second)
+        => await first + second.ConfigureAwait(false).GetAwaiter().GetResult();
+#pragma warning restore WD2002, MA0042
     [Effects("unsafe")] public static unsafe int Pointer(int* number) => *number;
     [Effects("unsafe")] public static unsafe int StackPointer()
     {
