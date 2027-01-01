@@ -634,4 +634,17 @@ public sealed class WarningsParityTests(TestContext context)
         var finding = report.Findings.Single();
         Assert.AreEqual("My App/Worker.cs", finding.Path);
     }
+
+    [TestMethod]
+    public void Join_KeepsHighestSeverityIde1006WhenPairedWithInconsistentNaming()
+    {
+        var rider = Rider(
+            ("IDE1006", "warning", "App/Code.cs", 5, "Naming rule violation: Bad_a"),
+            ("IDE1006", "note", "App/Code.cs", 5, "Naming rule violation: bad_b"),
+            ("InconsistentNaming", "note", "App/Code.cs", 5, "Name 'Bad_a' does not match rule"));
+
+        var row = Assert.ContainsSingle(DiagnosticRows.Join([], rider));
+        Assert.AreEqual("IDE1006", row.Code);
+        Assert.AreEqual("warning", row.Level);
+    }
 }

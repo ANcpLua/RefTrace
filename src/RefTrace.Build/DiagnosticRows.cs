@@ -59,7 +59,12 @@ public static class DiagnosticRows
         HashSet<(string Path, int Line)> namingInspections = [];
         foreach (var finding in rider.Where(f => f.Path.Length != 0 && f.Line != 0))
         {
-            if (finding.Code == "IDE1006") riderNaming[(finding.Path, finding.Line)] = finding;
+            if (finding.Code == "IDE1006")
+            {
+                var place = (finding.Path, finding.Line);
+                if (!riderNaming.TryGetValue(place, out var existing) || LevelOrder(finding.Level) < LevelOrder(existing.Level))
+                    riderNaming[place] = finding;
+            }
             else if (finding.Code == "InconsistentNaming") namingInspections.Add((finding.Path, finding.Line));
         }
 
