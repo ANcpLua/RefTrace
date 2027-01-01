@@ -225,6 +225,7 @@ public static partial class ProjectSuppressions
                 if (setValue is not null && key.Global && key.Level < decided.Level) continue;
                 int? reference = setValue is not null ? Rank(setValue)
                     : key.Kind == KeyKind.Rule && defaults?.GetValueOrDefault(key.Id) is { } level ? Rank(level == "note" ? "suggestion" : level)
+                    : key.Kind == KeyKind.Rule && IsCompilerWarningDiagnosticId(key.Id) ? 3
                     : null;
                 // Known: lower than the set or the default, and the default a warning or an error when the set is silent.
                 if (reference is { } known ? own >= known || (setValue is null && known < 3) : own > 1 && key.Kind != KeyKind.Generated) continue;
@@ -243,6 +244,13 @@ public static partial class ProjectSuppressions
             }
         }
     }
+
+    // Compiler CS* diagnostics default to warning/error except Roslyn's hidden (HDN_*) and info (INF_*) IDs
+    // (checked against SDK 11.0.101 Microsoft.CodeAnalysis.CSharp.ErrorCode).
+    private static bool IsCompilerWarningDiagnosticId(string id)
+        => id.Length > 2 && id.StartsWith("CS", StringComparison.Ordinal)
+            && id.AsSpan(2).IndexOfAnyExceptInRange('0', '9') < 0
+            && id is not ("CS8019" or "CS8020" or "CS8040" or "CS8933" or "CS9236" or "CS9337");
 
     // A severity's place in the order none < silent < suggestion < warning < error, for the compiler's keys and for
     // Rider's; null for default or anything unknown.

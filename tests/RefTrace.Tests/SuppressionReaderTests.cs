@@ -533,4 +533,25 @@ public sealed class SuppressionReaderTests(TestContext context)
         Assert.IsTrue(key.Global);
         Assert.AreEqual("CA1822", key.Id);
     }
+
+    [TestMethod]
+    public void RuleKeys_CompilerDiagnosticsLoweredToSuggestionOrInfo_CountWithoutSarifRuleDescriptor()
+    {
+        var own = Write("repo-cs/.editorconfig", """
+            root = true
+
+            [*.cs]
+            dotnet_diagnostic.CS0168.severity = suggestion
+            dotnet_diagnostic.CS0219.severity = info
+            dotnet_diagnostic.CS8019.severity = suggestion
+            dotnet_diagnostic.CSW001.severity = suggestion
+            """);
+        var root = Path.GetDirectoryName(own)!;
+
+        // csc SARIF driver.rules omits compiler CS* rule descriptors, so defaults has no entry for CS0168 or CS0219;
+        // CS8019 (HDN_UnusedUsingDirective) is hidden by default, so setting it to suggestion is not lowering a warning.
+        var found = ProjectSuppressions.Lowered([own], [], root, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)).ToArray();
+
+        CollectionAssert.AreEqual(new[] { "editorconfig CS0168 4", "editorconfig CS0219 5" }, Places(found));
+    }
 }
