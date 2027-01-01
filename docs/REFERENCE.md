@@ -297,7 +297,8 @@ constructors, types that ASP.NET Core or the host creates and calls (`UseMiddlew
 (`[assembly: RazorCompiledItem(typeof(Page), …)]`, which Razor writes for every view, or
 `[JsonConverter(typeof(Converter))]`), test/initializer attributes and `--entry` globs. Where the code
 uses an instance and no constructor that it can reach made one, a deserializer or other reflection did,
-so its constructors count as reached. Reading a static field runs the static constructor of its class.
+so its constructors count as reached. In a class that the code creates itself, the one with `[JsonConstructor]` does, and
+the accessors of a property with `[JsonInclude]` are not reported. Reading a static field runs the static constructor of its class.
 The constructor of a class that has none of its own is reported only where nobody uses the class. Each
 finding has its line (`location`) when the portable PDB is there; DI constructor cycles and captive dependencies (`Singleton` depending directly or
 transitively on `Scoped` or `Transient` services registered via `Add*`/`TryAdd*`; a hosted service is a

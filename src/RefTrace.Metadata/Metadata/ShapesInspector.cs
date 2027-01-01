@@ -967,8 +967,10 @@ public static class ShapesInspector
             {
                 foreach (var sibling in typeMethods)
                 {
+                    // A serializer calls the constructor that is marked for it, whoever else creates the type.
                     if (sibling.Id.Name == ".cctor"
-                        || sibling.Attributes.HasFlag(MethodAttributes.Virtual))
+                        || sibling.Attributes.HasFlag(MethodAttributes.Virtual)
+                        || sibling.CustomAttributes.Any(static a => a.EndsWith(".JsonConstructorAttribute", StringComparison.Ordinal)))
                         Enqueue(sibling.Id);
                 }
             }
@@ -1588,7 +1590,9 @@ public static class ShapesInspector
         foreach (var propHandle in typeDef.GetProperties())
         {
             var prop = reader.GetPropertyDefinition(propHandle);
-            if (!HasGeneratedAttribute(reader, names, prop.GetCustomAttributes())) continue;
+            // [JsonInclude] is written on a property that only the serializer reads or sets.
+            if (!HasGeneratedAttribute(reader, names, prop.GetCustomAttributes())
+                && !prop.GetCustomAttributes().Any(a => names.Method(reader.GetCustomAttribute(a).Constructor).Type == "System.Text.Json.Serialization.JsonIncludeAttribute")) continue;
             var accessors = prop.GetAccessors();
             if (!accessors.Getter.IsNil && CallGraphBuilder.TryResolveMethodId(reader, names, sigNames, accessors.Getter, out var getterId))
                 generatedAccessors.Add(getterId);

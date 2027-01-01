@@ -33,6 +33,8 @@
   configuration didn't empty its cache. Now it does.
 * **`ref warnings` showed a naming warning as a suggestion** when the same line breaks a second naming rule that is only one.
 * **`ref outdated` said that MSTest.Sdk has no newer release** when its lookup had failed. Now it says that.
+* **`ref shapes` called a constructor with `[JsonConstructor]` dead** when the code creates the class with another one, and the
+  accessors of a property with `[JsonInclude]`. The serializer calls both.
 
 ## 0.30.1
 
