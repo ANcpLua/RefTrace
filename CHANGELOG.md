@@ -22,6 +22,8 @@
   type. It could say "No differences found, only other bytes."
 * **`ref api`, `ref assembly` and `ref diff` write `in` and `out`:** `<in T>` and `<out T>`. An interface that lost its
   `out` breaks its callers, and `ref api --since` listed no change. In JSON it is `variance`, left out where there is none.
+* **`ref suppressions` overlooked `dotnet_diagnostic.CS1591.severity = suggestion`** in an `.editorconfig` when nothing was
+  left that it lowers, which is when it can go. With `none`, and for the rules of analyzers, it was listed already.
 
 ## 0.30.1
 

@@ -780,8 +780,9 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   a key, the higher `global_level` wins). An `.editorconfig` above the solution, such as one in the home folder,
   is the machine's and no part of the set, and a comment after a value (`none # reason`) is no part of the
   value. Where the set does not decide a key, `dotnet_diagnostic.<ID>.severity` counts when it is lower than the
-  rule's default level in the compiler's log and that default is a warning or an error; a key whose default no log
-  gives counts when it turns its rule off (`none`, `silent`, `do_not_show`, `hint`). The keys for many rules
+  rule's default level in the compiler's log and that default is a warning or an error. The log lists a rule
+  of the compiler's own only where it found something; without, each `CS` number counts as a warning, but for the six that Roslyn 5.12.0 hides or only
+  suggests (`CS8019`, `CS8020`, `CS8040`, `CS8933`, `CS9236`, `CS9337`); any other key whose default no log gives counts when it turns its rule off (`none`, `silent`, `do_not_show`, `hint`). The keys for many rules
   (`dotnet_analyzer_diagnostic.severity`, `.category-<category>.severity`), a code-style option's `:<severity>` and
   `generated_code = true` count by the same rule and are not measured. A global rule file of the repository
   (`is_global = true`) is a rule set of its own: its keys count only where the shared set decides them higher and
