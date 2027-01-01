@@ -69,6 +69,12 @@ internal static class MetadataOwners
         => IsFileLocal(reader.GetString(definition.Name)) && !definition.GetCustomAttributes()
             .Any(a => names.Method(reader.GetCustomAttribute(a).Constructor).Type == "System.CodeDom.Compiler.GeneratedCodeAttribute");
 
+    // The class Roslyn synthesizes for top-level statements carries [CompilerGenerated],
+    // yet its <Main>$ body and any partial class Program members are user-written code.
+    private static bool IsTopLevelProgram(MetadataReader reader, TypeDefinition definition)
+        => definition.GetDeclaringType().IsNil
+           && definition.GetMethods().Any(m => reader.StringComparer.Equals(reader.GetMethodDefinition(m).Name, "<Main>$"));
+
     public static bool IsCompilerGenerated(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle)
     {
         var definition = reader.GetTypeDefinition(handle);
@@ -80,6 +86,9 @@ internal static class MetadataOwners
             || name.StartsWith("<>", StringComparison.Ordinal)
             || name.StartsWith("<", StringComparison.Ordinal))
             return true;
+
+        if (IsTopLevelProgram(reader, definition))
+            return false;
 
         foreach (var attributeHandle in definition.GetCustomAttributes())
         {
@@ -94,8 +103,7 @@ internal static class MetadataOwners
     // Written by a person or a source generator, and not made up by the compiler. The class around top-level statements
     // carries [CompilerGenerated], and what it holds is written all the same.
     public static bool IsWritten(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle, IReadOnlyDictionary<string, StateMachineOwner> stateMachines)
-        => LogicalDeclaredType(reader, names, handle, stateMachines) == names.Type(handle)
-           || reader.GetTypeDefinition(handle).GetMethods().Any(m => reader.StringComparer.Equals(reader.GetMethodDefinition(m).Name, "<Main>$"));
+        => LogicalDeclaredType(reader, names, handle, stateMachines) == names.Type(handle);
 
     public static bool IsFromSourceGenerator(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle)
     {

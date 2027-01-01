@@ -598,6 +598,87 @@ namespace RefTrace.Tests
             new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return output.ToArray();
         }
+
+        [TestMethod]
+        public void Read_IncludesTopLevelProgramAndDetectsStaticFieldMutations()
+        {
+            var cliReport = EffectsInspector.Read(
+                [typeof(Cli.CliApplication).Assembly.Location],
+                new() { Types = ["Program"] });
+
+            var entry = Assert.ContainsSingle(m => m.Method == "<Main>$", cliReport.Methods);
+            Assert.IsFalse(entry.PureInScannedAssemblies);
+            Assert.Contains("environment", entry.DirectCategories);
+
+            using var stream = CreateTopLevelProgramPe();
+            var peReport = EffectsInspector.Read([(stream, "TopLevelProgramFixture.dll")], new() { Types = ["Program"], Forbidden = ["mutable-static"] });
+
+            Assert.IsFalse(peReport.Passed);
+            Assert.Contains("mutable-static", Assert.ContainsSingle(m => m.Method == "Write", peReport.Methods).DirectCategories);
+            Assert.Contains("mutable-static", Assert.ContainsSingle(m => m.Method == "Read", peReport.Methods).DirectCategories);
+        }
+
+        private static MemoryStream CreateTopLevelProgramPe()
+        {
+            var metadata = new MetadataBuilder();
+            metadata.AddModule(0, metadata.GetOrAddString("TopLevelProgramFixture.dll"),
+                metadata.GetOrAddGuid(new Guid("2c3d4e5f-6789-4012-b345-6789abcdef01")), default, default);
+            metadata.AddAssembly(metadata.GetOrAddString("TopLevelProgramFixture"), new Version(1, 0, 0, 0),
+                default, default, 0, AssemblyHashAlgorithm.None);
+            var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0),
+                default, default, 0, default);
+            metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+                MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+            var objRef = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+            var programType = metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("Program"),
+                objRef, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+            var cgAttr = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System.Runtime.CompilerServices"), metadata.GetOrAddString("CompilerGeneratedAttribute"));
+            var ctorSig = new BlobBuilder();
+            new BlobEncoder(ctorSig).MethodSignature(isInstanceMethod: true).Parameters(0, r => r.Void(), _ => { });
+            var cgCtor = metadata.AddMemberReference(cgAttr, metadata.GetOrAddString(".ctor"), metadata.GetOrAddBlob(ctorSig));
+            var attrBlob = new BlobBuilder();
+            attrBlob.WriteUInt16(1);
+            attrBlob.WriteUInt16(0);
+            metadata.AddCustomAttribute(programType, cgCtor, metadata.GetOrAddBlob(attrBlob));
+
+            var fieldSig = new BlobBuilder();
+            new BlobEncoder(fieldSig).FieldSignature().Int32();
+            var countField = metadata.AddFieldDefinition(FieldAttributes.Private | FieldAttributes.Static,
+                metadata.GetOrAddString("s_count"), metadata.GetOrAddBlob(fieldSig));
+
+            var bodies = new BlobBuilder();
+            var encoder = new MethodBodyStreamEncoder(bodies);
+
+            var mainIl = new InstructionEncoder(new BlobBuilder());
+            mainIl.OpCode(ILOpCode.Ret);
+            var voidSig = new BlobBuilder();
+            new BlobEncoder(voidSig).MethodSignature().Parameters(0, r => r.Void(), _ => { });
+            var voidSigBlob = metadata.GetOrAddBlob(voidSig);
+            metadata.AddMethodDefinition(MethodAttributes.Private | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("<Main>$"), voidSigBlob, encoder.AddMethodBody(mainIl), MetadataTokens.ParameterHandle(1));
+
+            var writeIl = new InstructionEncoder(new BlobBuilder());
+            writeIl.LoadConstantI4(1);
+            writeIl.OpCode(ILOpCode.Stsfld);
+            writeIl.Token(countField);
+            writeIl.OpCode(ILOpCode.Ret);
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("Write"), voidSigBlob, encoder.AddMethodBody(writeIl), MetadataTokens.ParameterHandle(1));
+
+            var readIl = new InstructionEncoder(new BlobBuilder());
+            readIl.OpCode(ILOpCode.Ldsfld);
+            readIl.Token(countField);
+            readIl.OpCode(ILOpCode.Ret);
+            var intSig = new BlobBuilder();
+            new BlobEncoder(intSig).MethodSignature().Parameters(0, r => r.Type().Int32(), _ => { });
+            metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+                metadata.GetOrAddString("Read"), metadata.GetOrAddBlob(intSig), encoder.AddMethodBody(readIl), MetadataTokens.ParameterHandle(1));
+
+            var output = new BlobBuilder();
+            new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll), new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
+            return new(output.ToArray());
+        }
     }
 }
 

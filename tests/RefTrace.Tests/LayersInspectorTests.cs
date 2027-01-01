@@ -307,6 +307,21 @@ namespace RefTrace.Tests
                 new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return new(output.ToArray());
         }
+
+        [TestMethod]
+        public void Read_IncludesTopLevelProgramEdgesAndViolations()
+        {
+            var report = LayersInspector.Read(
+                [typeof(CliApplication).Assembly.Location],
+                forbidRules: ["(global)=>RefTrace.Cli.*"],
+                namespaceFilter: "(global)");
+
+            Assert.IsFalse(report.Passed);
+            var call = Assert.ContainsSingle(
+                v => v is { SourceType: "Program", TargetType: "RefTrace.Cli.CliApplication", Kind: "il-call" },
+                report.Violations);
+            Assert.AreEqual("<Main>$", call.SourceMember);
+        }
     }
 }
 
