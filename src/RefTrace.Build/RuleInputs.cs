@@ -64,6 +64,22 @@ public static class RuleInputs
             hash.AppendData(content);
         }
         hash.AppendData(Encoding.UTF8.GetBytes(string.Join('\n', restored)));
+        hash.AppendData([0]);
+        hash.AppendData(Encoding.UTF8.GetBytes(configuration ?? ""));
+        for (var i = 0; i < projects.Count; i++)
+        {
+            foreach (var (framework, rawNoWarn) in evaluations[i].NoWarn
+                .OrderBy(item => item.Framework, StringComparer.Ordinal)
+                .ThenBy(item => item.NoWarn, StringComparer.Ordinal))
+            {
+                hash.AppendData([0]);
+                hash.AppendData(Encoding.UTF8.GetBytes(projects[i]));
+                hash.AppendData([0]);
+                hash.AppendData(Encoding.UTF8.GetBytes(framework));
+                hash.AppendData([0]);
+                hash.AppendData(Encoding.UTF8.GetBytes(rawNoWarn));
+            }
+        }
         return new(Convert.ToHexStringLower(hash.GetHashAndReset()), projects, noWarn);
     }
 

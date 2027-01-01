@@ -103,6 +103,19 @@ public sealed class RuleInputsTests(TestContext context)
     }
 
     [TestMethod]
+    public async Task Key_ChangesWithConfigurationAndEvaluatedNoWarn()
+    {
+        var solution = new Solution(context);
+        var debugKey = await solution.KeyAsync("Debug");
+        var releaseKey = await solution.KeyAsync("Release");
+        Assert.AreNotEqual(debugKey, releaseKey, "Different configurations must not share one InspectCode cache key.");
+
+        solution.NoWarn[""] = "1701;1702;CA1000";
+        var withNoWarnKey = await solution.KeyAsync("Release");
+        Assert.AreNotEqual(releaseKey, withNoWarnKey, "Changed evaluated NoWarn must invalidate the InspectCode cache key.");
+    }
+
+    [TestMethod]
     public async Task Evaluation_AsksEachDotNetProjectAndEachTargetFrameworkOfAMultiTargetedOne()
     {
         var solution = new Solution(context);
