@@ -62,6 +62,24 @@ public static class Dispatch
     }
 }
 
+// The delegate lies in the same list as the items, and it is no item: closing what Take returns changes nothing static.
+public sealed class HandlerQueue<T>
+{
+    private delegate bool Handler(T item);
+    private static readonly Handler s_any = static _ => true;
+    private readonly List<object> _entries = [];
+
+    [Effects("mutates-state")] public T Take(T item) => Take(item, s_any);
+    [Effects("mutates-argument")] public static void Shorten(HandlerQueue<Stream> queue, Stream stream) => queue.Take(stream).SetLength(0);
+
+    [Effects("mutates-state")] private T Take(T item, Handler handler)
+    {
+        _entries.Add(item!);
+        _entries.Add(handler);
+        return (T)_entries[0];
+    }
+}
+
 public static class Hazards
 {
     private static readonly Lock s_gate = new();

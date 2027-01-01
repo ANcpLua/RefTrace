@@ -7,6 +7,8 @@
   Now it is in. Code that names `Program`, as `AddUserSecrets<Program>()` does, and is called from there is a cycle with
   `(global)`, as it would be with a class of yours.
 * **`ref reflection`** knows `Assembly.LoadWithPartialName`, which Newtonsoft.Json calls, and `Assembly.LoadModule`.
+* **`ref effects` took a delegate for something it can't be:** it said that closing a stream changes a static field, because
+  the field's delegate lies in the same list as the stream. A delegate that the scanned code declares is no stream.
 
 ## 0.30.1
 
