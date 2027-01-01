@@ -1084,9 +1084,32 @@ namespace RefTrace.AuditFixtures.Shapes
         public IKeyedClock Clock { get; } = clock;
     }
 
+    // Each of these is asked for by another key than its own, or by none, so the container hands out neither.
+    public sealed class KeyedFolder([FromKeyedServices("root")] KeyedFile file)
+    {
+        public KeyedFile File { get; } = file;
+    }
+
+    public sealed class KeyedFile(KeyedFolder folder)
+    {
+        public KeyedFolder Folder { get; } = folder;
+    }
+
+    public sealed class KeyedConnection([FromKeyedServices("request")] IKeyedClock clock)
+    {
+        public IKeyedClock Clock { get; } = clock;
+    }
+
+    public sealed class KeyedReader(KeyedConnection connection)
+    {
+        public KeyedConnection Connection { get; } = connection;
+    }
+
     public static class KeyedBootstrapper
     {
         public static object Register() => (
+            DiAuditContainer.AddSingleton<KeyedFolder>(), DiAuditContainer.AddSingleton<KeyedFile>(),
+            DiAuditContainer.AddKeyedScoped<KeyedConnection, KeyedConnection>("db"), DiAuditContainer.AddSingleton<KeyedReader>(),
             DiAuditContainer.AddKeyedSingleton<IKeyedStore, KeyedSqlStore>("sql"), DiAuditContainer.AddSingleton<IKeyedStore, KeyedCachingStore>(),
             DiAuditContainer.AddKeyedSingleton<IKeyedStore, KeyedCachingStore>("cached"),
             DiAuditContainer.AddSingleton<IKeyedClock, KeyedSystemClock>(), DiAuditContainer.AddKeyedScoped<IKeyedClock, KeyedRequestClock>("request"),

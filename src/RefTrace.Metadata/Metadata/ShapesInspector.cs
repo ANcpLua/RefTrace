@@ -1304,11 +1304,12 @@ public static class ShapesInspector
         }
 
         // What the container hands to a parameter: the services of the key in its [FromKeyedServices], else the ones without a key.
-        List<DiRegistrationEntry> RegistrationsFor(string assembly, string type, string? serviceKey)
+        // That is nothing for a service that is registered only otherwise, and null for one that is registered nowhere here.
+        List<DiRegistrationEntry>? RegistrationsFor(string assembly, string type, string? serviceKey)
         {
-            List<DiRegistrationEntry> Of(string service) => regsByService.GetValueOrDefault((assembly, service), [])
-                .FindAll(r => r.Key == serviceKey || r.Key is not null && serviceKey is not null && (r.Key == SomeKey || serviceKey == SomeKey));
-            return Of(type) is { Count: > 0 } exact ? exact : Of(StripGenericArgs(type));
+            List<DiRegistrationEntry>? Of(string service) => regsByService.GetValueOrDefault((assembly, service))
+                ?.FindAll(r => r.Key == serviceKey || r.Key is not null && serviceKey is not null && (r.Key == SomeKey || serviceKey == SomeKey));
+            return Of(type) is { Count: > 0 } exact ? exact : Of(StripGenericArgs(type)) ?? Of(type);
         }
 
         var collidingTypeNames = typeInfosByKey.Keys
@@ -1341,7 +1342,7 @@ public static class ShapesInspector
             {
                 var depAsm = elemType is not null ? elemAsm! : paramAsm;
                 var depType = elemType ?? paramType;
-                if (RegistrationsFor(depAsm, depType, serviceKey) is { Count: > 0 } impls)
+                if (RegistrationsFor(depAsm, depType, serviceKey) is { } impls)
                 {
                     foreach (var impl in impls)
                     {
@@ -1392,7 +1393,7 @@ public static class ShapesInspector
                 {
                     var depAsm = elemType is not null ? elemAsm! : paramAsm;
                     var depService = elemType ?? paramType;
-                    if (RegistrationsFor(depAsm, depService, serviceKey) is { Count: > 0 } depRegs)
+                    if (RegistrationsFor(depAsm, depService, serviceKey) is { } depRegs)
                     {
                         foreach (var depEntry in depRegs)
                         {
