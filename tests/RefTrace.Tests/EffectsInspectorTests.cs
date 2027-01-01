@@ -778,10 +778,11 @@ namespace RefTrace.EffectFixtures
 
     public static class WrapperMutations
     {
-        public static void MutateViaArraySegment(int[] values)
+        public static int MutateViaArraySegment(int[] values)
         {
             var segment = new ArraySegment<int>(values);
             segment[0] = 1;
+            return segment[0];
         }
 
         public static int ReadViaArraySegment(int[] values)
