@@ -6,6 +6,7 @@
   and so did `ref layers` unless the statements `await` something. A gate passed what it had not read.
   Now it is in. Code that names `Program`, as `AddUserSecrets<Program>()` does, and is called from there is a cycle with
   `(global)`, as it would be with a class of yours.
+* **`ref reflection`** knows `Assembly.LoadWithPartialName`, which Newtonsoft.Json calls, and `Assembly.LoadModule`.
 
 ## 0.30.1
 
