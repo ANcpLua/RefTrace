@@ -923,7 +923,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   not track yet anywhere in the repository. For each such file that holds a suppression today, it reads the file
   at the merge base, under its old name for a renamed one, with the same readers. A suppression counts by its form,
   file and ID, and for a rule key its section, for an accepted line its package and version: adding an ID to a `#pragma` line
-  makes only that ID new, and a moved file brings its suppressions along. Where there are more of one than at the
+  makes only that ID new, and a moved file brings its suppressions along. An ID that a `NoWarn` newly takes from a property that
+  was there before is not marked. Where there are more of one than at the
   merge base, the ones on lines that `git diff -U0` shows as added are `added`; one whose annotation is new or
   changed is `reason`. New ones are listed first and marked `new`; they fail only by their class. The Git settings
   that change paths or diff headers (`diff.relative`, `diff.noprefix`, `diff.mnemonicPrefix`) are set to their
