@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+* **`ref shapes` called code dead that runs**, above all in Razor Pages and MVC apps. Of 22 unreachable methods in a small one
+  3 are left, the 3 that nothing calls:
+  * Razor names every view in an assembly attribute, and ASP.NET Core creates it from there. So a view, its `Model` and
+    `ViewData` and every method that only the view calls were reported. Now a type that an attribute names counts as created,
+    and so does the one in `[JsonConverter(typeof(Converter))]`.
+  * A record that only a deserializer, Entity Framework or Dapper creates: when the code uses an instance that no reachable
+    constructor made, reflection made it. A second constructor that nobody calls is still reported.
+  * `Comparer.Instance` runs the static constructor of `Comparer`, and what that calls is reached.
+  * The constructor of a class that has none of its own is reported only where nobody uses the class. One that somebody wrote,
+    also an empty private one, is reported as before.
+* **`ref shapes` says where an unreachable method stands,** file and line, also in a `.cshtml`. In `--json` it is `location`,
+  as in `effects`, and it needs the portable PDB.
+
 ## 0.29.0
 
 The commands answer in the folder you stand in, say less, and call nothing clean that they didn't look at.

@@ -41,7 +41,7 @@ public static class EffectsInspector
         var cultureIsFixed = inputs.Any(i => IsCultureInvariant(i.SourcePath));
 
         using var program = new EffectProgram(inputs);
-        using var locations = new EffectLocations();
+        using var locations = new SourceLocations();
         var methods = Summaries(program, cultureIsFixed, query, locations);
         var (changes, changed, oldTypes) = query.Since.Count == 0 ? (null, null, []) : Compare(program, inputs, methods, query);
         // With --since a type that is gone is in the old build alone.
@@ -126,7 +126,7 @@ public static class EffectsInspector
         }
     }
 
-    private static List<(string Identity, MethodEffectSummary Summary)> Summaries(EffectProgram program, bool cultureIsFixed, EffectsQuery query, EffectLocations? locations)
+    private static List<(string Identity, MethodEffectSummary Summary)> Summaries(EffectProgram program, bool cultureIsFixed, EffectsQuery query, SourceLocations? locations)
     {
         var solver = new EffectSolver(program, cultureIsFixed);
         return
@@ -146,7 +146,7 @@ public static class EffectsInspector
         => !method.Type.IsGenerated && !method.IsNestedFunction && method.Name != "<Main>" && (method.HasBody || method.IsPInvoke)
            && !(method.IsCompilerGenerated && method.Name == "PrintMembers");
 
-    private static MethodEffectSummary Summarize(EffectMethod method, IEnumerable<EffectFact> effects, bool directOnly, EffectLocations? locations)
+    private static MethodEffectSummary Summarize(EffectMethod method, IEnumerable<EffectFact> effects, bool directOnly, SourceLocations? locations)
     {
         MethodEffectFinding[] findings =
         [
@@ -180,7 +180,7 @@ public static class EffectsInspector
         };
     }
 
-    private static MethodEffectFinding Finding(string category, EffectFact effect, EffectLocations? locations)
+    private static MethodEffectFinding Finding(string category, EffectFact effect, SourceLocations? locations)
     {
         var path = new List<string> { effect.Method.DisplayName };
         var origin = effect;

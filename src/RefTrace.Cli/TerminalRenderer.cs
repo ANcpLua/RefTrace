@@ -345,9 +345,9 @@ internal static class TerminalRenderer
         }
         if (report.UnreachableMethods.Count != 0)
         {
-            var table = Table("Visibility", "Unreachable method", "Token");
+            var table = Table("Visibility", "Unreachable method", "Where");
             foreach (var dead in report.UnreachableMethods.Take(40))
-                table.AddRow(Text(dead.Visibility), Text(dead.Signature), Text(dead.Token));
+                table.AddRow(Text(dead.Visibility), Text(dead.Signature), Text(dead.Location is { } at ? $"{System.IO.Path.GetFileName(at.File)}:{at.Line}" : dead.Token));
             console.Write(table);
             if (report.UnreachableMethods.Count > 40)
                 Note(console, "Showing the first 40 unreachable methods; use --json for all.");

@@ -1,12 +1,13 @@
 using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 
 namespace RefTrace.Metadata;
 
 // Source lines from the portable PDB beside or inside an assembly.
-internal sealed class EffectLocations : IDisposable
+internal sealed class SourceLocations : IDisposable
 {
-    private readonly Dictionary<EffectAssembly, MetadataReaderProvider?> _symbols = [];
-    private readonly Dictionary<EffectMethod, SequencePoint[]> _points = [];
+    private readonly Dictionary<string, MetadataReaderProvider?> _symbols = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string AssemblyPath, MethodDefinitionHandle Method), SequencePoint[]> _points = [];
     private readonly Dictionary<string, string> _files = new(StringComparer.Ordinal);
 
     public void Dispose()
@@ -16,39 +17,53 @@ internal sealed class EffectLocations : IDisposable
 
     public SourceLocation? Find(EffectMethod method, int offset)
     {
-        if (!method.HasBody || Symbols(method.Assembly) is not { } provider) return null;
+        if (!method.HasBody) return null;
+        if (!_symbols.ContainsKey(method.Assembly.SourcePath)) _symbols[method.Assembly.SourcePath] = Symbols(method.Assembly.Pe, method.Assembly.SourcePath);
+        return Find(method.Assembly.SourcePath, method.Handle, offset);
+    }
+
+    public SourceLocation? Find(string assemblyPath, MethodDefinitionHandle method, int offset)
+    {
+        if (!_symbols.TryGetValue(assemblyPath, out var provider)) _symbols[assemblyPath] = provider = Symbols(assemblyPath);
+        if (provider is null) return null;
         var reader = provider.GetMetadataReader();
-        if (!_points.TryGetValue(method, out var points))
+        if (!_points.TryGetValue((assemblyPath, method), out var points))
         {
             try
             {
-                points = [.. reader.GetMethodDebugInformation(method.Handle).GetSequencePoints().Where(p => !p.IsHidden)];
+                points = [.. reader.GetMethodDebugInformation(method).GetSequencePoints().Where(p => !p.IsHidden)];
             }
             catch (BadImageFormatException)
             {
                 points = [];
             }
-            _points[method] = points;
+            _points[(assemblyPath, method)] = points;
         }
         if (points.Length == 0) return null;
         var point = Array.FindLast(points, p => p.Offset <= offset);
         if (point.Document.IsNil) point = points[0];
         var file = reader.GetString(reader.GetDocument(point.Document).Name);
-        return new(Resolve(file, method.Assembly.SourcePath), point.StartLine, point.StartColumn);
+        return new(Resolve(file, assemblyPath), point.StartLine, point.StartColumn);
     }
 
-    private MetadataReaderProvider? Symbols(EffectAssembly assembly)
+    private static MetadataReaderProvider? Symbols(string assemblyPath)
     {
-        if (_symbols.TryGetValue(assembly, out var known)) return known;
+        if (!File.Exists(assemblyPath)) return null;
+        using var pe = new PEReader(File.OpenRead(assemblyPath));
+        return Symbols(pe, assemblyPath);
+    }
+
+    private static MetadataReaderProvider? Symbols(PEReader pe, string assemblyPath)
+    {
         try
         {
-            return _symbols[assembly] = assembly.Pe.TryOpenAssociatedPortablePdb(assembly.SourcePath,
-                path => File.Exists(path) ? File.OpenRead(path) : null, out var provider, out _) ? provider : null;
+            return pe.TryOpenAssociatedPortablePdb(assemblyPath,
+                static path => File.Exists(path) ? File.OpenRead(path) : null, out var provider, out _) ? provider : null;
         }
         catch (Exception error) when (error is BadImageFormatException or IOException or UnauthorizedAccessException)
         {
-            // The effects hold without the lines.
-            return _symbols[assembly] = null;
+            // What was found holds without the lines.
+            return null;
         }
     }
 

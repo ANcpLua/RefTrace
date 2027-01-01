@@ -157,6 +157,13 @@ internal sealed class CallGraphBuilder
         for (var i = 0; i < operations.Count; i++)
         {
             var op = operations[i];
+            if (op.Code is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld)
+            {
+                // Before the first use of a static field the static constructor of its type runs.
+                var field = names.Field(MetadataTokens.EntityHandle(op.Operand));
+                _pendingEdges.Add((ownerId, new(field.Assembly, field.Type, ".cctor", "", nameof(PrimitiveTypeCode.Void))));
+                continue;
+            }
             if (op.Code is not (ILOpCode.Jmp or ILOpCode.Call or ILOpCode.Callvirt or ILOpCode.Newobj or ILOpCode.Ldftn or ILOpCode.Ldvirtftn))
                 continue;
             var targetHandle = MetadataTokens.EntityHandle(op.Operand);

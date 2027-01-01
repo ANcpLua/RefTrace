@@ -275,8 +275,13 @@ What is reported although it can't happen:
 `shapes` runs four deterministic metadata and IL checks across one or more managed DLL/EXE files:
 unreachable private/internal methods from entry points, externally accessible APIs, DI-registered
 constructors, types that ASP.NET Core or the host creates and calls (`UseMiddleware<T>`,
-`AddHostedService<T>`, `MapGrpcService<T>` and others, by name), test/initializer attributes and
-`--entry` globs; DI constructor cycles and captive dependencies (`Singleton` depending directly or
+`AddHostedService<T>`, `MapGrpcService<T>` and others, by name), types that an attribute names
+(`[assembly: RazorCompiledItem(typeof(Page), …)]`, which Razor writes for every view, or
+`[JsonConverter(typeof(Converter))]`), test/initializer attributes and `--entry` globs. Where the code
+uses an instance and no constructor that it can reach made one, a deserializer or other reflection did,
+so its constructors count as reached. Reading a static field runs the static constructor of its class.
+The constructor of a class that has none of its own is reported only where nobody uses the class. Each
+finding has its line (`location`) when the portable PDB is there; DI constructor cycles and captive dependencies (`Singleton` depending directly or
 transitively on `Scoped` or `Transient` services registered via `Add*`/`TryAdd*`; a hosted service is a
 singleton, a context of `AddDbContext<T>` scoped and a client of `AddHttpClient<T>` transient);
 decorator and composite wrapper shapes (implements `T`, stores `T` or a collection of `T`, accepts it
