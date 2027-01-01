@@ -69,6 +69,7 @@ public static partial class AotPublishInspector
             WorkingDirectory = workingDirectory, RedirectStandardOutput = true,
             RedirectStandardError = true, UseShellExecute = false
         };
+        ProcessCapture.TurnOffMsBuildServer(start);
         using var process = Process.Start(start) ?? throw new InspectionException("tool-unavailable", "The dotnet process could not be started.");
         using var captureDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var capture = process.ReadAllTextAsync(captureDeadline.Token);

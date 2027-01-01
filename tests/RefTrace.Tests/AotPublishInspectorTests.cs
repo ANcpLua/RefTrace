@@ -95,6 +95,7 @@ public sealed class AotPublishInspectorTests(TestContext context)
         Assert.Contains(new string('E', 131072), text);
         Assert.Contains($"PROJECT {project}", text);
         Assert.Contains($"DIRECTORY {Path.GetDirectoryName(project)}", text);
+        Assert.Contains("SERVER 0 0", text);
         Assert.Contains("stdout Grüße 🚀", text);
         Assert.Contains("stderr Grüße 🚀", text);
     }

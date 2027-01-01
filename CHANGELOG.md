@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* **`ref why` and `ref check` gave a notice for the reason.** Of a project that MSBuild can't evaluate they could say
+  `Not read: Broken.csproj (MSBuild server unavailable: …)`, and not what is wrong with it. Since .NET 11 `dotnet` hands its work
+  to a server in the background, and when that doesn't answer in time, MSBuild says so before its answer. Now every command of
+  ref works without this server. So ref leaves none running, and a build that it stops at a deadline or with Ctrl+C no longer
+  goes on in one. Evaluating a project takes about 0.1 s longer for it.
+
 ## 0.30.0
 
 `ref shapes` no longer calls code dead that runs, and `ref layers` draws the namespaces as a picture.

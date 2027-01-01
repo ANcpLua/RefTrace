@@ -10,6 +10,10 @@ RefTrace reads existing artifacts and can explicitly observe a live .NET process
 Explicit artifact inspection does not restore projects, load target assemblies, or invoke their code.
 Project inputs evaluate MSBuild properties without running build targets; imported project
 configuration and property functions are evaluated in the project's existing environment.
+Every `dotnet` command that RefTrace starts runs without the MSBuild server, which .NET 11 uses by
+default: with `MSBUILDUSESERVER=0`, and for .NET 10 and older `DOTNET_CLI_USE_MSBUILD_SERVER=0`. With the
+server, a command that can't reach it in time writes a notice to standard error before its answer, and what
+runs on one that was already there is no child of RefTrace and goes on after a deadline or Ctrl+C.
 Live observation is a separate command using the target's diagnostics endpoint.
 
 Requires the .NET 11 runtime. Development uses the SDK pinned in `global.json`.
@@ -321,7 +325,8 @@ targets have no code, so a failure without a coded reason ends with the last 15 
 under `--output`, so older outputs cannot be mistaken for the latest audit. `--framework`
 selects the inner target of a multi-targeted project. The report also contains a labeled
 MSBuild property snapshot from evaluation before publish; targets may change values later.
-The audit inherits the project's environment and does not rewrite its SDK/feed settings.
+The audit inherits the project's environment, without the MSBuild server as in every command, and does not
+rewrite its SDK/feed settings.
 It does not push a NuGet package. Project-supplied
 suppression/build settings remain in effect. Success applies to that configuration only.
 

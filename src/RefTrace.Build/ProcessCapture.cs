@@ -10,6 +10,13 @@ public sealed record ProcessResult(int ExitCode, string Output, string Error);
 // Own the complete process lifetime, including descendants and both output pipes.
 public static class ProcessCapture
 {
+    // Since .NET 11 dotnet hands evaluations and builds to the MSBuild server. A call that can't reach it in time says so on
+    // stderr before it answers, and `ref why` showed that as the reason (2027-01-01). And a server that was already running is
+    // no descendant: what it runs goes on after a deadline or Ctrl+C. .NET 11 looks at the first variable first, .NET 10 and
+    // older at the second.
+    internal static void TurnOffMsBuildServer(ProcessStartInfo start)
+        => start.Environment["MSBUILDUSESERVER"] = start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+
     // environment adds to the inherited variables; a null value removes one.
     public static async Task<ProcessResult> RunAsync(string executable, IEnumerable<string> arguments,
         string directory, TimeSpan timeout, CancellationToken cancellationToken = default,
@@ -25,6 +32,7 @@ public static class ProcessCapture
             RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8, UseShellExecute = false
         };
+        TurnOffMsBuildServer(start);
         foreach (var (name, value) in environment ?? new Dictionary<string, string?>())
         {
             if (value is null) start.Environment.Remove(name);
