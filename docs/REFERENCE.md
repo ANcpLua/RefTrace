@@ -290,7 +290,8 @@ What slips through:
 What is reported although it can't happen:
 
 - An effect in a branch that the caller's arguments rule out.
-- Blocking by `Wait()` or `Result` on a task that is finished: `if (task.IsCompleted) return task.Result`.
+- Blocking by `Wait()` or `Result` on a task that is finished, as in `if (task.IsCompleted) return task.Result`, and by
+  `GetAwaiter().GetResult()` when a `yield return` stands between the check and it.
 - A write to an own object inside a collection that also holds objects of an argument: the collection is one place.
 - A write to an own object in a field that first held an argument's: `box.Tags = other.Tags; box.Tags = box.Tags.ToList();
   box.Tags.Add("a")`. Fields are read regardless of order. The variables of a closure and of an async method or iterator
