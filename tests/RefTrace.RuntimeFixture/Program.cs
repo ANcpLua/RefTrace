@@ -36,6 +36,7 @@ if (args is ["publish", var project, ..])
     Console.Error.WriteLine(new string('E', 131072));
     Console.WriteLine($"PROJECT {project}");
     Console.WriteLine($"DIRECTORY {Directory.GetCurrentDirectory()}");
+    Console.WriteLine($"SERVER {Environment.GetEnvironmentVariable("MSBUILDUSESERVER")} {Environment.GetEnvironmentVariable("DOTNET_CLI_USE_MSBUILD_SERVER")}");
     Console.WriteLine("stdout Grüße 🚀");
     Console.Error.WriteLine("stderr Grüße 🚀");
     if (Path.GetFileName(project) is "wait.csproj" or "drain.csproj")

@@ -161,6 +161,10 @@ public sealed class DependencyCommandTests(TestContext context)
 
     [TestMethod]
     [DataRow("Broken.csproj", "<Project><Import Project=\"missing.props\" /></Project>", "missing.props", ArgumentsDisplayName = "A project MSBuild can't evaluate")]
+    // On the MSBuild server a project sees no MSBUILDUSESERVER. Where the server can't be reached it sees 1, and a notice about
+    // the server stood here in place of the reason (2027-01-01).
+    [DataRow("Broken.csproj", "<Project><Import Project=\"server-$(MSBUILDUSESERVER)$(DOTNET_CLI_USE_MSBUILD_SERVER).props\" /></Project>", "server-00.props",
+        ArgumentsDisplayName = "MSBuild evaluates it without its server")]
     [DataRow("project.assets.json", "{ \"version\": 3,", "LineNumber", ArgumentsDisplayName = "A restore that was cut off")]
     public async Task Why_AProjectThatCannotBeRead_IsNamedWithTheReason(string file, string text, string reason)
     {
