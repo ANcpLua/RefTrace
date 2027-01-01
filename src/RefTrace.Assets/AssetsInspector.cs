@@ -155,7 +155,10 @@ public static class AssetsInspector
             unresolved.Order(StringComparer.OrdinalIgnoreCase).ToImmutableArray()) { AnalyzerAssetsRecorded = analyzersRecorded };
         var folders = file.PackageFolders.Select(folder => folder.Path).Where(path => !string.IsNullOrWhiteSpace(path))
             .Distinct(StringComparer.Ordinal).ToImmutableArray();
-        return new(graph, folders, packageAssets.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase));
+        return new(graph, folders, packageAssets.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase))
+        {
+            RestoredIds = file.Targets.SelectMany(t => t.Libraries).Select(library => library.Name).OfType<string>().ToImmutableHashSet(StringComparer.OrdinalIgnoreCase)
+        };
     }
 
     private static LockFileTarget SelectTarget(LockFile file, string sourcePath, string? target, string? runtimeIdentifier)

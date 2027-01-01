@@ -26,6 +26,9 @@
   left that it lowers, which is when it can go. With `none`, and for the rules of analyzers, it was listed already.
 * **`ref suppressions` called a needed `NoWarn` dead** when everything it silences stands in code that a source generator
   wrote, or in a linked file outside the solution's folder. Whoever deleted it had the warnings back.
+* **`ref unused --framework net10.0` called a central pin unused** that only another framework of the project needs
+  (`CentralPackageTransitivePinningEnabled`), and without `--framework` one that only a runtime identifier needs. Deleting it
+  changes the version of the package.
 
 ## 0.30.1
 

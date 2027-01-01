@@ -968,6 +968,57 @@ public sealed class UnusedInspectorTests(TestContext context)
         Assert.IsTrue(report.Classified.Any(c => c.Package == "Fake.BuildTransitive" && c.Classification == "build-assets"));
     }
 
+    [TestMethod]
+    public async Task PinThatOnlyAnotherFrameworkNeeds_IsNotUnused()
+    {
+        var repo = CreateWorkspace("cpm-transitive-filter", allowAmbientSources: true);
+        WriteFile(repo, "Directory.Packages.props", """
+            <Project>
+              <PropertyGroup>
+                <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+                <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageVersion Include="Used.Lib" Version="1.0.0" />
+                <PackageVersion Include="MultiTfm.Lib" Version="1.0.0" />
+                <PackageVersion Include="Pinned.Transitive" Version="2.0.0" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repo, "Sample.slnx", """<Solution><Project Path="Lib/Lib.csproj" /></Solution>""");
+        WriteFile(repo, "Lib/Lib.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFrameworks>net11.0;net10.0</TargetFrameworks></PropertyGroup>
+              <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+                <PackageReference Include="Used.Lib" />
+              </ItemGroup>
+              <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+                <PackageReference Include="MultiTfm.Lib" />
+              </ItemGroup>
+            </Project>
+            """);
+        WriteFile(repo, "Lib/Code.cs", """
+            namespace Lib;
+            public static class Code
+            {
+                public static int Value() =>
+            #if NET10_0
+                    MultiTfm.Lib.Compat.Code();
+            #else
+                    Used.Lib.Helper.Value();
+            #endif
+            }
+            """);
+
+        await BuildSolutionAsync(repo, "Sample.slnx");
+        var report = await UnusedInspector.RunAsync(
+            new(Path.Combine(repo, "Sample.slnx"), Framework: "net10.0"),
+            IsolatedHost(repo),
+            context.CancellationToken);
+
+        Assert.DoesNotContain("Pinned.Transitive", report.Findings.Where(f => f.Category == UnusedInspector.UnusedCpmVersion).Select(f => f.Package));
+    }
+
     private string CreateWorkspace(string name, bool allowAmbientSources = false)
     {
         var outer = PathSpelling.RealPath(Directory.CreateDirectory(
