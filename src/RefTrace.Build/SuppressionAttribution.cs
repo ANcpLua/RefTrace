@@ -88,14 +88,15 @@ internal sealed partial class Attribution
             {
                 if (result.Level is not ("warning" or "error")) continue;
                 var path = result.File is null ? DiagnosticSources.Within(record.Project, root) : DiagnosticSources.Within(result.File, root);
-                if (path is null) continue;
-                SilencedFinding finding = new(result.Code, path, result.Line, result.Level, result.Message, "build");
+                // Generated code lies with the build's output, and a linked file somewhere else. NoWarn reaches both, and
+                // whoever deletes it has the warning, so it counts for the project.
+                SilencedFinding finding = new(result.Code, path ?? project, path is null ? 0 : result.Line, result.Level, result.Message, "build");
                 if (record.NoWarn.Contains(result.Code))
                 {
                     Credit(NoWarnFor(result.Code, project), finding);
                     continue;
                 }
-                if (result.SuppressionType is null) continue;
+                if (path is null || result.SuppressionType is null) continue;
                 if (result.SuppressionType.StartsWith("DiagnosticSuppressor", StringComparison.Ordinal))
                 {
                     var id = Suppressor().Match(result.SuppressionType) is { Success: true } named ? named.Groups["id"].Value : "?";

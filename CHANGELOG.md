@@ -24,6 +24,8 @@
   `out` breaks its callers, and `ref api --since` listed no change. In JSON it is `variance`, left out where there is none.
 * **`ref suppressions` overlooked `dotnet_diagnostic.CS1591.severity = suggestion`** in an `.editorconfig` when nothing was
   left that it lowers, which is when it can go. With `none`, and for the rules of analyzers, it was listed already.
+* **`ref suppressions` called a needed `NoWarn` dead** when everything it silences stands in code that a source generator
+  wrote, or in a linked file outside the solution's folder. Whoever deleted it had the warnings back.
 
 ## 0.30.1
 

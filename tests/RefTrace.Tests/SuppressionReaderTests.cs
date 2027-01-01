@@ -536,4 +536,25 @@ public sealed class SuppressionReaderTests(TestContext context)
         Assert.IsTrue(key.Global);
         Assert.AreEqual("CA1822", key.Id);
     }
+
+    // A source generator's file lies below the build's output. Its #pragma is the generator's and no suppression of the repository.
+    [TestMethod]
+    public void NoWarn_ThatSilencesGeneratedCode_IsNotDead()
+    {
+        var root = Path.Combine(context.TestTempDirectory!, "repo");
+        var generated = Path.Combine(context.TestTempDirectory!, "build", "obj", "Mapper.g.cs");
+        Suppression noWarn = new(ProjectSuppressions.NoWarn, "Lib/Lib.csproj", 4, "CS1591", "<NoWarn> CS1591") { InProjectFile = true };
+        Attribution attribution = new([noWarn], []);
+
+        attribution.FromBuild(new([new(Path.Combine(root, "Lib", "Lib.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal) { "CS1591" }, null, [generated], [],
+        [
+            new("CS1591", "warning", generated, 12, "Missing XML comment", null, null),
+            new("CS0618", "warning", generated, 20, "Member is obsolete", "Pragma Directive", null)
+        ])], []), root);
+
+        var silenced = attribution.Silenced(noWarn);
+        Assert.AreEqual(("Lib/Lib.csproj", 0), (Assert.ContainsSingle(silenced).Path, silenced[0].Line));
+        Assert.AreEqual((SuppressionScope.Project, null), SuppressionScope.Of(noWarn, silenced));
+        Assert.IsEmpty(attribution.Unmatched);
+    }
 }

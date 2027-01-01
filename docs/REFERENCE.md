@@ -821,7 +821,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   `NoWarn` as it is, and the `NoWarn` entries are not measured. IDE0079 (unnecessary suppression) reported nothing in a command-line build at severity `warning`,
   so it is no source.
 * **Attribution.** A finding goes to the `NoWarn` entries that name its ID, when its project's kept `NoWarn` has
-  the ID: `NoWarn` keeps the ID from the compiler before a `#pragma` or an attribute is read. Otherwise the
+  the ID: `NoWarn` keeps the ID from the compiler before a `#pragma` or an attribute is read. That holds for a finding outside the
+  solution's folder too, in code that a source generator wrote or in a linked file: it counts for the project. Otherwise the
   compiler's `suppressionType` decides: the last `#pragma` before the line that disables the ID, or the
   attributes that cover the place, those with the `Justification` the compiler names when any has it. Where
   several attributes cover it, each is credited, so that no attribute is called dead for a finding it may have
