@@ -251,6 +251,49 @@ public sealed class ReflectionInspectorTests(TestContext context)
         Assert.DoesNotContain(nameof(GeneratedReflectionSample), text.Output);
         Assert.Contains(nameof(ReflectionSamples), text.Output);
     }
+
+    [TestMethod]
+    [DataRow("System.Runtime", "LoadWithPartialName")]
+    [DataRow("mscorlib", "LoadWithPartialName")]
+    [DataRow("System.Runtime", "LoadModule")]
+    public void Read_DetectsAssemblyLoadWithPartialNameAndLoadModule(string scope, string memberName)
+    {
+        var metadata = new MetadataBuilder();
+        metadata.AddModule(0, metadata.GetOrAddString("LoadLegacyFixture.dll"),
+            metadata.GetOrAddGuid(new Guid("7a4e0f80-9a14-432b-b4f2-8c80c4a0d512")), default, default);
+        metadata.AddAssembly(metadata.GetOrAddString("LoadLegacyFixture"), new Version(1, 0, 0, 0),
+            default, default, 0, AssemblyHashAlgorithm.None);
+        var runtime = metadata.AddAssemblyReference(metadata.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0),
+            default, default, 0, default);
+        var targetScope = scope == "System.Runtime" ? runtime
+            : metadata.AddAssemblyReference(metadata.GetOrAddString(scope), new Version(4, 0, 0, 0), default, default, 0, default);
+        metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"), default,
+            MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        var objectType = metadata.AddTypeReference(runtime, metadata.GetOrAddString("System"), metadata.GetOrAddString("Object"));
+        metadata.AddTypeDefinition(TypeAttributes.Public, metadata.GetOrAddString("Fixture"), metadata.GetOrAddString("Caller"),
+            objectType, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+        var targetType = metadata.AddTypeReference(targetScope, metadata.GetOrAddString("System.Reflection"), metadata.GetOrAddString("Assembly"));
+        var member = metadata.AddMemberReference(targetType, metadata.GetOrAddString(memberName), metadata.GetOrAddBlob(new byte[] { 0, 0, 1 }));
+
+        var il = new InstructionEncoder(new BlobBuilder());
+        il.Call(member);
+        il.OpCode(ILOpCode.Ret);
+        var bodies = new BlobBuilder();
+        var offset = new MethodBodyStreamEncoder(bodies).AddMethodBody(il);
+        metadata.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Static, MethodImplAttributes.IL,
+            metadata.GetOrAddString("Invoke"), metadata.GetOrAddBlob(new byte[] { 0, 0, 1 }), offset, MetadataTokens.ParameterHandle(1));
+
+        var pe = new ManagedPEBuilder(new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll),
+            new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly);
+        var output = new BlobBuilder();
+        pe.Serialize(output);
+        using var stream = new MemoryStream(output.ToArray());
+
+        var finding = Assert.ContainsSingle(ReflectionInspector.Read(stream, "load-legacy.dll").Findings);
+        Assert.AreEqual("assembly-loading", finding.Category);
+        Assert.AreEqual("System.Reflection.Assembly", finding.TargetType);
+        Assert.AreEqual(memberName, finding.TargetMember);
+    }
 }
 
 // The JSON source generator writes such lookups by the hundred.
