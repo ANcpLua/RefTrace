@@ -321,7 +321,7 @@ through `IHandler<Order>` treats every `IHandler<T>` implementation's matching o
 `IHandler<Invoice>`, even if never constructed) as reachable. A constructor that takes its own type,
 as a copy constructor or a linked list does, is a cycle only when the container creates that type. A parameter with
 `[FromKeyedServices("sql")]` gets only the services registered with that key, and every other one only those without a key. A
-key that is no string literal stands for any.
+key that is no string literal, such as an enum, stands for every key, and `[FromKeyedServices(null)]` asks for a service without one.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
@@ -798,7 +798,7 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   is the machine's and no part of the set. The keys of the repository's own `.editorconfig` and `.globalconfig` files between
   the solution's folder and the top of the repository are not listed, and a note names those that the build follows: an
   `.editorconfig` is not among them when each compiled file below it has a nearer one with `root = true`. A global one counts
-  as a file of the set.
+  as a file of the set; one with a name of its own, such as `rules.globalconfig`, is missing in the note.
   A comment after a value (`none # reason`) is no part of the value. Where the set does not decide a key, `dotnet_diagnostic.<ID>.severity` counts when it is lower than the
   rule's default level in the compiler's log and that default is a warning or an error. The log lists a rule
   of the compiler's own only where it found something; without, each `CS` number counts as a warning, but for the six that Roslyn 5.12.0 hides or only

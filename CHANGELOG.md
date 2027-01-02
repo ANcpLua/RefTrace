@@ -12,8 +12,9 @@
     names `Program`, as in `AddUserSecrets<Program>()`, is now a cycle with `(global)`, where `Program` stands: name another class of
     the project there.
   * **`ref effects` finds `task.GetAwaiter().GetResult()` in an `async` method or an iterator,** where it blocks as it does anywhere
-    else, for example in Npgsql's `NpgsqlDataReader.Cleanup` and Azure.Core's `MultipartResponse.GetNextSectionAsync`. Write
-    `await task` instead, also behind `await Task.WhenAll(first, second)`: ref doesn't follow which tasks were handed in there.
+    else, for example in Npgsql's `NpgsqlDataReader.Cleanup` and Azure.Core's `MultipartResponse.GetNextSectionAsync`. In an `async`
+    method write `await task` instead, also behind `await Task.WhenAll(first, second)`: ref doesn't follow which tasks were handed
+    in there.
   * **`ref effects` finds writes through a view:** `segment[0] = 1` on an `ArraySegment<T>` changes the array behind it, and
     `dictionary.GetAlternateLookup<ReadOnlySpan<char>>()[word] = 1` the dictionary. The same goes for `TryGetAlternateLookup` and
     for the lookups of `HashSet<T>` and `ConcurrentDictionary`. What has to stay pure writes to a copy of its own.
@@ -22,10 +23,10 @@
     `--forbid`, and `--cycles` too where the converter uses the domain class. Move such a converter next to the class, or register
     it where the program starts: `options.Converters.Add(new Converter())`.
   * **`ref reflection --fail-on-findings`** knows two more calls that load code: `Assembly.LoadWithPartialName`, which
-    Newtonsoft.Json uses, and `Assembly.LoadModule`.
+    Newtonsoft.Json uses, and `Assembly.LoadModule`. In `--json` its `catalogVersion` is 2.
   * **`ref suppressions` lists an ID that `NoWarn` takes from another property.** Of `<SharedNoWarn>CS1591</SharedNoWarn>` and
     `<NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>` it listed nothing and said PASS. Now CS1591 is in the list, at the line of
-    `SharedNoWarn`, also when that stands in another file. Fix what it silences, or annotate it in a comment above that line, as
+    `SharedNoWarn`, for example in `Directory.Build.props`. Fix what it silences, or annotate it in a comment above that line, as
     `ref help suppressions` says.
   * **`ref suppressions` lists `dotnet_diagnostic.CS1591.severity = suggestion`** in an `.editorconfig` also when nothing is left that
     it lowers. Then it can go. With `none`, and for the rules of analyzers, it was listed already.
@@ -46,8 +47,8 @@
     that only another framework of the project needs, and always one that only a runtime identifier needs. Deleting it changes the
     version of the package.
 * **`ref api`, `ref assembly` and `ref diff` write `in` and `out`:** `<in T>` and `<out T>`. An interface that lost its `out` breaks
-  its callers, and `ref api --since` listed no change. In JSON it is `variance`, left out where there is none. Whoever keeps the
-  text of `ref api` to compare it sees these lines change once.
+  its callers, and `ref api --since` listed no change. In the JSON of `api` and `assembly` it is `variance`, left out where there is
+  none. Whoever keeps the text of `ref api` to compare it sees these lines change once.
 * **`ref diff` of two reference assemblies** lists what they declare and nothing about code they don't have. Between
   Microsoft.Build.Framework 18.0.2 and 18.13.1 it had 1,465 lines about unreachable methods.
 * **`ref diff`** also names a struct with `LayoutKind.Explicit` or `[ExtendedLayout]` when a private field of it has another type. It

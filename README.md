@@ -424,8 +424,8 @@ ref suppressions --online
 `#pragma warning disable`, `[SuppressMessage]` and `[UnconditionalSuppressMessage]` (also as assembly attributes,
 as in `GlobalSuppressions.cs`, and under a `using` alias), `// ReSharper disable` comments, IDs in a `NoWarn` or
 `MSBuildWarningsAsMessages` property and in the `NoWarn` of an item such as a `PackageReference`, keys of the
-repository's own rule files that set a rule lower than the shared rule set does (the rule files that reach the
-build from outside the repository, such as ANcpLua.NET.Sdk's) or, where the set does not decide, lower than a
+repository's own rule files that set a rule lower than the shared rule set does (the global rule files that reach the
+build from outside the solution's folder, such as ANcpLua.NET.Sdk's) or, where the set does not decide, lower than a
 warning's default level or off, keys for many rules at once (`dotnet_analyzer_diagnostic`), code-style
 severities and `generated_code = true`, and the entries of a file named `accepted-warnings.json`. Text in strings and comments is no suppression. For each one it names what it
 silences, by ID and place, for example `silences 2: CA2000 at tests/SearchTests.cs:35, CA2000 at
