@@ -276,6 +276,17 @@ public sealed class ApiSignatureTests
         Assert.Contains("TypedReference", note);
         Assert.Contains("TypeLoadException", note);
     }
+
+    [TestMethod]
+    public void Declaration_SaysInAndOut()
+        => Assert.AreEqual("interface RefTrace.Tests.IPipe`3<in TIn, out TOut, TKept>", ApiText.Declaration(
+            AssemblyInspector.Read(typeof(IPipe<,,>).Assembly.Location, "RefTrace.Tests.IPipe`3").Types.Single()));
+}
+
+public interface IPipe<in TIn, out TOut, TKept>
+{
+    TKept Kept { get; set; }
+    TOut Map(TIn input);
 }
 
 public class SignatureFixture<T> where T : class, new()

@@ -56,6 +56,10 @@ public static class NoWarnIds
     // the source file, whose language decides what a bare number names.
     internal static IEnumerable<string> Normalized(string value, string file) => Ids(value, file);
 
+    // The properties that a NoWarn value takes up whole, as $(SharedNoWarn).
+    internal static IEnumerable<string> Properties(string value)
+        => value.Split(Separators, StringSplitOptions.RemoveEmptyEntries).Where(static token => token.StartsWith("$(", StringComparison.Ordinal) && token.EndsWith(')')).Select(static token => token[2..^1]);
+
     // The IDs of one NoWarn value as the engines print them. The compilers take a bare number for one of their
     // own warnings: 1591 is CS1591 in a C# project.
     private static IEnumerable<string> Ids(string value, string project)

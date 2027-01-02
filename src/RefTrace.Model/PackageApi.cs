@@ -39,7 +39,8 @@ public static class ApiText
     public static string Declaration(ApiType type)
     {
         var generics = type.GenericParameters.IsEmpty ? ""
-            : "<" + string.Join(", ", type.GenericParameters.Select(static parameter => parameter.Name)) + ">";
+            : "<" + string.Join(", ", type.GenericParameters.Select(static parameter =>
+                parameter.Variance is null ? parameter.Name : parameter.Variance + " " + parameter.Name)) + ">";
         string[] bases =
         [
             .. type.BaseType is null or "System.Object" or "System.ValueType" or "System.Enum" or "System.MulticastDelegate"

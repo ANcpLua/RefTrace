@@ -193,6 +193,8 @@ public sealed class ReflectionInspectorTests(TestContext context)
 
     [TestMethod]
     [DataRow("mscorlib", "System.Reflection", "Assembly", "ReflectionOnlyLoad", "assembly-loading")]
+    [DataRow("System.Runtime", "System.Reflection", "Assembly", "LoadWithPartialName", "assembly-loading")]
+    [DataRow("System.Runtime", "System.Reflection", "Assembly", "LoadModule", "assembly-loading")]
     [DataRow("System.Runtime.Serialization.Formatters", "System.Runtime.Serialization", "FormatterServices", "GetUninitializedObject", "reflection-activation")]
     [DataRow("System.Reflection.TypeExtensions", "System.Reflection", "TypeExtensions", "GetMethods", "reflection-discovery")]
     [DataRow("System.Runtime", "System", "Delegate", "DynamicInvoke", "reflection-invocation")]

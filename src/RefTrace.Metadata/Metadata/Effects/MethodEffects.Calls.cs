@@ -152,7 +152,7 @@ internal sealed partial class MethodEffects
     }
 
     private static bool IsSpanOrMemory(string typeName)
-        => typeName is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1";
+        => typeName is "System.Span`1" or "System.ReadOnlySpan`1" or "System.Memory`1" or "System.ReadOnlyMemory`1" or "System.ArraySegment`1";
 
     private int[] CellsOf(int[] holders, string field, EffectType? type)
     {
@@ -180,8 +180,7 @@ internal sealed partial class MethodEffects
         var instruction = _operations[_index].Code.ToString();
         var knownCall = KnownOf(called, on);
         var known = knownCall.Effect;
-        // The generated MoveNext takes the result of a task that has completed; what it hides is asked for again.
-        if (known is { Kind: EffectKind.SyncOverAsync } && _method.StateMachineOwner is not null) known = EffectCatalog.Classify(called, on, isStateMachineBody: true);
+        if (known is { Kind: EffectKind.SyncOverAsync } && called.Name == "GetResult" && !IsTakenUnasked()) known = null;
         if ((known ?? (_cultureIsFixed ? null : EffectCatalog.ClassifyCulture(called, on, arguments))) is { } effect)
         {
             var isSettled = effect.Kind == EffectKind.Reflection && _program.WrittenIn(_method.Type).IsSerializerContext

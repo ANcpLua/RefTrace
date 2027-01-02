@@ -64,6 +64,8 @@ public static class RuleInputs
             hash.AppendData(content);
         }
         hash.AppendData(Encoding.UTF8.GetBytes(string.Join('\n', restored)));
+        // The files above say which NoWarn a project can have, and the configuration or the environment which one it has.
+        hash.AppendData(Encoding.UTF8.GetBytes(string.Concat(evaluations.SelectMany(evaluated => evaluated.NoWarn).Select(item => $"\n{item.Framework}: {item.NoWarn}"))));
         return new(Convert.ToHexStringLower(hash.GetHashAndReset()), projects, noWarn);
     }
 

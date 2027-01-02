@@ -23,9 +23,9 @@ public static partial class SuppressionBaseline
 
     // Git that cannot run, or does not answer in time, leaves the report as it is, without the comparison.
     public static async Task<Comparison> CompareAsync(string root, IReadOnlyList<Suppression> current,
-        Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start)
+        Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start, IReadOnlySet<string>? noWarnProperties = null)
     {
-        try { return await CompareCoreAsync(root, current, start).ConfigureAwait(false); }
+        try { return await CompareCoreAsync(root, current, start, noWarnProperties).ConfigureAwait(false); }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InspectionException or IOException)
         {
             return new(null, "git could not run: " + error.Message, new Dictionary<Suppression, string>());
@@ -33,7 +33,7 @@ public static partial class SuppressionBaseline
     }
 
     private static async Task<Comparison> CompareCoreAsync(string root, IReadOnlyList<Suppression> current,
-        Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start)
+        Func<string, IReadOnlyList<string>, string, TimeSpan, Task<ProcessResult>> start, IReadOnlySet<string>? noWarnProperties)
     {
         Dictionary<Suppression, string> found = [];
         // The settings that would change the paths and headers below are set to Git's defaults.
@@ -146,7 +146,7 @@ public static partial class SuppressionBaseline
             // GitHub's runner (2026-12-11), past 255 bytes in one part on Linux and macOS, and each suppression of the
             // file counted as new.
             var before = then is null ? null : await Git("cat-file", "blob", $"{commit}:{then}").ConfigureAwait(false) is { ExitCode: 0 } shown ? shown.Output : null;
-            var earlier = before is null ? [] : Read(file.Key, before, root).ToArray();
+            var earlier = before is null ? [] : Read(file.Key, before, root, noWarnProperties).ToArray();
             var fresh = addedLines.GetValueOrDefault(file.Key);
             foreach (var same in file.GroupBy(Identity))
             {
@@ -173,7 +173,7 @@ public static partial class SuppressionBaseline
 
     // The suppressions a file wrote at the merge base, read as the inventory reads them today. A rule key counts
     // whatever its severity, so that a key that only now sets a rule lower than the shared rule set counts as new.
-    private static IEnumerable<Suppression> Read(string shown, string text, string root)
+    private static IEnumerable<Suppression> Read(string shown, string text, string root, IReadOnlySet<string>? noWarnProperties)
     {
         var name = Path.GetFileName(shown);
         var file = Path.GetFullPath(Path.Combine(root, shown));
@@ -183,7 +183,7 @@ public static partial class SuppressionBaseline
             case ".cs":
                 return SourceSuppressions.Read(shown, text).Suppressions;
             case ".props" or ".targets" or ".csproj" or ".fsproj" or ".vbproj":
-                return ProjectSuppressions.NoWarnEntries(file, root, text);
+                return ProjectSuppressions.NoWarnEntries(file, root, text, noWarnProperties);
         }
         if (name.Equals(".editorconfig", StringComparison.OrdinalIgnoreCase)
             || extension is ".globalconfig" or ".editorconfig")

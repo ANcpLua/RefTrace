@@ -592,11 +592,12 @@ internal sealed class EffectProgram : IDisposable
 
     public bool IsSubtype(EffectTypeDefinition type, string superName)
         => string.Equals(type.Name, superName, StringComparison.Ordinal)
-           || (type.SupertypeNames ??= Supertypes(type).Select(s => s.Name).ToHashSet(StringComparer.Ordinal)).Contains(superName);
+           || (type.SupertypeNames ??= Supertypes(type).Select(s => s.Name).ToHashSet(StringComparer.Ordinal)).Contains(superName)
+           || type.IsDelegate && superName is "System.Delegate" or "System.ICloneable" or "System.Runtime.Serialization.ISerializable";
 
     // Whether a base type or an interface of the type lies outside the scan, so that its own bases are unknown.
     public bool HasUnknownBase(EffectTypeDefinition type)
-        => type.HasUnknownBase ??= Supertypes(type).Any(s => s.Name is not ("System.Object" or "System.ValueType" or "System.Enum") && FindType(s) is null);
+        => type.HasUnknownBase ??= Supertypes(type).Any(s => s.Name is not ("System.Object" or "System.ValueType" or "System.Enum" or "System.MulticastDelegate") && FindType(s) is null);
 
     // The method that runs when the call reaches an object of exactly this type.
     public EffectMethod? Implementation(EffectTypeDefinition type, EffectMethodReference called, EffectType? knownSuper = null)

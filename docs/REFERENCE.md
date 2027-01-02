@@ -177,13 +177,14 @@ generator writes hundreds of them so that a program can be trimmed. `reflection`
 to build the static type and namespace dependency graph. Every edge records its source type,
 member, target type, target assembly, and evidence kind (`inheritance`, `interface`, `field`,
 `signature`, `attribute`, `local`, `il-call`, `il-field`, `il-type`), including generic type
-arguments in `TypeSpecification` and `MethodSpecification` blobs. Compiler-generated state
+arguments in `TypeSpecification` and `MethodSpecification` blobs and the types that an attribute
+names (`[JsonConverter(typeof(Converter))]`; of `typeof(List<Order>)` only the list). Compiler-generated state
 machines and closure display classes are attributed to their enclosing declared types; implicit
 CLR root base types (`Object`, `ValueType`, `Enum`, `Delegate`) and compiler-infrastructure
 attributes are omitted. `--forbid 'From=>To'` enforces repeatable case-sensitive glob rules
 matched against both namespace and metadata type name. There and in `--namespace` a namespace covers
 those below it, so `Shop.Domain=>Shop.Infrastructure` needs no `.*`, and `(global)` is the one without
-a name. A type covers those inside it. A left side or a `--namespace` that matches nothing in the scanned files ends with exit 2;
+a name. A type covers those inside it. Top-level statements are the class `Program`, in `(global)`. A left side or a `--namespace` that matches nothing in the scanned files ends with exit 2;
 that nothing matches the right side is what a kept rule looks like. Namespace cycles (and type
 cycles with `--types`) are computed via iterative Tarjan strongly connected components; `--cycles` turns any
 detected cycle into an exit-1 policy failure. Reflection, dynamic loading, and string-based DI
@@ -218,8 +219,8 @@ Writing to what the method made is no effect, so filling a local list and return
   it is handed is `mutates-argument`, and a caller that hands it a list of its own stays pure. Everything else a callee
   touches counts for its callers too. `--direct-only` leaves calls out.
 - **Generated code.** Lambdas and local functions, closures, async and iterator state machines, delegate caches and
-  the caches of a `JsonSerializerContext` belong to the method they are written in and are no state of the program. A
-  lambda counts where it is created. A `GetHashCode` and a record's generated `ToString` don't answer for a seeded hash
+  the caches of a `JsonSerializerContext` belong to the method they are written in and are no state of the program.
+  Top-level statements are the method `Program.<Main>$`. A lambda counts where it is created. A `GetHashCode` and a record's generated `ToString` don't answer for a seeded hash
   or the culture themselves; a method that calls them does.
 - **Interface and virtual calls** are followed to the scanned implementations. Such a step is marked
   `(possible: IClock.get_Now)` in the path, unless the receiver's own type is known, and a path without one is preferred.
@@ -231,6 +232,9 @@ Writing to what the method made is no effect, so filling a local list and return
   or `u`) on `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly` (or their `Nullable<T>` wrappers). With
   `System.Globalization.Invariant` in the application's `.runtimeconfig.json` beside a scanned DLL, nothing depends on
   the culture.
+- **Blocking.** `task.GetAwaiter().GetResult()` counts like `Wait()` and `Result`, also in an `async` method or an iterator. It
+  doesn't where every way to it has made sure of this very task, by an `await` of it or by `if (task.IsCompleted)`,
+  `IsCompletedSuccessfully`, `IsFaulted` or `IsCanceled`: the same variable, field or property, which the method hasn't set since.
 - **Code outside the scan** is known by a catalogue of names. A method that returns nothing is taken to change what it
   is called on; anything else that is not listed counts as leaving its arguments alone, because a false alarm costs the
   reader more than a miss.
@@ -280,10 +284,15 @@ What slips through:
   function it was passed, what the function does to its own argument is not carried back.
 - What a static initializer does when a method triggers it. It is listed as a method of its own, `.cctor`.
 - A call with more than 32 possible targets, and objects more than three fields deep.
+- `GetAwaiter().GetResult()` behind a check of a field or a property that another method has given a new task in between.
 
 What is reported although it can't happen:
 
 - An effect in a branch that the caller's arguments rule out.
+- Blocking on a task that is finished. `Wait()` and `Result` count always, also in `if (task.IsCompleted) return task.Result`.
+  `GetAwaiter().GetResult()` counts when the method waited for the task only as a part of something, as in
+  `await Task.WhenAll(task, other)`, when the task comes out of a list, and when a `yield return`, a `catch` that goes on or, in
+  an async iterator, another `await` stands between.
 - A write to an own object inside a collection that also holds objects of an argument: the collection is one place.
 - A write to an own object in a field that first held an argument's: `box.Tags = other.Tags; box.Tags = box.Tags.ToList();
   box.Tags.Add("a")`. Fields are read regardless of order. The variables of a closure and of an async method or iterator
@@ -296,7 +305,8 @@ constructors, types that ASP.NET Core or the host creates and calls (`UseMiddlew
 (`[assembly: RazorCompiledItem(typeof(Page), …)]`, which Razor writes for every view, or
 `[JsonConverter(typeof(Converter))]`), test/initializer attributes and `--entry` globs. Where the code
 uses an instance and no constructor that it can reach made one, a deserializer or other reflection did,
-so its constructors count as reached. Reading a static field runs the static constructor of its class.
+so its constructors count as reached. In a class that the code creates itself, the one with `[JsonConstructor]` does, and
+the accessors of a property with `[JsonInclude]` are not reported. Reading a static field runs the static constructor of its class.
 The constructor of a class that has none of its own is reported only where nobody uses the class. Each
 finding has its line (`location`) when the portable PDB is there; DI constructor cycles and captive dependencies (`Singleton` depending directly or
 transitively on `Scoped` or `Transient` services registered via `Add*`/`TryAdd*`; a hosted service is a
@@ -309,7 +319,9 @@ or custom `--gate-call` method globs. `--fail-on` (`captive-dependency`, `ctor-c
 matched by method name and parameter-shape arity without comparing closed type arguments, so a call
 through `IHandler<Order>` treats every `IHandler<T>` implementation's matching override (such as
 `IHandler<Invoice>`, even if never constructed) as reachable. A constructor that takes its own type,
-as a copy constructor or a linked list does, is a cycle only when the container creates that type.
+as a copy constructor or a linked list does, is a cycle only when the container creates that type. A parameter with
+`[FromKeyedServices("sql")]` gets only the services registered with that key, and every other one only those without a key. A
+key that is no string literal, such as an enum, stands for every key, and `[FromKeyedServices(null)]` asks for a service without one.
 
 `aot inspect` reads compatibility declarations, annotations and static reflection evidence.
 Its assessment remains `not-established`, even when compatibility is declared or no known
@@ -477,13 +489,16 @@ its folder can ignore `.editorconfig` sections.
   jb 2026.3.1 also answers from that cache after a rule changed: a CA rule set to
   `none` in `.editorconfig`, or named in a project's `NoWarn`, was still reported, and an empty cache reported
   nothing (measured on 2026-12-10; a ReSharper inspection and a compiler warning followed the change). So
-  the cache belongs to one state of the rule inputs, and `warnings` empties it when they change. The rule
+  the cache belongs to one state of the rule inputs, and `warnings` empties it when they change. jb 2026.3.2.1 answered
+  right from the filled cache, in a small project where only the configuration or an environment variable put a CA
+  rule into `NoWarn`, in both orders (2027-01-02). The rule
   inputs are: every `.editorconfig`, `.globalconfig`, `*.DotSettings`, `global.json`, `*.props`, `*.targets`
   and project file in the solution's folder (`bin`, `obj`, `artifacts`, `node_modules` and dot-folders such
   as `.git` left out); `.editorconfig`, `.globalconfig`, `global.json` and the `Directory.*` files of the
   folders above it; and, read from an MSBuild evaluation of every project, the files its `EditorConfigFiles`
   and `GlobalAnalyzerConfigFiles` items name, which is where a package or an SDK brings rule files in from
-  its own folder, and its `project.assets.json`, which names every analyzer package's resolved version.
+  its own folder, its `project.assets.json`, which names every analyzer package's resolved version, and its `NoWarn`,
+  which a condition can give another value in Release than in Debug.
 * **The join.** A build diagnostic and a Rider finding are one row when they have the same ID at the same
   file and line: Rider repeats compiler diagnostics in its own implementation (`CSharpWarnings::CS8600`, or
   an inspection whose documentation is the compiler's page, such as `UnusedVariable.Compiler` for CS0168) and
@@ -725,7 +740,8 @@ same input as `warnings` and runs in the solution's folder.
   and `review` selected a newer prerelease for a stable version as well; `--prerelease` gives that back.
 * **MSTest.Sdk.** When `global.json` pins MSTest.Sdk, the outdated `MSTest.*` and `Microsoft.Testing.*` packages
   are left out of the rows and named in one line, because MSTest.Sdk sets their versions. The line says to
-  raise MSTest.Sdk when it has a newer version, and that there is nothing to raise when it has none.
+  raise MSTest.Sdk when it has a newer version, and that there is nothing to raise when it has none,
+  or that MSTest.Sdk could not be looked up.
 * **jb and Rider.** On macOS, Rider's version comes from `Rider.app` in `/Applications` or `~/Applications`.
   It is compared with the jb the repository pins and the jb installed globally (`dotnet tool list --global`).
   For a jb that is older, the report prints `dotnet tool update JetBrains.ReSharper.GlobalTools --version
@@ -772,15 +788,21 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   type). `// ReSharper disable once` covers the next statement or declaration header, up to the first `;`,
   `{` or `}` outside parentheses; `// ReSharper disable` a region up to a restore of the ID or of `All`. `NoWarn`
   entries come from the MSBuild files of the solution's folder and the `Directory.*` files above it up to the
-  Git repository's folder, at the line of their element. Rule keys come from the repository's `.editorconfig`
+  Git repository's folder, at the line of their element. An ID that `NoWarn` takes from another property of these files, as in
+  `<NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>`, stands at the line of that property, where that brings it into the `NoWarn` of
+  a project. Rule keys come from the repository's `.editorconfig`
   and `.globalconfig` files: `dotnet_diagnostic.<ID>.severity` and `resharper_<inspection>_highlighting`, when
   they set a severity lower than a global rule file (`is_global = true`) that reaches the build from outside the
   solution's folder does (`none` < `silent`/`hint` < `suggestion` < `warning` < `error`; where two such files set
   a key, the higher `global_level` wins). An `.editorconfig` above the solution, such as one in the home folder,
-  is the machine's and no part of the set, and a comment after a value (`none # reason`) is no part of the
-  value. Where the set does not decide a key, `dotnet_diagnostic.<ID>.severity` counts when it is lower than the
-  rule's default level in the compiler's log and that default is a warning or an error; a key whose default no log
-  gives counts when it turns its rule off (`none`, `silent`, `do_not_show`, `hint`). The keys for many rules
+  is the machine's and no part of the set. The keys of the repository's own `.editorconfig` and `.globalconfig` files between
+  the solution's folder and the top of the repository are not listed, and a note names those that the build follows: an
+  `.editorconfig` is not among them when each compiled file below it has a nearer one with `root = true`. A global one counts
+  as a file of the set; one with a name of its own, such as `rules.globalconfig`, is missing in the note.
+  A comment after a value (`none # reason`) is no part of the value. Where the set does not decide a key, `dotnet_diagnostic.<ID>.severity` counts when it is lower than the
+  rule's default level in the compiler's log and that default is a warning or an error. The log lists a rule
+  of the compiler's own only where it found something; without, each `CS` number counts as a warning, but for the six that Roslyn 5.12.0 hides or only
+  suggests (`CS8019`, `CS8020`, `CS8040`, `CS8933`, `CS9236`, `CS9337`); any other key whose default no log gives counts when it turns its rule off (`none`, `silent`, `do_not_show`, `hint`). The keys for many rules
   (`dotnet_analyzer_diagnostic.severity`, `.category-<category>.severity`), a code-style option's `:<severity>` and
   `generated_code = true` count by the same rule and are not measured. A global rule file of the repository
   (`is_global = true`) is a rule set of its own: its keys count only where the shared set decides them higher and
@@ -819,7 +841,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   `NoWarn` as it is, and the `NoWarn` entries are not measured. IDE0079 (unnecessary suppression) reported nothing in a command-line build at severity `warning`,
   so it is no source.
 * **Attribution.** A finding goes to the `NoWarn` entries that name its ID, when its project's kept `NoWarn` has
-  the ID: `NoWarn` keeps the ID from the compiler before a `#pragma` or an attribute is read. Otherwise the
+  the ID: `NoWarn` keeps the ID from the compiler before a `#pragma` or an attribute is read. That holds for a finding outside the
+  solution's folder too, in code that a source generator wrote or in a linked file: it counts for the project. Otherwise the
   compiler's `suppressionType` decides: the last `#pragma` before the line that disables the ID, or the
   attributes that cover the place, those with the `Justification` the compiler names when any has it. Where
   several attributes cover it, each is credited, so that no attribute is called dead for a finding it may have
@@ -902,7 +925,8 @@ input as `warnings`. Evidence for each step, measured with SDK 11.0.101 and jb 2
   not track yet anywhere in the repository. For each such file that holds a suppression today, it reads the file
   at the merge base, under its old name for a renamed one, with the same readers. A suppression counts by its form,
   file and ID, and for a rule key its section, for an accepted line its package and version: adding an ID to a `#pragma` line
-  makes only that ID new, and a moved file brings its suppressions along. Where there are more of one than at the
+  makes only that ID new, and a moved file brings its suppressions along. An ID that a `NoWarn` newly takes from a property that
+  was there before is not marked. Where there are more of one than at the
   merge base, the ones on lines that `git diff -U0` shows as added are `added`; one whose annotation is new or
   changed is `reason`. New ones are listed first and marked `new`; they fail only by their class. The Git settings
   that change paths or diff headers (`diff.relative`, `diff.noprefix`, `diff.mnemonicPrefix`) are set to their
@@ -1043,7 +1067,7 @@ does not establish AOT compatibility.
   (`[obsolete error: ...]` when a use is an error) in front, and repeats a type's marker on its members and
   nested types. The `[Obsolete]` that the compiler adds together with `[CompilerFeatureRequired]`, for ref
   structs and required members, is left out. Other attributes are not shown. `--since` matches types by name across the assemblies of
-  a version and members by their whole signature, so a changed signature is one removed and one added line,
+  a version and members by their whole signature, so a changed signature is one removed and one added line; the `in` or `out` of a type parameter belongs to the type's line,
   and a type that moved to another assembly of the same package is no change. One that the
   newer assembly forwards to another assembly is `moved` (with `movedTo`) and not `removed`: code that uses it still finds
   it. Its members are not compared. In the JSON of `api`, and of `assembly` with `--type`, `forwards` lists the
@@ -1085,7 +1109,7 @@ does not establish AOT compatibility.
   `Equals`. A changed method of a type with `[GeneratedCode]` is counted in a note, and the effects of such a type are
   left out. Of the same source, only 1 to 10 % of the bodies are equal between Debug and Release (three projects,
   2026-12-31), and a reference assembly has none. Changed bodies are then not listed, `methodBodyDiffStatus` is
-  `not-compared`, and a note says why. An async method that one build compiles to a state machine and the other with
+  `not-compared`, and a note says why. Of a reference assembly the effects, shapes and layers are left out as well. An async method that one build compiles to a state machine and the other with
   `runtime-async=on` is counted in a note as well. Another version of the compiler can write other IL for the same
   source, and the report can't tell. Checked on 2026-12-31 on three pairs of `ANcpLua.Ward` packages (1.0.1 to 1.0.4):
   the 18 types it named are those of the 18 files that git shows as changed.
@@ -1103,8 +1127,8 @@ does not establish AOT compatibility.
 * **Types, constants and embedded files in `ref diff`:** `typeChanges` says of each type that isn't public or protected
   which base class and interfaces it has now, and whether it is new or gone (`type`), and of each constant that isn't
   either which value it has (`constant`): an enum that is only parsed or written as text is in no method body. The
-  public and protected ones stand in `apiChanges`. For a struct with sequential layout, public or not, it also says when
-  its fields are others or stand in another order (`struct`), which is what a native call sees. `resourceChanges` names
+  public and protected ones stand in `apiChanges`. For a struct with sequential, explicit or extended layout, public or
+  not, it also says when its fields are others or stand in another order (`struct`), which is what a native call sees. `resourceChanges` names
   each embedded file that is new, gone or has another content, with its size and the start of its SHA-256; with `--type`
   it is empty. Of a `.resources` file that both builds have it names the entries, such as a text of a `.resx` before and
   after, or the XAML of a window in `App.g.resources`. One whose entries ask for a reader of another assembly, as images
@@ -1122,7 +1146,7 @@ does not establish AOT compatibility.
   Public/protected declared signatures are available with `--type`. Each member includes
   kind, accessibility, static status, value/return type, parameter names/types/ref-kinds,
   optional/default constants, generic constraints, visible accessors and a readable
-  `signature`. Types include kind, base type, interfaces and generic constraints.
+  `signature`. Types include kind, base type, interfaces, generic constraints and the `variance` of a type parameter.
   Parameter `passing` describes the outer parameter as `value`, `ref`, `out`, `in`, or
   `ref readonly`. A function pointer passed by value can itself return a reference. The
   report preserves that distinction and the recorded custom modifiers. For interop

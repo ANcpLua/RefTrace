@@ -81,6 +81,10 @@ internal static class MetadataOwners
             || name.StartsWith("<", StringComparison.Ordinal))
             return true;
 
+        // The class around top-level statements carries [CompilerGenerated], and what it holds is written all the same.
+        if (definition.GetMethods().Any(m => reader.StringComparer.Equals(reader.GetMethodDefinition(m).Name, "<Main>$")))
+            return false;
+
         foreach (var attributeHandle in definition.GetCustomAttributes())
         {
             var attributeType = names.Method(reader.GetCustomAttribute(attributeHandle).Constructor).Type;
@@ -91,11 +95,9 @@ internal static class MetadataOwners
         return false;
     }
 
-    // Written by a person or a source generator, and not made up by the compiler. The class around top-level statements
-    // carries [CompilerGenerated], and what it holds is written all the same.
+    // Written by a person or a source generator, and not made up by the compiler.
     public static bool IsWritten(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle, IReadOnlyDictionary<string, StateMachineOwner> stateMachines)
-        => LogicalDeclaredType(reader, names, handle, stateMachines) == names.Type(handle)
-           || reader.GetTypeDefinition(handle).GetMethods().Any(m => reader.StringComparer.Equals(reader.GetMethodDefinition(m).Name, "<Main>$"));
+        => LogicalDeclaredType(reader, names, handle, stateMachines) == names.Type(handle);
 
     public static bool IsFromSourceGenerator(MetadataReader reader, MetadataNames names, TypeDefinitionHandle handle)
     {

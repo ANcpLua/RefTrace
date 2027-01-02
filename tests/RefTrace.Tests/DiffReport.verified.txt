@@ -1,7 +1,7 @@
 Before: <old> | v<version> | .NETCoreApp,Version=v11.0 | <build> | <time> | sha256:<hash>
 After:  <new> | v<version> | .NETCoreApp,Version=v11.0 | <build> | <time> | sha256:<hash>
 Note: Not listed: 1 changed method(s) in types that a source generator wrote.
-Assembly RefTrace.Diff: 22 API types, 137 methods, 12 attributes, 10 declarations, 4 embedded files, 3 effects, 1 layer
+Assembly RefTrace.Diff: 22 API types, 137 methods, 12 attributes, 11 declarations, 4 embedded files, 3 effects, 1 layer
   api changed RefTrace.Diff.AddedMethod
     + public static System.Int32 Newcomer(System.String path)
   api added RefTrace.Diff.AddedType
@@ -218,6 +218,7 @@ Assembly RefTrace.Diff: 22 API types, 137 methods, 12 attributes, 10 declaration
   constant changed RefTrace.Diff.InsideLambda.Factor: 2 -> 3
   constant changed RefTrace.Diff.InsideLocalFunction.Factor: 2 -> 3
   struct changed RefTrace.Diff.StructFields+Pair: Int32 First, Int32 Second -> Int32 Second, Int32 First
+  struct changed RefTrace.Diff.StructFields+Word: Int32 Value -> Single Value
   resource changed Embedded.txt: 4 bytes, sha256:2c8b08da5ce6 -> 4 bytes, sha256:27dd8ed44a83
   resource added Texts.resources/Added: "new"
   resource removed Texts.resources/Gone: "bye"

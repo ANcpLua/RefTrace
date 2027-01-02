@@ -32,10 +32,26 @@ public static partial class ProjectSuppressions
     public const string Accepted = "accepted";
     public const string AcceptedFile = "accepted-warnings.json";
 
+    // NoWarn, and each property whose IDs it takes up, as SharedNoWarn in <NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>,
+    // whichever of the files sets it.
+    public static IReadOnlySet<string> NoWarnProperties(IEnumerable<string> files)
+    {
+        var values = files.SelectMany(static file => SolutionFolder.TryLoadXml(file)?.Descendants() ?? []).Where(IsProperty)
+            .ToLookup(static element => element.Name.LocalName, static element => element.Value, StringComparer.OrdinalIgnoreCase);
+        HashSet<string> found = [with(StringComparer.OrdinalIgnoreCase)];
+        Stack<string> pending = new(["NoWarn"]);
+        while (pending.TryPop(out var name))
+            if (found.Add(name))
+                foreach (var property in values[name].SelectMany(NoWarnIds.Properties)) pending.Push(property);
+        return found;
+    }
+
+    private static bool IsProperty(XElement element) => element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true;
+
     // Each ID that a NoWarn property of an MSBuild file names, at the line of its element. The annotation is the
     // XML comment directly above the element, or one that follows it on its last line. Text, when given, is what the
-    // file held at another commit.
-    public static IEnumerable<Suppression> NoWarnEntries(string file, string root, string? text = null)
+    // file held at another commit; properties are the ones that count as NoWarn.
+    public static IEnumerable<Suppression> NoWarnEntries(string file, string root, string? text = null, IReadOnlySet<string>? properties = null)
     {
         XDocument document;
         try
@@ -46,20 +62,21 @@ public static partial class ProjectSuppressions
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException) { yield break; }
         var shown = SolutionFolder.Shown(file, root);
         var project = SolutionFolder.IsProject(file);
-        foreach (var element in document.Descendants().Where(element =>
-                     element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase)
-                     && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true))
+        foreach (var element in document.Descendants().Where(element => IsProperty(element)
+                     && (properties?.Contains(element.Name.LocalName) ?? element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase))))
         {
             var line = ((IXmlLineInfo)element).LineNumber;
             var annotation = CommentAbove(element) ?? CommentAfter(element);
             foreach (var id in NoWarnIds.Normalized(element.Value, project ? file : ".cs").Distinct(StringComparer.Ordinal))
-                yield return new(NoWarn, shown, line, id, $"<NoWarn> {id}") { Annotation = annotation, InProjectFile = project };
+                yield return new(NoWarn, shown, line, id, $"<{element.Name.LocalName}> {id}")
+                {
+                    Annotation = annotation, InProjectFile = project, Indirect = !element.Name.LocalName.Equals("NoWarn", StringComparison.OrdinalIgnoreCase)
+                };
         }
         // MSBuild turns the IDs of MSBuildWarningsAsMessages into messages while it evaluates the project, and NuGet
         // leaves out the IDs of an item's NoWarn for that package during restore: no build RefTrace runs can see either.
-        foreach (var element in document.Descendants().Where(element =>
-                     element.Name.LocalName.Equals("MSBuildWarningsAsMessages", StringComparison.OrdinalIgnoreCase)
-                     && element.Parent?.Name.LocalName.Equals("PropertyGroup", StringComparison.OrdinalIgnoreCase) == true))
+        foreach (var element in document.Descendants().Where(element => IsProperty(element)
+                     && element.Name.LocalName.Equals("MSBuildWarningsAsMessages", StringComparison.OrdinalIgnoreCase)))
         {
             var annotation = CommentAbove(element) ?? CommentAfter(element);
             foreach (var id in NoWarnIds.Normalized(element.Value, project ? file : ".cs").Distinct(StringComparer.Ordinal))
@@ -166,8 +183,17 @@ public static partial class ProjectSuppressions
     // A global rule file (is_global = true, or a file named .globalconfig): the shared rule set's files are such
     // files, and an .editorconfig above the solution, such as one in the home folder, is the machine's.
     public static bool IsGlobal(string file)
+        => Preamble(file, "is_global") is { } value ? IsTrue(value) : Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase);
+
+    // An .editorconfig with root = true: the compiler doesn't look at the ones in the folders above it. A global one has no such key.
+    public static bool IsRoot(string file) => !IsGlobal(file) && Preamble(file, "root") is { } value && IsTrue(value);
+
+    private static bool IsTrue(string value) => value.Equals("true", StringComparison.OrdinalIgnoreCase);
+
+    // What a rule file sets a key to above its first section; the last one counts.
+    private static string? Preamble(string file, string key)
     {
-        var global = Path.GetFileName(file).Equals(".globalconfig", StringComparison.OrdinalIgnoreCase);
+        string? value = null;
         try
         {
             foreach (var raw in File.ReadLines(file))
@@ -177,12 +203,11 @@ public static partial class ProjectSuppressions
                 if (line.StartsWith('[')) break;
                 var equals = line.IndexOf('=', StringComparison.Ordinal);
                 if (equals < 0) continue;
-                if (line[..equals].Trim().Equals("is_global", StringComparison.OrdinalIgnoreCase))
-                    global = StripInlineComment(line[(equals + 1)..].Trim()).Equals("true", StringComparison.OrdinalIgnoreCase);
+                if (line[..equals].Trim().Equals(key, StringComparison.OrdinalIgnoreCase)) value = StripInlineComment(line[(equals + 1)..].Trim());
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        return global;
+        return value;
     }
 
     // A comment after a value, preceded by a space or tab (`none # reason` or `none\t; reason`), is no part of it.
@@ -225,6 +250,7 @@ public static partial class ProjectSuppressions
                 if (setValue is not null && key.Global && key.Level < decided.Level) continue;
                 int? reference = setValue is not null ? Rank(setValue)
                     : key.Kind == KeyKind.Rule && defaults?.GetValueOrDefault(key.Id) is { } level ? Rank(level == "note" ? "suggestion" : level)
+                    : key.Kind == KeyKind.Rule && IsCompilerWarning(key.Id) ? Rank("warning")
                     : null;
                 // Known: lower than the set or the default, and the default a warning or an error when the set is silent.
                 if (reference is { } known ? own >= known || (setValue is null && known < 3) : own > 1 && key.Kind != KeyKind.Generated) continue;
@@ -243,6 +269,12 @@ public static partial class ProjectSuppressions
             }
         }
     }
+
+    // The log lists every rule of an analyzer, and one of the compiler's own only where it found something. All of those are
+    // warnings or errors, but for these six (ErrorFacts.GetSeverity of Roslyn 5.12.0, SDK 11.0.101).
+    private static bool IsCompilerWarning(string id)
+        => id.StartsWith("CS", StringComparison.Ordinal) && id.Length > 2 && !id.AsSpan(2).ContainsAnyExceptInRange('0', '9')
+           && id is not ("CS8019" or "CS8020" or "CS8040" or "CS8933" or "CS9236" or "CS9337");
 
     // A severity's place in the order none < silent < suggestion < warning < error, for the compiler's keys and for
     // Rider's; null for default or anything unknown.

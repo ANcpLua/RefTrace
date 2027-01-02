@@ -29,6 +29,8 @@ public sealed record Suppression(string Form, string Path, int Line, string Id, 
     public bool Generated { get; init; }
     // NoWarn: the file is a project file, so the entry applies to that project only.
     public bool InProjectFile { get; init; }
+    // NoWarn: the ID stands in another property, which a NoWarn of the repository takes up.
+    public bool Indirect { get; init; }
     // .editorconfig and .globalconfig keys: the section, the value, the shared rule set's value and the folder of the file.
     public string? Section { get; init; }
     public string? Value { get; init; }

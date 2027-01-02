@@ -47,6 +47,9 @@ namespace RefTrace.Tests
                 TargetType: "RefTrace.LayerFixtures.Infrastructure.SqlRecord",
                 Kind: "il-type"
             }));
+            Assert.AreSequenceEqual(["SqlGateway on Run", "SqlRecord on ", "SqlToken on "], report.Violations
+                .Where(v => v.SourceType == "RefTrace.LayerFixtures.Domain.NamesTypesInAttributes")
+                .Select(v => $"{v.TargetType.Split('.')[^1]} on {v.SourceMember}").Order(StringComparer.Ordinal));
         }
 
         [TestMethod]
@@ -307,6 +310,21 @@ namespace RefTrace.Tests
                 new MetadataRootBuilder(metadata), bodies, flags: CorFlags.ILOnly).Serialize(output);
             return new(output.ToArray());
         }
+
+        [TestMethod]
+        public void Read_IncludesTopLevelProgramEdgesAndViolations()
+        {
+            var report = LayersInspector.Read(
+                [typeof(CliApplication).Assembly.Location],
+                forbidRules: ["(global)=>RefTrace.Cli.*"],
+                namespaceFilter: "(global)");
+
+            Assert.IsFalse(report.Passed);
+            var call = Assert.ContainsSingle(
+                v => v is { SourceType: "Program", TargetType: "RefTrace.Cli.CliApplication", Kind: "il-call" },
+                report.Violations);
+            Assert.AreEqual("<Main>$", call.SourceMember);
+        }
     }
 }
 
@@ -347,6 +365,13 @@ namespace RefTrace.LayerFixtures.Pure
     {
         public static int Add(int a, int b) => a + b;
     }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
+    public sealed class UsesAttribute(params Type[] types) : Attribute
+    {
+        public Type[] Types { get; } = types;
+        public Type? Fallback { get; init; }
+    }
 }
 
 namespace RefTrace.LayerFixtures.Infrastructure
@@ -377,6 +402,13 @@ namespace RefTrace.LayerFixtures.Domain
             _ = SqlGateway.Resolve<SqlToken>();
             return typeof(SqlRecord);
         }
+    }
+
+    [Pure.Uses(typeof(SqlToken), Fallback = typeof(SqlRecord))]
+    public sealed class NamesTypesInAttributes
+    {
+        [Pure.Uses(typeof(SqlGateway))]
+        public static void Run() { }
     }
 
     public sealed class AsyncAndClosureLeak

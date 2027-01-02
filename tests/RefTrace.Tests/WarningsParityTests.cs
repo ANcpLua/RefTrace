@@ -634,4 +634,15 @@ public sealed class WarningsParityTests(TestContext context)
         var finding = report.Findings.Single();
         Assert.AreEqual("My App/Worker.cs", finding.Path);
     }
+
+    [TestMethod]
+    public void TwoNamingRulesOnOneLine_KeepTheWarning()
+    {
+        var row = Assert.ContainsSingle(DiagnosticRows.Join([], Rider(
+            ("IDE1006", "warning", "App/Code.cs", 5, "Naming rule violation: run"),
+            ("IDE1006", "note", "App/Code.cs", 5, "Naming rule violation: Count"),
+            ("InconsistentNaming", "note", "App/Code.cs", 5, "Name 'run' does not match rule 'Methods'"))));
+
+        Assert.AreEqual(("IDE1006", "warning"), (row.Code, row.Level));
+    }
 }

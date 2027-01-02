@@ -57,7 +57,8 @@ public static class DiagnosticRows
         }
         Dictionary<(string Path, int Line), EngineFinding> riderNaming = [];
         HashSet<(string Path, int Line)> namingInspections = [];
-        foreach (var finding in rider.Where(f => f.Path.Length != 0 && f.Line != 0))
+        // `void run(int Count)` breaks two naming rules on one line, and the more severe one stays.
+        foreach (var finding in rider.Where(f => f.Path.Length != 0 && f.Line != 0).OrderByDescending(f => LevelOrder(f.Level)))
         {
             if (finding.Code == "IDE1006") riderNaming[(finding.Path, finding.Line)] = finding;
             else if (finding.Code == "InconsistentNaming") namingInspections.Add((finding.Path, finding.Line));

@@ -27,4 +27,6 @@ public sealed class TargetAssetsSnapshot(
     public DependencyGraph Graph { get; } = graph;
     public EquatableArray<string> PackageFolders { get; } = packageFolders;
     public ImmutableDictionary<string, PackageAssetInfo> Packages { get; } = packages;
+    // The IDs in every target of the restore, each framework and runtime identifier, and not only in this one.
+    public required ImmutableHashSet<string> RestoredIds { get; init; }
 }

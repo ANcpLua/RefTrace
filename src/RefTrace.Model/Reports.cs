@@ -59,7 +59,11 @@ public sealed record AssemblyIdentity(string Name, string Version, string? Cultu
 public sealed record ApiParameter(string Name, string Type, string Passing, bool Optional, string? DefaultValue);
 
 [Ward.FunctionalCore]
-public sealed record ApiGenericParameter(string Name, EquatableArray<string> Constraints);
+public sealed record ApiGenericParameter(string Name, EquatableArray<string> Constraints)
+{
+    // "in" or "out", for a type parameter of an interface or a delegate.
+    public string? Variance { get; init; }
+}
 
 [Ward.FunctionalCore]
 public sealed record ApiMember(string Name, string Kind, string Accessibility, bool IsStatic,

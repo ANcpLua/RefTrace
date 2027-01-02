@@ -75,6 +75,8 @@ internal sealed partial class MethodEffects
             var type = reference.Element;
             // Interlocked.Exchange(ref field, value) stores its other argument; any other method keeps its arguments to itself.
             var values = type is { IsImmutableLeaf: true } ? []
+                // The lookup is a view of the dictionary, as the one that GetAlternateLookup returns.
+                : called.Name == "TryGetAlternateLookup" ? receiver
                 : called.HasThis && ExternalCalls.HandsOut(on, type) ? HeldBy(receiver, on, type)
                 : on.Name.StartsWith("System.Threading.", StringComparison.Ordinal) ? Matching(Contributed(called, arguments, first), type) : [];
             if (values.Length == 0 && type is { IsImmutableLeaf: false }) values = [Made(Reference + i, type, isOpaque: true).Id];

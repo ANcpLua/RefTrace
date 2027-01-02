@@ -185,6 +185,7 @@ public sealed class DiffTruthTableTests
             "changed constant RefTrace.Diff.InsideLambda.Factor: 2, now 3",
             "changed constant RefTrace.Diff.InsideLocalFunction.Factor: 2, now 3",
             "changed struct RefTrace.Diff.StructFields+Pair: Int32 First, Int32 Second, now Int32 Second, Int32 First",
+            "changed struct RefTrace.Diff.StructFields+Word: Int32 Value, now Single Value",
             "changed type RefTrace.Diff.BaseTypes+Visitor: System.Object, RefTrace.Diff.BaseTypes+IGuest, now System.Object",
             "changed type RefTrace.Diff.BaseTypes+Voice: RefTrace.Diff.BaseTypes+Quiet, now RefTrace.Diff.BaseTypes+Loud"
         ], There.TypeChanges.Select(c => $"{c.Change} {c.Kind} {c.Name}: {string.Join(", now ", new[] { c.Before, c.After }.OfType<string>())}").Order(StringComparer.Ordinal));

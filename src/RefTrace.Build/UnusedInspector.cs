@@ -600,10 +600,11 @@ public static partial class UnusedInspector
                     continue;
                 }
 
-                // Active transitive pin when CentralPackageTransitivePinningEnabled=true on any consumer resolving this package.
+                // Active transitive pin when CentralPackageTransitivePinningEnabled=true on any consumer resolving this package,
+                // also in a framework that --framework leaves out or for one runtime identifier only.
                 var pinnedTransitively = consumers.Any(snapshot =>
                     snapshot.Eval.CentralPackageTransitivePinningEnabled
-                    && snapshot.Assets.Packages.ContainsKey(pkgId));
+                    && snapshot.Assets.RestoredIds.Contains(pkgId));
                 if (pinnedTransitively) continue;
 
                 var transitiveWithoutPinning = consumers

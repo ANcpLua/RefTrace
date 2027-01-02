@@ -58,7 +58,7 @@ public static class ReflectionInspector
             }
         }
         return new(sourcePath, reader.GetString(reader.GetAssemblyDefinition().Name),
-            reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString(), count, "1", findings,
+            reader.GetGuid(reader.GetModuleDefinition().Mvid).ToString(), count, "2", findings,
             ["Static IL method-reference catalog (calls and delegate targets); presence does not prove execution, reachability or AOT incompatibility.",
              "Absence does not exclude reflection behind dependencies, delegates, native code, or other APIs.",
              "Source-level dataflow is not analyzed."]);
@@ -73,7 +73,7 @@ public static class ReflectionInspector
             or "System.Reflection.Emit" or "System.Reflection.Emit.ILGeneration" or "System.Reflection.Emit.Lightweight"
             or "System.Linq.Expressions" or "System.Runtime.Loader" or "System.Runtime.Serialization.Formatters")) return null;
         if (type == "System.Reflection.Assembly" && member is "Load" or "LoadFrom" or "LoadFile" or "UnsafeLoadFrom"
-            or "ReflectionOnlyLoad" or "ReflectionOnlyLoadFrom")
+            or "ReflectionOnlyLoad" or "ReflectionOnlyLoadFrom" or "LoadWithPartialName" or "LoadModule")
             return (AssemblyLoadingCategory, "Loads an assembly dynamically; inspect the source and deployment assumptions.");
         if (type == "System.Runtime.Loader.AssemblyLoadContext"
             && member is "LoadFromAssemblyPath" or "LoadFromStream" or "LoadFromNativeImagePath" or "LoadFromAssemblyName")

@@ -315,6 +315,15 @@ namespace RefTrace.Tests
                 "Hand-written file-local class dead method must be reported as unreachable.");
         }
 
+        [TestMethod]
+        public void Read_KnowsWhatASerializerCalls()
+        {
+            var report = ShapesInspector.Read([TestAssemblyPath], typeFilter: "RefTrace.ShapeFixtures.JsonMessage*");
+
+            Assert.AreSequenceEqual(["JsonMessage.Dead", "JsonMessageOfNobody..ctor"],
+                report.UnreachableMethods.Select(static m => $"{m.Type.Split('.')[^1]}.{m.Method}").Order(StringComparer.Ordinal));
+        }
+
         private static MemoryStream CreateSameNamedTypePe(string assemblyName, TypeAttributes visibility, string methodName)
         {
             var metadata = new MetadataBuilder();
@@ -618,5 +627,33 @@ namespace RefTrace.ShapeFixtures
     file sealed class FileScopedDeadShape
     {
         internal static int DeadFileLocalMethod() => 7;
+    }
+
+    public static class JsonMessageSender
+    {
+        public static string Send() => System.Text.Json.JsonSerializer.Serialize(new JsonMessage("a"));
+    }
+
+    internal sealed class JsonMessage
+    {
+        public JsonMessage(string text) => Text = text;
+
+        [System.Text.Json.Serialization.JsonConstructor]
+        internal JsonMessage(string text, string sender) : this(text) => Sender = sender;
+
+        public string Text { get; }
+
+        [System.Text.Json.Serialization.JsonInclude]
+        internal string Sender { get => field ?? ""; set => field = value.Trim(); }
+
+        internal static int Dead() => 42;
+    }
+
+    internal sealed class JsonMessageOfNobody
+    {
+        [System.Text.Json.Serialization.JsonConstructor]
+        internal JsonMessageOfNobody(int number) => Number = number;
+
+        public int Number { get; }
     }
 }

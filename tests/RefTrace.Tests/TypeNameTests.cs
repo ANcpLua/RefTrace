@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using RefTrace.Metadata;
 
 namespace RefTrace.Tests;
 
@@ -13,9 +14,11 @@ public sealed partial class TypeNameTests(TestContext context)
 
     private static readonly string s_old = DiffTruthTableTests.Build("Old");
     private static readonly string s_new = DiffTruthTableTests.Build("New");
-    private static readonly string s_reference = Path.Combine(
-        Path.GetDirectoryName(s_old)!.Replace($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal),
-        "ref", Path.GetFileName(s_old));
+    private static readonly string s_reference = ReferenceOf(s_old);
+
+    private static string ReferenceOf(string built) => Path.Combine(
+        Path.GetDirectoryName(built)!.Replace($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal),
+        "ref", Path.GetFileName(built));
 
     private Task<(int Exit, string Output, string Error)> RunAsync(string line)
         => Fixtures.RunCliAsync(context, [.. line.Split(' ').Select(part => part.Replace("<old>", s_old, StringComparison.Ordinal).Replace("<new>", s_new, StringComparison.Ordinal).Replace("<ref>", s_reference, StringComparison.Ordinal))]);
@@ -63,5 +66,18 @@ public sealed partial class TypeNameTests(TestContext context)
 
         Assert.AreEqual(2, result.Exit, result.Output);
         Assert.Contains(message, result.Error);
+    }
+
+    // Nothing in a reference assembly calls anything, so every private method of it looked dead.
+    [TestMethod]
+    public void Diff_OfReferenceAssemblies_ComparesWhatIsDeclared()
+    {
+        var report = DiffInspector.CompareAssemblies(s_reference, ReferenceOf(s_new));
+
+        var result = report.Assemblies.Single();
+        Assert.IsEmpty(result.EffectChanges);
+        Assert.IsEmpty(result.ShapeChanges);
+        Assert.IsEmpty(result.LayerChanges);
+        Assert.Contains("RefTrace.Diff.AddedType", result.ApiChanges.Select(static change => change.Name));
     }
 }

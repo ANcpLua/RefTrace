@@ -367,6 +367,8 @@ public sealed class SuppressionReaderTests(TestContext context)
             dotnet_diagnostic.CA1859.severity = none
             dotnet_diagnostic.XX0001.severity = silent
             dotnet_diagnostic.XX0002.severity = suggestion
+            dotnet_diagnostic.CS1591.severity = suggestion
+            dotnet_diagnostic.CS8019.severity = suggestion
             dotnet_analyzer_diagnostic.category-Style.severity = none
             csharp_style_var_elsewhere = true:silent
             csharp_style_var_for_built_in_types = true:suggestion
@@ -377,13 +379,14 @@ public sealed class SuppressionReaderTests(TestContext context)
             """);
         var root = Path.GetDirectoryName(own)!;
         // The compiler's log gives CA2000 the default level warning and CA1859 note; nothing gives XX0001 or XX0002 one.
+        // It has one of the compiler's own only with a finding: CS1591 is a warning, and CS8019, an unused using, is hidden.
         var found = ProjectSuppressions.Lowered([own], [set], root, new Dictionary<string, string> { ["CA2000"] = "warning", ["CA1859"] = "note" }).ToArray();
 
         // A warning lowered, and keys that turn a rule off whose default nothing tells; not a rule that is no warning.
-        CollectionAssert.AreEqual(new[] { "editorconfig CA2000 4", "editorconfig XX0001 6", "editorconfig category-style 8", "editorconfig csharp_style_var_elsewhere 9",
-            "editorconfig redundant_cast 11", "editorconfig generated_code 14" }, Places(found));
+        CollectionAssert.AreEqual(new[] { "editorconfig CA2000 4", "editorconfig XX0001 6", "editorconfig CS1591 8", "editorconfig category-style 10", "editorconfig csharp_style_var_elsewhere 11",
+            "editorconfig redundant_cast 13", "editorconfig generated_code 16" }, Places(found));
         // The keys for many rules, code style and generated code are not measured.
-        CollectionAssert.AreEqual(new[] { false, false, true, true, false, true }, found.Select(key => key.Unmeasurable is not null).ToArray());
+        CollectionAssert.AreEqual(new[] { false, false, false, true, true, false, true }, found.Select(key => key.Unmeasurable is not null).ToArray());
 
         // A global rule file of the repository counts where the set decides a key and it wins by global_level.
         var ownGlobal = Write("repo2/Rules.globalconfig", "is_global = true\nglobal_level = 50\ndotnet_diagnostic.CA1822.severity = none\ndotnet_diagnostic.CA2000.severity = none\n");
@@ -532,5 +535,50 @@ public sealed class SuppressionReaderTests(TestContext context)
         var key = Assert.ContainsSingle(keys);
         Assert.IsTrue(key.Global);
         Assert.AreEqual("CA1822", key.Id);
+    }
+
+    // A source generator's file lies below the build's output. Its #pragma is the generator's and no suppression of the repository.
+    [TestMethod]
+    public void NoWarn_ThatSilencesGeneratedCode_IsNotDead()
+    {
+        var root = Path.Combine(context.TestTempDirectory!, "repo");
+        var generated = Path.Combine(context.TestTempDirectory!, "build", "obj", "Mapper.g.cs");
+        Suppression noWarn = new(ProjectSuppressions.NoWarn, "Lib/Lib.csproj", 4, "CS1591", "<NoWarn> CS1591") { InProjectFile = true };
+        Attribution attribution = new([noWarn], []);
+
+        attribution.FromBuild(new([new(Path.Combine(root, "Lib", "Lib.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal) { "CS1591" }, null, [generated], [],
+        [
+            new("CS1591", "warning", generated, 12, "Missing XML comment", null, null),
+            new("CS0618", "warning", generated, 20, "Member is obsolete", "Pragma Directive", null)
+        ])], []), root);
+
+        var silenced = attribution.Silenced(noWarn);
+        Assert.AreEqual(("Lib/Lib.csproj", 0), (Assert.ContainsSingle(silenced).Path, silenced[0].Line));
+        Assert.AreEqual((SuppressionScope.Project, null), SuppressionScope.Of(noWarn, silenced));
+        Assert.IsEmpty(attribution.Unmatched);
+    }
+
+    // The compiler is handed a .globalconfig for every folder above a project, also where there is none. An .editorconfig with
+    // root = true hides the ones above it from the files below it, so not from a linked one, and no global file.
+    [TestMethod]
+    [DataRow("", "app/src/Lib/Code.cs", "../../.editorconfig, ../../.globalconfig")]
+    [DataRow("root = true\n", "app/src/Lib/Code.cs", "../../.globalconfig")]
+    [DataRow("root = true\nis_global = true\n", "app/src/Lib/Code.cs", "../../.editorconfig, ../../.globalconfig")]
+    [DataRow("root = true\n", "shared/Util.cs", "../../.editorconfig, ../../.globalconfig, ../../shared/.editorconfig")]
+    public void RuleFilesAboveTheSolution_AreNamed(string preamble, string compiled, string expected)
+    {
+        var top = Path.GetDirectoryName(Write("repo/.editorconfig", "[*.cs]\n"))!;
+        var (home, src) = (Path.GetDirectoryName(top)!, Directory.CreateDirectory(Path.Combine(top, "app", "src")).FullName);
+        File.WriteAllText(Path.Combine(home, ".editorconfig"), "[*.cs]\n");
+        File.WriteAllText(Path.Combine(top, ".globalconfig"), "is_global = true\n");
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(top, "shared")).FullName, ".editorconfig"), "[*.cs]\n");
+        File.WriteAllText(Path.Combine(src, ".editorconfig"), preamble + "[*.cs]\n");
+        string[] read = [.. new[] { home, top, Path.Combine(top, "shared"), src }.Select(static folder => Path.Combine(folder, ".editorconfig")),
+            Path.Combine(top, ".globalconfig"), Path.Combine(top, "app", ".globalconfig")];
+
+        var above = SuppressionsInspector.RuleFilesAbove(new([new(Path.Combine(src, "Lib", "Lib.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal), null,
+            [Path.GetFullPath(compiled, top)], read, [])], []), src, top);
+
+        Assert.AreEqual(expected, string.Join(", ", above));
     }
 }
