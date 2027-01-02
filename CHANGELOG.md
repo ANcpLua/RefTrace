@@ -1,6 +1,6 @@
 # Changelog
 
-## Next release
+## 0.31.0 (2027-01-02)
 
 `ref` reads what it left out without a word, such as `Program.cs`, and takes back findings that were wrong.
 
