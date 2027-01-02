@@ -577,7 +577,7 @@ public sealed class SuppressionReaderTests(TestContext context)
             Path.Combine(top, ".globalconfig"), Path.Combine(top, "app", ".globalconfig")];
 
         var above = SuppressionsInspector.RuleFilesAbove(new([new(Path.Combine(src, "Lib", "Lib.csproj"), "net11.0", new HashSet<string>(StringComparer.Ordinal), null,
-            [Path.Combine(top, compiled)], read, [])], []), src, top);
+            [Path.GetFullPath(compiled, top)], read, [])], []), src, top);
 
         Assert.AreEqual(expected, string.Join(", ", above));
     }
