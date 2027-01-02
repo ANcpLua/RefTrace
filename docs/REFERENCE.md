@@ -489,7 +489,9 @@ its folder can ignore `.editorconfig` sections.
   jb 2026.3.1 also answers from that cache after a rule changed: a CA rule set to
   `none` in `.editorconfig`, or named in a project's `NoWarn`, was still reported, and an empty cache reported
   nothing (measured on 2026-12-10; a ReSharper inspection and a compiler warning followed the change). So
-  the cache belongs to one state of the rule inputs, and `warnings` empties it when they change. The rule
+  the cache belongs to one state of the rule inputs, and `warnings` empties it when they change. jb 2026.3.2.1 answered
+  right from the filled cache, in a small project where only the configuration or an environment variable put a CA
+  rule into `NoWarn`, in both orders (2027-01-02). The rule
   inputs are: every `.editorconfig`, `.globalconfig`, `*.DotSettings`, `global.json`, `*.props`, `*.targets`
   and project file in the solution's folder (`bin`, `obj`, `artifacts`, `node_modules` and dot-folders such
   as `.git` left out); `.editorconfig`, `.globalconfig`, `global.json` and the `Directory.*` files of the

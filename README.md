@@ -364,7 +364,7 @@ FAIL  0 errors, 3 warnings
   digits of the SHA-256 of the solution file's full path, so each checkout has its own folder:
   `printf %s "$(pwd -P)/MyApp.slnx" | shasum -a 256 | cut -c1-16` prints it. Deleting the folder costs one slower
   run. jb does not notice a changed rule there, so `warnings` empties the cache when a rule file, a project
-  file or the restore changed; the run after such a change takes as long as the first one.
+  file, the restore or a project's `NoWarn` changed; the run after such a change takes as long as the first one.
 
 See what is behind, and what follows Rider:
 

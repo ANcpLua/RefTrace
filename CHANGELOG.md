@@ -2,52 +2,62 @@
 
 ## Next release
 
-* **`ref effects` left out `Program.cs`** when it has top-level statements, and so did `ref layers` unless the statements `await`
-  something. A gate passed what it had not read. Now it is in; with a `partial class Program` in the source it was already.
-  Code that names `Program`, as `AddUserSecrets<Program>()` does, and is called from there is a cycle with
-  `(global)`, as it would be with a class of yours.
-* **`ref reflection`** knows `Assembly.LoadWithPartialName`, which Newtonsoft.Json calls, and `Assembly.LoadModule`.
-* **`ref effects` took a delegate for something it can't be:** it said that closing a stream changes a static field, because
-  the field's delegate lies in the same list as the stream. A delegate that the scanned code declares is no stream.
-* **`ref effects` missed writes through a view:** `segment[0] = 1` on an `ArraySegment<T>` changes the array behind it, and
-  `dictionary.GetAlternateLookup<ReadOnlySpan<char>>()[word] = 1` the dictionary, as the sets and `ConcurrentDictionary` have it.
-  The lookup of `TryGetAlternateLookup` is such a view too.
-* **`ref effects` missed `task.GetAwaiter().GetResult()` inside an `async` method or an iterator**, where it blocks as it does
-  anywhere else, for example in Npgsql's `NpgsqlDataReader.Cleanup` and Azure.Core's `MultipartResponse.GetNextSectionAsync`.
-  An `await` is none, as before. Behind `await Task.WhenAll(first, second)` it counts as well, because ref doesn't follow what was
-  handed in there: write `await first` instead.
-* **`ref effects` took a finished task for a blocking one:** behind `if (task.IsCompletedSuccessfully)` or an `await` of the task,
-  `task.GetAwaiter().GetResult()` only takes what is there, and is no longer `sync-over-async`.
-* **`ref layers` sees the type in `[JsonConverter(typeof(Converter))]`**, in `[ServiceFilter(typeof(Filter))]` and in every
-  other attribute of a type or member. It stood only in the attribute's value, so a domain class that names a class of the
-  infrastructure there passed `--forbid`. Where the converter needs the class as well, the two namespaces are now a cycle.
+`ref` reads what it left out without a word, such as `Program.cs`, and takes back findings that were wrong.
+
+* **A gate that was green can turn red, and rightly so:**
+  * **`ref effects` and `ref layers` read `Program.cs`** when it has top-level statements. Both left it out and didn't say so, and
+    `--pure`, `--forbid` and `--cycles` passed what nobody had read. Only where the statements `await` something did `layers` list
+    what they use. With a `partial class Program`, which a web project has since .NET 10, it was in already. To check the rest
+    alone, name it: `effects --type 'Shop.*'` leaves out `Program`, which has no namespace. A class that `Program.cs` calls and that
+    names `Program`, as in `AddUserSecrets<Program>()`, is now a cycle with `(global)`, where `Program` stands: name another class of
+    the project there.
+  * **`ref effects` finds `task.GetAwaiter().GetResult()` in an `async` method or an iterator,** where it blocks as it does anywhere
+    else, for example in Npgsql's `NpgsqlDataReader.Cleanup` and Azure.Core's `MultipartResponse.GetNextSectionAsync`. Write
+    `await task` instead, also behind `await Task.WhenAll(first, second)`: ref doesn't follow which tasks were handed in there.
+  * **`ref effects` finds writes through a view:** `segment[0] = 1` on an `ArraySegment<T>` changes the array behind it, and
+    `dictionary.GetAlternateLookup<ReadOnlySpan<char>>()[word] = 1` the dictionary. The same goes for `TryGetAlternateLookup` and
+    for the lookups of `HashSet<T>` and `ConcurrentDictionary`. What has to stay pure writes to a copy of its own.
+  * **`ref layers` sees the types that an attribute names,** as in `[JsonConverter(typeof(Converter))]` or
+    `[ServiceFilter(typeof(Filter))]`, on a type or a member. A domain class that names a class of the infrastructure there passed
+    `--forbid`, and `--cycles` too where the converter uses the domain class. Move such a converter next to the class, or register
+    it where the program starts: `options.Converters.Add(new Converter())`.
+  * **`ref reflection --fail-on-findings`** knows two more calls that load code: `Assembly.LoadWithPartialName`, which
+    Newtonsoft.Json uses, and `Assembly.LoadModule`.
+  * **`ref suppressions` lists an ID that `NoWarn` takes from another property.** Of `<SharedNoWarn>CS1591</SharedNoWarn>` and
+    `<NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>` it listed nothing and said PASS. Now CS1591 is in the list, at the line of
+    `SharedNoWarn`, also when that stands in another file. Fix what it silences, or annotate it in a comment above that line, as
+    `ref help suppressions` says.
+  * **`ref suppressions` lists `dotnet_diagnostic.CS1591.severity = suggestion`** in an `.editorconfig` also when nothing is left that
+    it lowers. Then it can go. With `none`, and for the rules of analyzers, it was listed already.
+* **A gate that was red without a reason passes:**
+  * **`ref effects` took a finished task for a blocking one.** Behind `if (task.IsCompletedSuccessfully)` or an `await` of this very
+    task, `task.GetAwaiter().GetResult()` only takes what is there, and is no longer `sync-over-async`. `Result` and `Wait()` count
+    always, as before.
+  * **`ref effects` said that closing a stream changes a static field,** because a delegate out of that field lies in the same list
+    as the stream. A delegate that the scanned code declares is no stream.
+  * **`ref shapes` mixed up keyed services.** A cache that takes `[FromKeyedServices("sql")] IStore` and is registered as `IStore`
+    was a constructor cycle with itself, and a singleton that takes `IClock` captured the scoped one that has a key. Now a
+    parameter gets only the services of its key, and one without the attribute only those without a key.
+  * **`ref shapes` called dead what only the serializer calls:** a constructor with `[JsonConstructor]` when the code creates the
+    class with another one, and the accessors of a property with `[JsonInclude]`.
+  * **`ref suppressions` called a needed `NoWarn` dead** when everything it silences stands in code that a source generator wrote, or
+    in a linked file outside the solution's folder. Whoever deleted it had the warnings back. Now it passes with its annotation.
+  * **`ref unused` called a needed central pin unused** (`CentralPackageTransitivePinningEnabled`): with `--framework net10.0` one
+    that only another framework of the project needs, and always one that only a runtime identifier needs. Deleting it changes the
+    version of the package.
+* **`ref api`, `ref assembly` and `ref diff` write `in` and `out`:** `<in T>` and `<out T>`. An interface that lost its `out` breaks
+  its callers, and `ref api --since` listed no change. In JSON it is `variance`, left out where there is none. Whoever keeps the
+  text of `ref api` to compare it sees these lines change once.
 * **`ref diff` of two reference assemblies** lists what they declare and nothing about code they don't have. Between
   Microsoft.Build.Framework 18.0.2 and 18.13.1 it had 1,465 lines about unreachable methods.
-* **`ref diff`** also names a struct with `LayoutKind.Explicit` or `[ExtendedLayout]` when a private field of it has another
-  type. It could say "No differences found, only other bytes."
-* **`ref api`, `ref assembly` and `ref diff` write `in` and `out`:** `<in T>` and `<out T>`. An interface that lost its
-  `out` breaks its callers, and `ref api --since` listed no change. In JSON it is `variance`, left out where there is none.
-* **`ref suppressions` overlooked `dotnet_diagnostic.CS1591.severity = suggestion`** in an `.editorconfig` when nothing was
-  left that it lowers, which is when it can go. With `none`, and for the rules of analyzers, it was listed already.
-* **`ref suppressions` called a needed `NoWarn` dead** when everything it silences stands in code that a source generator
-  wrote, or in a linked file outside the solution's folder. Whoever deleted it had the warnings back.
-* **`ref unused --framework net10.0` called a central pin unused** that only another framework of the project needs
-  (`CentralPackageTransitivePinningEnabled`), and without `--framework` one that only a runtime identifier needs. Deleting it
-  changes the version of the package.
-* **`ref warnings -c Release` could answer from Debug:** jb keeps what a `NoWarn` left out, and one with a condition on the
-  configuration didn't empty its cache. Now it does.
-* **`ref warnings` showed a naming warning as a suggestion** when the same line breaks a second naming rule that is only one.
-* **`ref outdated` said that MSTest.Sdk has no newer release** when its lookup had failed. Now it says that.
-* **`ref shapes` called a constructor with `[JsonConstructor]` dead** when the code creates the class with another one, and the
-  accessors of a property with `[JsonInclude]`. The serializer calls both.
-* **`ref shapes` mixed up keyed services:** a cache that takes `[FromKeyedServices("sql")] IStore` and is registered as `IStore`
-  was a constructor cycle with itself, and a singleton that takes `IClock` captured the scoped one that has a key. Now a
-  parameter gets only the services of its key, and one without the attribute only those without a key.
-* **`ref suppressions` overlooked a `NoWarn` in a property of its own:** of `<SharedNoWarn>CS1591</SharedNoWarn>` and
-  `<NoWarn>$(NoWarn);$(SharedNoWarn)</NoWarn>` it listed nothing and said PASS. Now CS1591 is in the list, at the line of
-  `SharedNoWarn`, also when that stands in another file.
-* **`ref suppressions` names the rule files whose keys it doesn't list:** an `.editorconfig` at the top of the repository counts
-  for a solution in `src/` unless one below it has `root = true`, and what it turns off is not in the report. A note says so now.
+* **`ref diff`** also names a struct with `LayoutKind.Explicit` or `[ExtendedLayout]` when a private field of it has another type. It
+  could say "No differences found, only other bytes."
+* **`ref suppressions` names the rule files whose keys it doesn't list.** An `.editorconfig` at the top of the repository counts for a
+  solution in `src/` unless one below it has `root = true`, and what it turns off is not in the report. A note says so now.
+* **`ref outdated` said that MSTest.Sdk has no newer release** when its lookup had failed. Now it says that the lookup failed.
+* **`ref warnings`:** two precautions; no run here gave another answer for them. Of two naming findings on one line the more severe
+  one counts, and jb's cache is emptied also when only the configuration or an environment variable gives a project another
+  `NoWarn`.
 
 ## 0.30.1
 
