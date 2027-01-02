@@ -33,8 +33,9 @@ so the repository stores no long-lived NuGet API key.
 
 ## Release a version
 
-1. **Version.** `Directory.Build.props` carries the version, `CHANGELOG.md` has its section, and the `version`
-   default in `publish.yml` matches. Each release needs a new version.
+1. **Version.** `Directory.Build.props` carries the version, `CHANGELOG.md` has its section, with the date behind the
+   version, and the `version` default in `publish.yml` matches. Each release needs a new version, and the plugin's
+   `plugins/debug-trace/.claude-plugin/plugin.json` has so far got the same one.
 2. **Try the product.** On the commit you want to release, pack the tool, install it from the local package as
    [Package and try locally](REFERENCE.md#package-and-try-locally) shows, and run the commands of the README with
    it. A green CI run does not replace this check. If you find a problem, fix it and start again with the new
